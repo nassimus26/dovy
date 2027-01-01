@@ -76,7 +76,7 @@ extend Wayland {
         }
         let t = textIfaces ?? return
         textInput = unsafe { wl_proxy_marshal_flags(textInputManager, 1, t.input, 1, 0, NULL, seat) }
-        self.note(textInput, WlKind.TextInput)
+        self.noteInput(textInput, WlKind.TextInput)
     }
 
     internal fun textInputEvent(opcode: u32, args: Ptr<u8>) {

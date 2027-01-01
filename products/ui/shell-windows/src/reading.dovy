@@ -45,11 +45,11 @@ internal fun readOn(st: Stage, thread: Int, window: Int) {
             if at == null {
                 break
             }
-            // A click or a key that came first is handled first. Times are
-            // milliseconds that wrap.
+            // A click or a key that came first is handled first, and so is
+            // one of the same millisecond, which may have. Times wrap.
             let before = { first: u32, last: u32 ->
                 let other = nextOf(m, hwnd, first, last, false)
-                other != null and other - at < 0
+                other != null and other - at <= 0
             }
             if before(WM_LBUTTONDOWN, WM_MOUSEWHEEL - 1) or before(WM_KEYDOWN, WM_KEYDOWN + 8) {
                 break

@@ -226,6 +226,68 @@ internal value Went(internal sent: f32, internal far: f32, internal frames: Int,
     internal fun line(): String = "sent $sent dp, went $far; $frames frames while held; the largest step on the screen $jump dp"
 }
 
+// What a window's handlers did, in order, and how deep they were in each
+// other.
+internal class Order {
+    internal var told: List<String> = []
+    internal var deep: Int = 0
+    internal var work: () -> Unit = {}
+
+    internal fun handle(name: String, body: () -> Unit) {
+        deep += 1
+        told.add("$name begins at depth $deep")
+        body()
+        told.add("$name ends")
+        deep -= 1
+    }
+}
+
+@View
+internal fun Ordered(o: Order) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { o.handle("work") { o.work() } }
+        Button("Next") { o.handle("next") { o.work() } }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+// Two scrolls with a click between them, while a handler runs: nothing of
+// the program runs inside the handler, the click comes after the first
+// scroll and before the second, and each scroll moves the list once.
+internal fun checkOrder(b: Bench) {
+    let o = Order()
+    let app = uishellmac.openWindow("Dovy order check", width = 300, height = 400) { Ordered(o) }.ok() ?? fail("no window")
+    let win = idFrom(app.nativeWindow)
+    app.runFor(300ms)
+    let click = { label: String ->
+        let r = (app.window.find(byLabel(label)).first() ?? fail("no $label")).bounds
+        for kind in [u64(1), u64(2)] {
+            let ev = b.m.mouse(win, kind, f64(r.x + r.w / 2), f64(app.window.height - r.y - r.h / 2))
+            let _ = unsafe { b.m.rt.ouu(b.m.app(), b.m.rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
+        }
+    }
+    b.r.check("scrolls and a click while a handler runs: no handler inside another, each in its turn, each scroll once") {
+        var nextAt: f32 = -1
+        o.work = {
+            b.m.postScroll(win, 30, 1)
+            b.m.postScroll(win, 10, 2)
+            click("Next")
+            b.m.postScroll(win, 7, 2)
+            let began = Instant.now()
+            o.work = { nextAt = farOf(app) }
+            while Instant.now() - began < 300ms {}
+        }
+        click("Work")
+        app.runFor(900ms)
+        let far = farOf(app)
+        b.r.that(o.told == ["work begins at depth 1", "work ends", "next begins at depth 1", "next ends"], "${o.told}")
+        b.r.that((nextAt - 40).abs() < 0.6, "the list was at $nextAt dp when the click came")
+        b.r.that((far - 47).abs() < 0.6, "the list went $far dp")
+        b.r.that(app.carriedFrames > 0 and (app.carriedFar - 40).abs() < 0.6, "shown at ${app.carriedFar} dp meanwhile, in ${app.carriedFrames} frames")
+    }
+    app.close()
+}
+
 internal fun checkScrolling(b: Bench) {
     var held: State<Int>? = null
     let app = uishellmac.openWindow("Dovy scrolling check", width = 300, height = 400) {
@@ -274,6 +336,7 @@ internal fun checkScrolling(b: Bench) {
             b.r.that(w.jump.abs() <= 60, w.line())
         }
     }
+    checkOrder(b)
     if os.env("DOVY_CHECK_FIGURES") != null {
         for long in [400ms, 2s] {
             print("  held $long, the scroll begun then: ${holdFor(b, busy, h, long, false).line()}")

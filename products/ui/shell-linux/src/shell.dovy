@@ -186,8 +186,8 @@ pub class AppWindow(internal var ui: Window) {
                 wl_display_flush(way.display)
                 // Events of the pointer read with others are not on the
                 // socket.
-                if way.pointer != null {
-                    if Int(wl_display_prepare_read_queue(way.display, way.pointerQueue)) != 0 {
+                if way.inputQueue != null {
+                    if Int(wl_display_prepare_read_queue(way.display, way.inputQueue)) != 0 {
                         return
                     }
                     wl_display_cancel_read(way.display)

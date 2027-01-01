@@ -301,7 +301,7 @@ extend AppWindow {
     }
 
     // What starts the fiber that reads the window's scrolls while the program
-    // is busy; null while it has no pointer.
+    // is busy; null while it has no input.
     fun reader(): ((TaskScope, Stage, Int) -> Unit)? {
         let way = wl
         if way == null {
@@ -309,10 +309,9 @@ extend AppWindow {
             let window = xid
             return { tasks: TaskScope, stage: Stage, thread: Int -> tasks.spawn { readOn(stage, thread, d, window) } }
         }
-        let p = way.pointer?.address ?? return null
         let d = way.display?.address ?? return null
-        let q = way.pointerQueue?.address ?? return null
-        return { tasks: TaskScope, stage: Stage, thread: Int -> tasks.spawn { readWayland(stage, thread, d, q, p) } }
+        let q = way.inputQueue?.address ?? return null
+        return { tasks: TaskScope, stage: Stage, thread: Int -> tasks.spawn { readWayland(stage, thread, d, q) } }
     }
 
     // Ends what `lent` began: before the window draws, reads its frame or

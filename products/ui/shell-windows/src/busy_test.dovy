@@ -274,20 +274,104 @@ test "a list follows the wheel while a handler is busy" {
         return Ok(())
     }
     put(app, 20, 20)
-    work.turn = {
-        unsafe {
-            let p = calloc(1, 8) ?? fail("out of memory")
-            putI32(p, 0, 150)
-            putI32(p, 4, 200)
-            ClientToScreen(app.hwnd, p)
-            let at = i64(i32At(p, 4) << 16 | i32At(p, 0))
-            free(p)
-            PostMessageW(app.hwnd, WM_MOUSEWHEEL, handleOf(0xff880000), at)
-        }
-    }
+    work.turn = { wheelDown(app) }
     let b = Screen(app.window).find(byText("Work")).first()?.bounds ?? fail("no button")
     let at = i64(Int(b.y + b.h / 2) << 16 | Int(b.x + b.w / 2))
     scrollsOn(app, work) {
+        unsafe {
+            PostMessageW(app.hwnd, WM_LBUTTONDOWN, handleOf(1), at)
+            PostMessageW(app.hwnd, WM_LBUTTONUP, null, at)
+        }
+    }
+    app.close()
+}
+
+// One notch of the wheel down over the list, as Windows posts it.
+@When(os = "windows")
+fun wheelDown(app: AppWindow) {
+    unsafe {
+        let p = calloc(1, 8) ?? fail("out of memory")
+        putI32(p, 0, 150)
+        putI32(p, 4, 200)
+        ClientToScreen(app.hwnd, p)
+        let at = i64(i32At(p, 4) << 16 | i32At(p, 0))
+        free(p)
+        PostMessageW(app.hwnd, WM_MOUSEWHEEL, handleOf(0xff880000), at)
+    }
+}
+
+// A wheel's turn, a click on `Next` and another turn, while a handler runs:
+// nothing of the program runs inside the handler, and the click comes
+// between the two.
+@When(os = "windows")
+class Order {
+    var told: List<String> = []
+    var deep: Int = 0
+    var work: () -> Unit = {}
+    var next: () -> Unit = {}
+
+    fun handle(name: String, body: () -> Unit) {
+        deep += 1
+        told.add("$name at depth $deep")
+        body()
+        told.add("$name ends")
+        deep -= 1
+    }
+}
+
+@When(os = "windows")
+@View
+fun Ordered(o: Order) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { o.handle("work") { o.work() } }
+        Button("Next") { o.handle("next") { o.next() } }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+@When(os = "windows")
+fun keepsOrder(app: AppWindow, o: Order, turn: () -> Unit, click: (String) -> Unit) {
+    turn()
+    app.runFor(1000ms)
+    let start = farOf(app)
+    var nextAt: f32 = -1
+    o.next = { nextAt = farOf(app) - start }
+    o.work = {
+        // A moment between them, as between a person's.
+        let wait = { ms: Int ->
+            let began = Instant.now()
+            while Instant.now() - began < Duration(ms * 1000000) {}
+        }
+        turn()
+        wait(150)
+        click("Next")
+        wait(30)
+        turn()
+        wait(400)
+    }
+    click("Work")
+    app.runFor(1500ms)
+    let far = farOf(app) - start
+    print("the click found the list $nextAt dp on; it went $far: ${o.told}")
+    assert(o.told == ["work at depth 1", "work ends", "next at depth 1", "next ends"])
+    assert((nextAt - 48).abs() < 1 and (far - 96).abs() < 1)
+    assert(app.carriedFar == 0 or (app.carriedFar - 48).abs() < 1)
+}
+
+@When(os = "windows")
+@Serial
+test "a scroll read while a handler runs leaves a click its turn" {
+    let o = Order()
+    let app = openWindow("busy order", 300, 300, scale = 1) { Ordered(o) }?
+    if app.renderer != "d3d12" {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    put(app, 20, 20)
+    keepsOrder(app, o, { wheelDown(app) }) { label ->
+        let b = Screen(app.window).find(byText(label)).first()?.bounds ?? fail("no button")
+        let at = i64(Int(b.y + b.h / 2) << 16 | Int(b.x + b.w / 2))
         unsafe {
             PostMessageW(app.hwnd, WM_LBUTTONDOWN, handleOf(1), at)
             PostMessageW(app.hwnd, WM_LBUTTONUP, null, at)

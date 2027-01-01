@@ -6,7 +6,7 @@
 // runs for 250 ms, and never steps back once the window draws again. The
 // screen's own pixels are read, from inside the busy code.
 
-import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color, Screen, byText, byRole, Role, LazyColumn}
+import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color, Screen, byText, byRole, Role, LazyColumn, Rect}
 import time.{Instant}
 
 // The program's long work: `ms` of it, once, looking at the screen as it
@@ -325,12 +325,148 @@ test "on Wayland, a list follows the wheel while a handler is busy" {
     scrollsOn(app, work) {
         // The pointer stays over the list: the press is the window's own.
         let b = Screen(app.window).find(byText("Work")).first()?.bounds ?? fail("no button")
-        let p = way.pointer?.address ?? 0
-        POINTERS.add(p, Pointed(2, x = b.x + b.w / 2, y = b.y + b.h / 2))
-        POINTERS.add(p, Pointed(3, button = 0x110, down = true))
-        POINTERS.add(p, Pointed(3, button = 0x110))
-        POINTERS.add(p, Pointed(2, x = 150, y = 200))
+        clickNoted(way, b)
     }
     v.close()
     app.close()
+}
+
+// A wheel's turn, a click on `Next` and another turn, while a handler runs:
+// nothing of the program runs inside the handler, and the click comes
+// between the two.
+class Order {
+    var told: List<String> = []
+    var deep: Int = 0
+    var work: () -> Unit = {}
+    var next: () -> Unit = {}
+
+    fun handle(name: String, body: () -> Unit) {
+        deep += 1
+        told.add("$name at depth $deep")
+        body()
+        told.add("$name ends")
+        deep -= 1
+    }
+}
+
+@View
+fun Ordered(o: Order) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { o.handle("work") { o.work() } }
+        Button("Next") { o.handle("next") { o.next() } }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+fun keepsOrder(app: AppWindow, o: Order, turn: () -> Unit, click: (String) -> Unit) {
+    turn()
+    app.runFor(1000ms)
+    let start = farOf(app)
+    var nextAt: f32 = -1
+    o.next = { nextAt = farOf(app) - start }
+    o.work = {
+        // A moment between them, as between a person's.
+        let wait = { ms: Int ->
+            let began = Instant.now()
+            while Instant.now() - began < Duration(ms * 1000000) {}
+        }
+        turn()
+        wait(150)
+        click("Next")
+        wait(30)
+        turn()
+        wait(400)
+    }
+    click("Work")
+    app.runFor(1500ms)
+    let far = farOf(app) - start
+    print("the click found the list $nextAt dp on; it went $far: ${o.told}")
+    assert(o.told == ["work at depth 1", "work ends", "next at depth 1", "next ends"])
+    assert((nextAt - 48).abs() < 1 and (far - 96).abs() < 1)
+    assert(app.carriedFar == 0 or (app.carriedFar - 48).abs() < 1)
+}
+
+// A click at the middle of `b` as libwayland tells it, the pointer then back
+// over the list.
+fun clickNoted(way: Wayland, b: Rect) {
+    let q = way.inputQueue?.address ?? fail("no input")
+    for e in [
+        Pointed(2, x = b.x + b.w / 2, y = b.y + b.h / 2),
+        Pointed(3, button = 0x110, down = true),
+        Pointed(3, button = 0x110),
+        Pointed(2, x = 150, y = 200),
+    ] {
+        NOTES.add(q, Noted(WlKind.Pointer, u32(e.opcode), e))
+    }
+}
+
+@Serial
+test "on X11, a scroll read while a handler runs leaves a click its turn" {
+    let o = Order()
+    let app = openWindow("busy order", 300, 300, backend = Backend.X11) { Ordered(o) }.ok()
+    if app == null {
+        print("no display: test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer: test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    app.present(true)
+    let d = driver() ?? fail("no driver")
+    d.moveTo(150, 200)
+    app.runFor(100ms)
+    keepsOrder(app, o, { d.wheelDown() }) { label ->
+        let b = Screen(app.window).find(byText(label)).first()?.bounds ?? fail("no button")
+        d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+        d.moveTo(150, 200)
+    }
+    d.close()
+    app.close()
+}
+
+@Serial
+test "on Wayland, a scroll read while a handler runs leaves a click its turn" {
+    let o = Order()
+    let app = openWindow("busy order wayland", 300, 300, backend = Backend.Wayland) { Ordered(o) }.ok()
+    if app == null {
+        print("no Wayland compositor: test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if g == null or way.inputQueue == null {
+        print("no GPU renderer, or no seat: test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    app.present(true)
+    let q = way.inputQueue?.address ?? 0
+    NOTES.add(q, Noted(WlKind.Pointer, 2, Pointed(2, x = 150, y = 200)))
+    keepsOrder(app, o, { NOTES.add(q, Noted(WlKind.Pointer, 4, Pointed(4, y = 48))) }) { label ->
+        clickNoted(way, Screen(app.window).find(byText(label)).first()?.bounds ?? fail("no button"))
+    }
+    app.close()
+}
+
+test "a scroll does not pass a key that came before it" {
+    let q = 7
+    NOTES.add(q, Noted(WlKind.Pointer, 2, Pointed(2, x = 5, y = 6)))
+    NOTES.add(q, Noted(WlKind.Pointer, 4, Pointed(4, y = 48)))
+    NOTES.add(q, Noted(WlKind.Keyboard, 4))
+    NOTES.add(q, Noted(WlKind.Pointer, 4, Pointed(4, y = 24)))
+    NOTES.add(q, Noted(WlKind.Keyboard, 3))
+    NOTES.add(q, Noted(WlKind.Pointer, 4, Pointed(4, y = 12)))
+    assert(NOTES.scrolls(q) == [(5, 6, 48), (5, 6, 24)])
+    assert(NOTES.scrolls(q).isEmpty)
+    assert(NOTES.take(q)?.e?.opcode == 2)
+    assert(NOTES.take(q)?.opcode == 4 and NOTES.take(q)?.opcode == 3)
+    assert(NOTES.take(q)?.e?.y == 12 and NOTES.take(q) == null)
 }
