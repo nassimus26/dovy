@@ -752,14 +752,16 @@ fun checkEmbedding(b: Bench) {
             Ok(w)  -> {
                 b.r.that(w.nativeWindow == 0 and w.presented == 1, "not embedded or not drawn")
                 let e = w.window.find(byLabel("Inside")).first()?.bounds ?? fail("no button")
+                // An event posted to a window the moment it is made is lost, and
+                // the same one 200 ms later arrives: no hand is there so soon.
+                w.runFor(500ms)
                 // The view's top-left corner is the host's.
                 for kind in [u64(1), u64(2)] {
                     let ev = b.m.mouse(host, kind, f64(e.x + e.w / 2), 200 - f64(e.y + e.h / 2))
                     let _ = unsafe { rt.ouu(b.m.app(), rt.sel("postEvent:atStart:"), u64(addressOf(ev)), 0) }
                     w.pump()
                 }
-                // Events posted to a window made a moment ago may take a turn
-                // or two of the queue.
+                // The queue may take a turn or two.
                 let end = Instant.now() + 2s
                 while seen?.value == 0 and Instant.now() < end {
                     w.runFor(20ms)
