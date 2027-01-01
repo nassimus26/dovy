@@ -20,7 +20,9 @@ test "a stand-in for an HTTP service" {
     assert refused.status == 503
     assert http.get("${api.url}/down").ok() == null
     assert (http.get("${api.url}/slow")?).body.decodeUtf8() == "late"
-    assert http.get("${api.url}/slow", timeout = 5ms).ok() == null
+    // Long enough for a busy machine to send the request, which is counted.
+    api.on("GET", "/slow").returns(200, "later").after(60s)
+    assert http.get("${api.url}/slow", timeout = 500ms).ok() == null
     assert (http.get("${api.url}/nothing")?).status == 404
 
     assert api.requests.count == 6

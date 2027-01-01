@@ -55,6 +55,16 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
   detailed roadmap are not pages of the site (`work_page` in
   `crates/dovy_cli/tests/tutorials.rs`).
 
+## Release 0.5.7: found while checking it, left for 0.6.0
+
+- Several `dovy test` of one project at once, macOS Arm: a test program is now and then ended with SIGKILL before its first test
+  (12 of 40 runs of `crates/dovy_cli/tests/doubles`, four at a time; none of 40 on a project with one test). Likely another run
+  writes the program again while this one starts it; not looked into. 0.5.6 has it too, and worse (13 of 40 on the small project).
+- `dovy serve` ended with a plain `kill` leaves its `dovy-serve` running, which keeps the port.
+- `dovy monitor` and `dovy profile` say that no process of yours runs where the `kill` program is not installed (small images).
+- When a release is out: `python3 tools/site/release_version.py X.Y.Z`, then bless the tutorials test. winget gets new versions only
+  with a `WINGET_TOKEN` secret in `nassimus26/dovy-packages`; it gives 0.2.0 until then.
+
 ## Release 0.5.6 (30 December 2026)
 
 - Released from `main` c8be7af20, with 23 downloads. It is 0.5.5 with repairs of Dovy-DB (values of different types, savepoints, full
@@ -354,7 +364,7 @@ of the keys inside a map's, a list's or a variant's values.
 - The language evolution (step 6) is part of 0.6 (owner, 2026-12-27: "0.6
   will include the new specs"). It keeps its own figure, and the site and README
   say that the headline does not count it yet.
-- The headline figure is **to 0.6, ready to use** (owner, 2026-12-26: 1.0 is too
+- The headline figure is **to 0.6** (owner, 2026-12-26: 1.0 is too
   much to promise while nobody outside uses the stack): the units done in
   Phases 0 to 5 and 7 over 115.2, that is every phase but version 0.7 (8),
   without the migration demo. When a row's Done changes, update it with
@@ -366,7 +376,7 @@ of the keys inside a map's, a list's or a variant's values.
   2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
-  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6: ready to use
+  5.4 Dovy-AI, 5.5 Dovy-UI); the language evolution is step 6, Version 0.6
   Phase 7, version 0.7 Phase 8, and the migration demo has no number for the moment and is not shown
   on the site or in the README (Phase 6 until 27 December: older notes below use it).
 - `bench/results/HISTORY.md` and `bench/results/*.json|md` hold benchmark runs; see
