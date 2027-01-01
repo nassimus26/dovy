@@ -7,6 +7,7 @@ import ui.*
 import uishellandroid.*
 import uishellandroid.{run}
 import os
+import time.{Instant}
 
 @View
 fun Hello() {
@@ -16,6 +17,7 @@ fun Hello() {
     let zoom = state(f32(1))
     let moved = state(f32(0))
     let held = state("no")
+    let working = state(false)
     // The window lays its content out inside the safe area itself.
     Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
         Text("Dovy-UI on Android", style = Type.Title)
@@ -25,6 +27,18 @@ fun Hello() {
             Row(gap = 12.dp, align = Align.Center) {
                 Switch(dark, label = "Dark")
                 Button("Click") { clicks.value = clicks.peek() + 1 }
+                // The spinner turns on while the second press keeps the
+                // program busy.
+                Button("Work") {
+                    if working.peek() {
+                        let end = Instant.now() + 400ms
+                        while Instant.now() < end {}
+                    }
+                    working.value = not working.peek()
+                }
+                if working.value {
+                    Spinner()
+                }
             }
         }
         Text("Hello, ${if name.value == "" then "world" else name.value}!")
@@ -169,10 +183,27 @@ fun step(app: AppWindow, c: Check) {
             let reached = screen.find(byText("Zoom 2.5, moved 30, held yes")).all().count == 1
             print("dovy-ui-test: pinch, pan and long press ${if reached then "reached the element" else "lost"} (${app.gestures} gesture events)")
             c.ok = c.ok and reached
+            let (wx, wy) = center(app, byText("Work")) ?? (f32(-1), f32(-1))
+            app.tap(wx, wy)
+            c.step = 2
+        }
+        2 -> {
+            // Some frames of the spinner first.
+            if app.beats % 16 != 0 {
+                return
+            }
+            let before = app.carriedFrames
+            let (wx, wy) = center(app, byText("Work")) ?? (f32(-1), f32(-1))
+            app.tap(wx, wy)
+            let carried = app.carriedFrames - before
+            // Only the GPU's frames go on: the CPU's stay as they are.
+            let turned = carried >= 8 or app.renderer == "cpu"
+            print("dovy-ui-test: the spinner ${if carried >= 8 then "turned" else "stopped"} while the program was busy, $carried frames in 400 ms")
+            c.ok = c.ok and turned
             c.resumed = app.resumes
             c.lost = app.surfacesLost
             print("dovy-ui-test: waiting for the background")
-            c.step = 2
+            c.step = 3
         }
         else -> {
             if app.suspends < 1 or app.resumes <= c.resumed or app.presented < 2 {
