@@ -53,6 +53,7 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.JTable
+import javax.swing.SortOrder
 import javax.swing.SwingConstants
 import javax.swing.event.DocumentEvent
 import javax.swing.table.DefaultTableCellRenderer
@@ -148,7 +149,9 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         controls.add(search)
         controls.add(ownCode)
         controls.add(compare)
-        for (o in Origin.entries) controls.add(JBLabel(o.title, ColorIcon(JBUI.scale(10), FlameColors.of(o)), SwingConstants.LEFT))
+        // Beside the hint, where a narrow editor does not cut it.
+        val legend = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0))
+        for (o in Origin.entries) legend.add(JBLabel(o.title, ColorIcon(JBUI.scale(10), FlameColors.of(o)), SwingConstants.LEFT))
         add(JPanel(BorderLayout()).apply {
             add(summary, BorderLayout.NORTH)
             add(controls, BorderLayout.CENTER)
@@ -171,7 +174,10 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
         val split = OnePixelSplitter(true, 0.45f)
         split.firstComponent = JPanel(BorderLayout()).apply {
             add(JBScrollPane(flame).apply { border = JBUI.Borders.empty(0, 10) }, BorderLayout.CENTER)
-            add(detail, BorderLayout.SOUTH)
+            add(JPanel(BorderLayout()).apply {
+                add(detail, BorderLayout.CENTER)
+                add(legend, BorderLayout.EAST)
+            }, BorderLayout.SOUTH)
         }
         split.secondComponent = tabs
 
@@ -257,11 +263,11 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
             )
             if (old != null) {
                 val change = { s: Share -> g.share(s.own) - (s.before ?: 0.0) }
-                columns.add(1, number("Change", change) { (if (change(it) >= 0) "+" else "−") + FlameGraph.percent(kotlin.math.abs(change(it))) })
+                columns.add(1, number("Change", { kotlin.math.abs(change(it)) }) { (if (change(it) >= 0) "+" else "−") + FlameGraph.percent(kotlin.math.abs(change(it))) })
                 columns.add(2, number("Before", { it.before ?: 0.0 }) { FlameGraph.percent(it.before ?: 0.0) })
             }
             if (table === functions) columns += text("Where", 260) { it.place }
-            table.setModelAndUpdateColumns(ListTableModel(columns.toTypedArray(), rows))
+            table.setModelAndUpdateColumns(ListTableModel(columns.toTypedArray(), rows, 1, SortOrder.DESCENDING))
             table.updateColumnSizes()
         }
     }

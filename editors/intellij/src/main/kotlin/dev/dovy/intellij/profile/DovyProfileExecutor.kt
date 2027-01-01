@@ -30,7 +30,7 @@ class DovyProfileSettings(val kind: ProfileKind) : RunExecutorSettings {
     override val actionName: String get() = kind.title
     override val startActionText: String get() = "Run with Profiling: ${kind.title}"
     override fun getStartActionText(configurationName: String): String =
-        if (configurationName.isEmpty()) startActionText else "Profile '$configurationName': ${kind.title}"
+        if (configurationName.isEmpty()) startActionText else "Run '$configurationName' with Profiling: ${kind.title}"
 
     override fun isApplicable(project: Project): Boolean = DovyProfileRunner.isDovy(project)
     override fun canRun(profile: RunProfile): Boolean = DovyProfileRunner.runs(profile)

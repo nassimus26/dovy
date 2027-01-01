@@ -35,6 +35,14 @@ Install: Settings > Plugins > the gear > Install Plugin from Disk, and choose th
 
 What it does: highlighting from the shared grammar, `dovy lsp` through the platform's LSP client, run configurations for `dovy run`, `build`, `test` and `check` (from the gutter icons on `main` and on each `test`, or from the context menu of a file or project), links from errors to their lines, and the Debug button on a `run` configuration through `dovy dap`.
 
+Run with Profiling stands beside Run and Debug, in the toolbar's menu (⋮), on the gutter icons and in the run configuration's menu, for `run` and `test` configurations, on macOS and Linux. It records the processor's time, the wall time, the memory, or the locks and waits:
+
+1. It builds the program as `dovy build --release` does. Only when LLVM's tools are missing does it measure the dev build, and it says so; the result always names the build.
+2. It starts the program with `dovy profile KIND -- PROGRAM`, which records it until it ends or Stop is pressed. The recording goes to `target/profile/` of the project, which version control leaves out, or to the IDE's system folder for a file of no project.
+3. It opens the result: the flame graph, then the call tree from `main` with the total time, the share and the own time of each call, the functions and the lines. A double-click or Enter opens the source. Your code only leaves out the library's frames, and Compare With… shows each function's change since another recording.
+
+The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.6 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
+
 ## VS Code
 
 Needs Node.js 20 or newer.
