@@ -1639,15 +1639,20 @@ extend FnLower {
     // other argument of the call naming `xs`; -1 otherwise. The callee is
     // given values only, so nothing it runs reaches `xs`: the list keeps
     // the element until the call returns, and lending it needs no
-    // reference of its own.
+    // reference of its own. So it is with `xs` a field that never changes
+    // (`heldField`).
     internal fun keptElement(e: Int, exprs: List<Int>): Int {
         let r = listGet(e)
-        if r < 0 or body.exprs[r].kind != E_LOCAL {
+        if r < 0 {
             return -1
+        }
+        let elem = l.listElem(ty(r)) ?? return -1
+        if body.exprs[r].kind != E_LOCAL {
+            let kept = quietIndex(body.exprs[e].items[0]) and l.managed(elem) and self.heldField(r, e, exprs)
+            return if kept then r else -1
         }
         let root = body.exprs[r].a
         let rd = body.locals[root]
-        let elem = l.listElem(ty(r)) ?? return -1
         if rd.boxed or rd.isInout or rd.isSelf or cells[root] or not quietIndex(body.exprs[e].items[0]) {
             return -1
         }

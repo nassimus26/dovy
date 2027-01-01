@@ -908,6 +908,10 @@ extend FnLower {
         if x.kind == E_LOCAL {
             return byRef(x.a) or unassigned(x.a)
         }
+        // A null test changes nothing of a reference.
+        if x.kind == E_NON_NULL {
+            return l.instance(ty(x.a)) and stays(x.a)
+        }
         if x.kind != E_FIELD {
             return false
         }
@@ -952,11 +956,12 @@ extend FnLower {
 
     // Whether `e` reads a `let` field, on a path of such fields from a
     // variable that nothing reassigns: the variable holds what is there
-    // until the call returns. None of the other `exprs` names it, so no
-    // reference of it goes with one of them.
-    internal fun heldField(e: Int, exprs: List<Int>): Bool {
+    // until the call returns. None of `exprs` names it, `part`
+    // aside, the one that `e` is read for, so no reference of it goes with
+    // another.
+    internal fun heldField(e: Int, part: Int, exprs: List<Int>): Bool {
         var at = e
-        while body.exprs[at].kind == E_FIELD {
+        while body.exprs[at].kind == E_FIELD or body.exprs[at].kind == E_NON_NULL {
             at = body.exprs[at].a
         }
         if at == e or body.exprs[at].kind != E_LOCAL {
@@ -968,7 +973,7 @@ extend FnLower {
         }
         let none = Flag(false)
         for x in exprs {
-            if x != e and not usesOnly(x, root, false, none) {
+            if x != part and not usesOnly(x, root, false, none) {
                 return false
             }
         }

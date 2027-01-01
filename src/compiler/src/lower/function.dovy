@@ -1552,7 +1552,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
                 // keep alive until this function returns: lending it on
                 // needs no reference of its own.
                 let x = body.exprs[e]
-                let held = self.lentPath(e) or self.heldField(e, exprs)
+                let held = self.lentPath(e) or self.heldField(e, e, exprs)
                 let keptField = not held and call == 1 and callee >= 0 and inHeap(v) and self.fieldKept(e, callee, calleeTargs)
                 let isLent = held or keptField or (unchangingLocal(e) and (isParam(x.a) or lent.contains(x.a))) or self.fixedElement(e) >= 0 or called.contains(e) or kept >= 0 or peeked
                 let pinned = call > 0 and not isLent and (call == 2 or (inHeap(v) and not closed))
