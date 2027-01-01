@@ -20,7 +20,8 @@ fun main() {
         ("out_proj.weight", out),
         ("out_proj.bias", outBias),
     ]
-    let path = "torch_names_test.safetensors"
+    // Its own: the suites run side by side in this folder.
+    let path = "torch_names_test-${__wallNanos()}.safetensors"
     saveTensors(tensors, path).ok() ?? fail("save")
     let attention = MultiHeadAttention(4, 2, seed = 9)
     match loadTorch(attention, path) {

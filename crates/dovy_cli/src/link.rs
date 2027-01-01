@@ -114,13 +114,15 @@ pub fn link(
 
 /// How often a link is tried again while another program holds the
 /// executable, and the wait before each.
-const HELD_TRIES: u32 = 10;
+const HELD_TRIES: u32 = 25;
 const HELD_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Whether Microsoft's linker failed to open `output`, which is there.
+/// Whether Microsoft's linker failed to open `output`, in a directory that
+/// is there. Not whether the file is: the linker deletes the old one first,
+/// and Windows says there is none while a program still has it open.
 fn held(out: &std::process::Output, output: &Path) -> bool {
     !out.status.success()
-        && output.exists()
+        && output.parent().is_some_and(|d| d.as_os_str().is_empty() || d.is_dir())
         && String::from_utf8_lossy(&out.stdout)
             .lines()
             .any(|l| l.contains("LNK1104") && l.contains(&*output.to_string_lossy()))

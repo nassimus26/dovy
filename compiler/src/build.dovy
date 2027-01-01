@@ -1279,9 +1279,10 @@ fun link(objects: List<String>, runtime: String, output: String, triple: String,
     }
     // Windows refuses to write an executable that is open, and a virus
     // scanner opens the one that the last build wrote: it is soon done. A
-    // program that still runs is refused after the wait.
-    var left = 10
-    while left > 0 and not out.success and triple.contains("windows") and out.stdout.contains("LNK1104") and fs.exists(output) {
+    // program that still runs is refused after the wait. Windows says there
+    // is no such file while the old one, deleted, is still open.
+    var left = 25
+    while left > 0 and not out.success and triple.contains("windows") and out.stdout.contains("LNK1104") and out.stdout.contains(output) {
         left -= 1
         sleep(200ms)
         out = match os.run(program, args) {
