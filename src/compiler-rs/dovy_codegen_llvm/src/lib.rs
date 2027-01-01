@@ -385,6 +385,8 @@ struct Module<'p> {
     field_tags: HashMap<(bool, u32, &'static str), usize>,
     /// The range of a list's count: `!{i64 0, i64 2^56}`.
     count_range: usize,
+    /// The range of a text's length: `!{i64 0, i64 2^63}`.
+    length_range: usize,
     /// Access tags of lists: the variable that holds one, the reference
     /// count, the length and the room of its block, and its elements that
     /// are numbers are never the same memory, so that a loop that adds to
@@ -652,6 +654,7 @@ impl<'p> Module<'p> {
             field_types: (0, 0),
             field_tags: HashMap::new(),
             count_range: 0,
+            length_range: 0,
             list_tags: ListTags::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
@@ -682,6 +685,7 @@ impl<'p> Module<'p> {
         m.var_field = m.md(format!("!{{!{var}, !{var}, i64 0}}"));
         m.field_types = (fixed, var);
         m.count_range = m.md("!{i64 0, i64 72057594037927936}".into());
+        m.length_range = m.md("!{i64 0, i64 -9223372036854775808}".into());
         let lists = m.md("!{!\"dovy lists\"}".into());
         let mut tag = |what: &str| {
             let node = m.md(format!("!{{!\"list {what}\", !{lists}, i64 0}}"));
@@ -2515,6 +2519,20 @@ impl<'m, 'p> FnGen<'m, 'p> {
                     }
                     None => String::new(),
                 }
+            }
+            // A text's length, which is never negative.
+            Base::Local(l)
+                if p.offset == 8
+                    && self.m.program.ptr_bytes == 8
+                    && matches!(p.ty, MTy::I64 | MTy::Ptr)
+                    && self.func.locals[l.0 as usize] == MTy::Agg(dovy_mir::STRING) =>
+            {
+                let range = format!(", !range !{}", self.m.length_range);
+                let n = self.ins(format!("load i64, ptr {at}{align}{tag}{range}"));
+                if p.ty == MTy::I64 {
+                    return V::new(n, t);
+                }
+                return V::new(self.ins(format!("inttoptr i64 {n} to ptr")), t);
             }
             _ => String::new(),
         };
