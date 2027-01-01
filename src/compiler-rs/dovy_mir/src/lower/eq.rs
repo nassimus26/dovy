@@ -575,6 +575,20 @@ impl FnLower<'_, '_> {
         let (a, b) = (place(self, self.body.params[0]), place(self, self.body.params[1]));
         let site = self.l.program.add_data(Vec::new());
         let out = self.temp(MTy::I64);
+        // The runtime says -1, 0 or 1 of two texts: one look at them, not
+        // one for `<` and one for `>`.
+        if ty == Ty::Str {
+            let (a, b) = (self.mem(a, MTy::Agg(STRING)), self.mem(b, MTy::Agg(STRING)));
+            let c = self.temp(MTy::I32);
+            self.push(Stmt::Call {
+                dest: Some(c),
+                callee: Callee::Runtime(RuntimeFn::StrCmp),
+                args: vec![Operand::Addr(a), Operand::Addr(b)],
+            });
+            let (from, to) = (Num::Int { bits: 32, signed: true }, Num::Int { bits: 64, signed: true });
+            self.assign(out, Rvalue::Cast { from, to, value: Operand::Copy(c), site });
+            return self.returned(out);
+        }
         let zero = self.int(0, MTy::I64);
         self.assign(out, Rvalue::Use(zero));
         let done = self.new_block();
@@ -588,6 +602,11 @@ impl FnLower<'_, '_> {
             self.term_to(Terminator::Goto(done), next);
         }
         self.term_to(Terminator::Goto(done), done);
+        self.returned(out);
+    }
+
+    /// Return the integer `out`.
+    fn returned(&mut self, out: Place) {
         if let Some(r) = self.func.ret_local {
             self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(out)));
         }

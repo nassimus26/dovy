@@ -570,6 +570,17 @@ extend FnLower {
         let b = localVal(body.params[1])
         let s = l.noSite()
         let out = temp(MTy.I64)
+        // The runtime says -1, 0 or 1 of two texts: one look at them, not
+        // one for `<` and one for `>`.
+        if k == TypeKind.Str {
+            let pa = mem(a, MTy.Agg(STRING_LAYOUT))
+            let pb = mem(b, MTy.Agg(STRING_LAYOUT))
+            let c = temp(MTy.I32)
+            push(Stmt.Call(c, Callee.Runtime(runtimeSymbol(RuntimeFn.StrCmp)), [Operand.Addr(pa), Operand.Addr(pb)]))
+            assign(out, Rvalue.Cast(Num.Int(32, true), Num.Int(64, true), Operand.Copy(c), s))
+            returned(out)
+            return
+        }
         assign(out, Rvalue.Use(intOp(0, MTy.I64)))
         let done = newBlock()
         var turn = 0
@@ -584,6 +595,11 @@ extend FnLower {
             turn += 1
         }
         termTo(Terminator.Goto(done), done)
+        returned(out)
+    }
+
+    // Return the integer `out`.
+    fun returned(out: Place) {
         let r = func.retLocal
         if r != null {
             assign(localPlace(r, MTy.I64), Rvalue.Use(Operand.Copy(out)))
