@@ -24,6 +24,7 @@
 // Like Metal it takes messages from any thread, here one at a time.
 //
 // `DOVY_METAL_HEADERS` is the directory of `metal_stdlib`.
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -121,21 +122,30 @@ Object *library(const std::string &source, void **err) {
         *err = error("refused");
         return nullptr;
     }
+    // Which place a kernel's one `uint3` is: by its attribute.
+    int lone = 2;
+    for (size_t i = at, end = text.find('{', at); (i = text.find("uint3 ", i)) < end; i += 6) {
+        std::string param = text.substr(i, std::min(text.find_first_of(",)", i), end) - i);
+        if (param.find("[[thread_position_in_grid]]") != std::string::npos) lone = 0;
+        if (param.find("[[thread_position_in_threadgroup]]") != std::string::npos) lone = 1;
+    }
     {
         std::ofstream f(base + ".cpp");
-        f << text << R"(
+        f << text << "\n#define DOVY_LONE " << lone << R"(
 #include <type_traits>
 #include <utility>
 template <typename A> constexpr bool dovy_bound = std::is_reference_v<A> || std::is_pointer_v<A>;
 // The arguments after the buffers: where the thread is, in the order the
 // writer of kernels has them; a source of its own that has fewer has only
 // its block, then its lane in the SIMD group and how many there are (one,
-// as the group runs as one thread), or only the thread.
+// as the group runs as one thread), or only the thread. Its one `uint3` is
+// what its attribute names (`DOVY_LONE`): the thread in the grid, the
+// thread in its block, or the block.
 template <typename T> T dovy_arg(void **args, const uint3 *place, size_t i, size_t n, size_t all) {
     if constexpr (std::is_reference_v<T>) return *(std::remove_reference_t<T> *)args[i];
     else if constexpr (std::is_pointer_v<T>) return (T)args[i];
     else if constexpr (std::is_same_v<T, uint>) return i == n ? place[0].x : uint(i - n - 1);
-    else return all - n == 5 ? place[i - n] : place[2];
+    else return all - n == 5 ? place[i - n] : place[DOVY_LONE];
 }
 template <typename... A, size_t... I> void dovy_call(void (*f)(A...), void **args, const uint3 *place, std::index_sequence<I...>) {
     constexpr size_t n = (size_t(dovy_bound<A>) + ...);
