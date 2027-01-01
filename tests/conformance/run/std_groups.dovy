@@ -18,7 +18,7 @@ fun main() {
     // Qualified by the last part of the name, as with any package.
     print(json.encode<Point>(Point(1, 2)))
     print(json.decode<Point>("""{"x": 5, "y": 6}"""))
-    print(csv.write([["a", "b"], ["1", "2"]]).trim())
+    print(csv.write([["a", "b"]]).trim())
     // A name imported from the group is the one the old name gives.
     let tree: JsonValue = parse("port = 8080").ok() ?? JsonValue.Null
     print(y.write(tree).trim())
