@@ -1283,10 +1283,29 @@ fun __radixOffsets(keys: List<Int>, low: Int, width: Int, passes: Int): List<Int
     let sign = -9223372036854775807 - 1
     var offsets = List<Int>()
     offsets.appendCopies(0, passes * size)
-    // One digit at a time, so that its table and its shift are known before
-    // the keys are read: `__radixBase` and `__radixShift` say why the loop
-    // then has no test but the one of the index.
+    // Each digit's table and shift are known before the keys are read:
+    // `__radixBase` and `__radixShift` say why the loops then have no test
+    // but the one of the index. Three digits are counted in one read of the
+    // keys, which are more than the nearest cache holds.
     var turn = 0
+    while turn + 3 <= passes {
+        let first = __radixBase(turn, width)
+        let second = __radixBase(turn + 1, width)
+        let third = __radixBase(turn + 2, width)
+        let shift = __radixShift(low, turn, width)
+        let next = __radixShift(low, turn + 1, width)
+        let last = __radixShift(low, turn + 2, width)
+        for v in keys {
+            let key = v ^ sign
+            let a = first | ((key >> shift) & mask)
+            offsets[a] = offsets[a].wrappingAdd(1)
+            let b = second | ((key >> next) & mask)
+            offsets[b] = offsets[b].wrappingAdd(1)
+            let c = third | ((key >> last) & mask)
+            offsets[c] = offsets[c].wrappingAdd(1)
+        }
+        turn += 3
+    }
     while turn < passes {
         let first = __radixBase(turn, width)
         let shift = __radixShift(low, turn, width)
