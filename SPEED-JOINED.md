@@ -257,6 +257,10 @@ Linux x86-64, 4 cores, clang 18, rustc 1.101. Each row names the commit it ran o
 | `selfhost_lsp`, alone | `c5f6cff0` | right, 25 passed: the failure on `2ce8342e` was the 2-second limit under load |
 | A method with a parameter without its type, under `@Transactional` | `c5f6cff0` | was: the Rust compiler ended at `derive.rs:242`, the Dovy compiler said the error twice. **Repaired in both** in `c5f6cff0`, test `errors/transactional_untyped`, the same output from both. Error programs and ten `transactional*` and `contract*` programs right after it |
 | Book 2, chapter 17, `project-rs` (a Rust crate called from Dovy), from `site/Dovy-companion.zip` | `e22e64438` (holds `f5ca52d21`) | right: prints `5`, `Ok(42)` and `error: invalid digit found in string`. The crate is not in the companion files or the repository, so `textkit` was written here to the program's calls (`word_count(&str) -> usize`, `parse_percent(&str) -> Result<u8, ParseIntError>`) and named under `[rust-dependencies]` by its path |
+| `project-rs` again, the book's way: the crate in `crates/textkit`, added with `dovy add --rust --path crates/textkit` | `72e9c071b` (holds `077cd4ecb`) | right: `5`, `Ok(42)`, `error: invalid digit found in string`. The book's text is not in the repository, so the error line is not compared word for word |
+| Conformance programs `test_clock`, `test_clock_exact`, `cluster_clock_drift`, three `channel_*`, six `shared_*`, development and release builds | `72e9c071b` | right |
+| `explain` | `72e9c071b` | right |
+| Mixed builds with the memory proof (`DOVY_VERIFY_MIR=1`), shards 0 to 4 and 12 to 16 of 24 | `d981d364d` | right; the other fourteen are running |
 
 Findings that are not repaired here:
 
