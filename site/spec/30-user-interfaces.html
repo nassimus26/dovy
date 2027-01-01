@@ -257,9 +257,15 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <p>Frames drawn by the CPU, or read back from the GPU, stay as they are meanwhile.</p>
 <p>What an animation moves is read from three of its frames: a shape whose place, size or colour kept in step with the animation goes on, any other stays until the UI fiber draws again. A frame with a 3D scene waits for the UI fiber.</p>
 <p>What <code>frameClock</code> drives waits for the UI fiber too. So does all motion on the web: the program and every draw on the page's canvas share the page's one thread.</p>
-<p>A wheel or trackpad scroll that comes while a handler runs moves the list at once, on macOS, Windows and Linux (X11 and Wayland). The handler is interrupted after its time slice, as any fiber may be (<a href="11-concurrency.html">11.1</a>); a second fiber, on the window's own thread, then takes the scrolls out of the system's queue, and the last frame is drawn again with the list moved.</p>
-<p>Only scrolls are taken, up to the first click or key, which keeps its place in the order, so no handler runs inside another. When the handler ends, the window finds the list where it was shown: it moves once and does not jump. Rows not yet built show as grey bars until then.</p>
-<p>These wait for the program: a scroll during one long call into C, or during a handler that the system itself calls, as it does on a Mac for a key or a menu; a scroll over an element that handles the wheel itself, a field of several lines or a 3D scene; and every scroll on the web, or where the CPU draws the window.</p>
+<p>A wheel or trackpad scroll that comes while a handler runs moves the list at once, on macOS, Windows and Linux (X11 and Wayland).</p>
+<p>The handler is interrupted after its time slice, as any fiber may be (<a href="11-concurrency.html">11.1</a>); a second fiber, on the window's own thread, then takes the scrolls out of the system's queue, and the last frame is drawn again with the list moved.</p>
+<p>Only scrolls are taken, up to the first click or key, which keeps its place in the order, so no handler runs inside another. When the handler ends, the window finds the list where it was shown: it moves once and does not jump.</p>
+<p>Rows not yet built show as grey bars until then. These wait for the program:</p>
+<ul>
+<li>a scroll during one long call into C, or during a handler that the system itself calls, as it does on a Mac for a key or a menu;</li>
+<li>a scroll over an element that handles the wheel itself, a field of several lines or a 3D scene;</li>
+<li>and every scroll on the web, or where the CPU draws the window.</li>
+</ul>
 <p><strong>Same pixels, defined.</strong> The promise of the same interface on every platform means: the same layout to the device pixel for the same size, density and fonts, and rasterization within a stated tolerance of the CPU reference rasterizer, which is the reference.</p>
 <p>The GPU renderer draws rectangles, rounded rectangles, borders, gradients and shadows analytically, and glyphs and other paths from coverage masks made by the reference rasterizer's own code, so text and paths match it exactly.</p>
 <p>The renderer shares its GPU layer with <code>@Kernel</code> and the <code>gpu</code> package (<a href="14-numerics-and-ai.html">14</a>), so a chart or an image filter written as a kernel draws straight into the interface.</p>
