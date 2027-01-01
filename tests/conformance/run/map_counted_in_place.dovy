@@ -1,0 +1,81 @@
+// Counting in a map, `m[k] = (m[k] ?? 0) + n`: the entry is looked for once
+// and stored where it was found, for keys that are numbers and keys that
+// are not, with and without an index, and in a map that an object holds.
+
+class Tally {
+    pub var seen: Map<Int, Int> = Map()
+    pub var words: Map<String, Int> = Map()
+
+    pub fun count(k: Int, word: String) {
+        seen[k] = (seen[k] ?? 0) + 1
+        words[word] = (words[word] ?? 0) + k
+    }
+}
+
+fun bytes(text: String): Map<u8, Int> {
+    var out: Map<u8, Int> = Map()
+    for b in text.bytes() {
+        out[b] = (out[b] ?? 0) + 1
+    }
+    return out
+}
+
+fun main() {
+    // Keys 0, 1, 2 and on: no index until a key leaves the order.
+    var ordered: Map<Int, Int> = Map()
+    for i in 0..<10 {
+        ordered[i] = (ordered[i] ?? 0) + i
+        ordered[i / 2] = (ordered[i / 2] ?? 0) + 1
+    }
+    print(ordered)
+    ordered[1000] = (ordered[1000] ?? 0) + 7
+    ordered[-3] = (ordered[-3] ?? 0) - 1
+    ordered[4] = (ordered[4] ?? 0) * 3
+    print(ordered)
+
+    // Keys all over: an index from the start, and many growths.
+    var spread: Map<Int, Int> = Map()
+    var x = 1
+    for _ in 0..<20000 {
+        x = x * 48271 % 2147483647
+        let k = x % 3001
+        spread[k] = (spread[k] ?? 0) + 1
+    }
+    var most = 0
+    var total = 0
+    for (_, n) in spread {
+        total += n
+        if n > most {
+            most = n
+        }
+    }
+    print("${spread.count} $total $most ${spread[17] ?? -1} ${spread[3000] ?? -1} ${spread[3001] ?? -1}")
+
+    // Removed entries leave places that are found again.
+    for k in 0..<3001 {
+        if k % 3 == 0 {
+            spread.remove(k)
+        }
+    }
+    for k in 0..<3001 {
+        spread[k] = (spread[k] ?? 100) + 1
+    }
+    print("${spread.count} ${spread[0] ?? -1} ${spread[3] ?? -1}")
+
+    // Keys that are texts, short and long.
+    var words: Map<String, Int> = Map()
+    for i in 0..<5000 {
+        let w = if i % 4 == 0 { "w${i % 37}" } else { "a longer word, number ${i % 91}" }
+        words[w] = (words[w] ?? 0) + 1
+    }
+    print("${words.count} ${words["w0"] ?? -1} ${words["a longer word, number 90"] ?? -1} ${words["none"] ?? -1}")
+
+    let tally = Tally()
+    for i in 0..<1000 {
+        tally.count(i % 13, "k${i % 7}")
+    }
+    print("${tally.seen[12] ?? -1} ${tally.words["k3"] ?? -1} ${tally.seen.count} ${tally.words.count}")
+
+    let counted = bytes("the quick brown fox jumps over the lazy dog")
+    print("${counted[u8(111)] ?? -1} ${counted[u8(32)] ?? -1} ${counted[u8(33)] ?? -1} ${counted.count}")
+}

@@ -328,7 +328,8 @@ pub(super) fn settle(ck: &mut BodyCk) {
         tests.near.is_none() && only_operations && !tests.parts && !keeps_flags(&ck.cx.hir) && (quiet || has_loop(ck));
     let near = if grouped && !near::steps_by_branches(ck) { near::Near::of(ck) } else { None };
     let plain = quiet && only_operations && !ck.has_clause(ck.func, false) && !ck.has_clause(ck.func, true);
-    let narrow = plain && near.is_some();
+    // A loop finds the bounds of its variables itself: all of it is read.
+    let narrow = plain && near.is_some() && !has_loop(ck);
     let groups = near.map(|mut n| {
         if narrow {
             if !tests.wanted {
@@ -1215,7 +1216,30 @@ impl Flow<'_, '_> {
             sum.at_most(&Linear::constant(i.k.number()?), 0)
         };
         let named = self.loops.iter().flat_map(|l| &l.candidates).filter(|f| f.names(place));
-        named.filter(|f| after(f).is_some_and(|g| self.st.facts.prove(&g).proved)).cloned().collect()
+        let mut out: Vec<Rc<Fact>> =
+            named.filter(|f| after(f).is_some_and(|g| self.st.facts.prove(&g).proved)).cloned().collect();
+        // A new value made of the old one, as `i = 2 * i + 1` and
+        // `i = (i - 1) / 2`: what was known of the old one and holds of the
+        // new one too is kept in the same way, in a loop or not.
+        let of_old = |p: usize| match &self.places[p].key {
+            Key::Quotient(sum, ..) | Key::Remainder(sum, ..) => sum.terms.iter().any(|t| t.0 == place),
+            _ => p == place,
+        };
+        if v.terms.iter().any(|t| of_old(t.0)) {
+            let mut left = MOST_CANDIDATES;
+            for f in self.st.facts.list.iter().filter(|f| f.at != BY_TYPE && f.names(place)) {
+                if left == 0 {
+                    break;
+                }
+                if matches!(f.form, Form::One(_)) && !self.is_yes_or_no(f) && !out.iter().any(|g| g.form == f.form) {
+                    left -= 1;
+                    if after(f).is_some_and(|g| self.st.facts.prove(&g).proved) {
+                        out.push(f.clone());
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn change(&mut self, place: usize, by: Option<i128>) {
@@ -2284,6 +2308,33 @@ impl Flow<'_, '_> {
             {
                 left -= 1;
                 standing.push((f.clone(), true));
+            }
+        }
+        // A bound of a number the loop changes that the entry proves
+        // without stating it: not negative, and an index of a list whose
+        // count the loop leaves.
+        {
+            let numbers: Vec<usize> =
+                changed.iter().copied().filter(|&p| matches!(self.places[p].key, Key::Local(_))).collect();
+            let counts: Vec<usize> = (0..first)
+                .filter(|p| matches!(self.places[*p].key, Key::Count(_) | Key::FieldCount(..)))
+                .collect();
+            for &p in &numbers {
+                let i = Linear::place(p);
+                let mut offers = vec![Linear::default().at_most(&i, 0)];
+                offers.extend(counts.iter().map(|&c| i.at_most(&Linear::place(c), -1)));
+                for f in offers.into_iter().flatten() {
+                    if left == 0 {
+                        break;
+                    }
+                    if standing.iter().any(|s| s.0.form == f) || of_type.contains(&f) {
+                        continue;
+                    }
+                    if entry.facts.prove(&f).proved {
+                        left -= 1;
+                        standing.push((Rc::new(Fact { form: f, at: entry.facts.now }), true));
+                    }
+                }
             }
         }
         let head = |flow: &mut Self, standing: &[(Rc<Fact>, bool)]| {

@@ -133,6 +133,7 @@ fn lower_with(
         lets_followed: 0,
         self_returning: HashMap::new(),
         unchecked: None,
+        update_alone: None,
         alone: None,
         alone_forms: None,
         own_lists: None,
@@ -498,6 +499,8 @@ struct Lower<'a> {
     /// `List.getUnchecked` and `List.__setUnchecked`, once a proved index
     /// has asked for them.
     unchecked: Option<[hir::FuncId; 3]>,
+    /// `Map.__updateAlone`, once asked for (`borrow.rs`).
+    update_alone: Option<Option<usize>>,
     /// The fields whose list nothing else refers to (`alone.rs`), once a
     /// write to a list in a field has asked.
     alone: Option<alone::Found>,
