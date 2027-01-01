@@ -13,7 +13,7 @@ W=/opt/w/new/target/bench-compare
 cd /opt/w/new && for n in $(ls $W); do [ -f $W/$n/main.dovy ] || continue; /opt/c/dovy-$T build --release --cpu x86-64-v3 $W/$n/main.dovy -o $W/$n/dovy_tip_$T >/dev/null 2>$W/$n/tip.err || echo "BUILD FAILS $n: $(head -c 300 $W/$n/tip.err)"; done
 mkdir -p /opt/m/tip/$T
 python3 /opt/m/bin/codediff.py $W /opt/m/tip/$T/code.json dovy_main dovy_tip_$T > /opt/m/tip/$T/code.log
-CH=$(awk '$2=="True" || $12!=0 {print $1}' /opt/m/tip/$T/code.log | tr '\n' ',' | sed 's/,$//')
+CH=$(awk '$2=="True" || $10!=0 {print $1}' /opt/m/tip/$T/code.log | tr '\n' ',' | sed 's/,$//')
 echo "changed: $CH"
 [ -z "$CH" ] && { echo $T > /opt/m/last_tip; echo NO-CODE-CHANGE; exit 0; }
 # rounds as before: mapreduce 31, the programs already at 41 rounds or more 41, the others 9
