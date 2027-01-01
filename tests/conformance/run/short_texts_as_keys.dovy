@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A text of a few bytes is hashed and compared as one number (10.4). A
+// key is found whatever way its text was made: written in the program,
+// joined, cut out of a longer one, or built; and texts that
+// differ only by a zero byte or by their length stay different keys.
+
+fun made(text: String): List<String> {
+    let long = "....$text...."
+    var builder = StringBuilder()
+    builder.append(text)
+    var joined = ""
+    for c in text.chars() {
+        joined = joined + "$c"
+    }
+    return [text, long.split("....")[1], "|$text|".split("|")[1], builder.build(), joined]
+}
+
+fun main() {
+    let keys = ["", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh", "abcdefghi", "b", "ba", "a\u{0}", "a\u{0}\u{0}", "\u{0}", "\u{0}a", "é", "ée", "日本", "sku-123", "sku-124", "sku-1234"]
+    var places: Map<String, Int> = [:]
+    for i in 0..<keys.count {
+        places[keys[i]] = i
+    }
+    print(places.count)
+    var found = 0
+    var equal = 0
+    var ordered = 0
+    for i in 0..<keys.count {
+        for form in made(keys[i]) {
+            if places[form] == i {
+                found += 1
+            }
+            for j in 0..<keys.count {
+                if (form == keys[j]) == (i == j) {
+                    equal += 1
+                }
+                let order = form.compare(keys[j])
+                if (order == 0) == (i == j) and (order < 0) == (keys[i] < keys[j]) {
+                    ordered += 1
+                }
+            }
+        }
+    }
+    print("$found $equal $ordered")
+
+    // The same keys in a set, and taken out again in another order.
+    var seen: Set<String> = []
+    for key in keys {
+        for form in made(key) {
+            seen.add(form)
+        }
+    }
+    print(seen.count)
+    var left = keys.count
+    for key in keys.reversed() {
+        if seen.remove(made(key)[1]) {
+            left -= 1
+        }
+    }
+    print("$left ${seen.count}")
+
+    // Counted by short names that are built each time.
+    var counts: Map<String, Int> = [:]
+    for i in 0..<3000 {
+        let name = "k-${i % 700}"
+        counts[name] = (counts[name] ?? 0) + 1
+    }
+    print("${counts.count} ${counts["k-0"] ?? 0} ${counts["k-699"] ?? 0} ${counts["k-700"] ?? 0}")
+    print("a" < "a\u{0}")
+    print("a\u{0}" < "ab")
+    print("abcdefg" < "abcdefgh")
+    print("abcdefgh".compare("abcdefg"))
+}
