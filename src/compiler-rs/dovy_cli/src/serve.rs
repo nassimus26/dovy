@@ -35,9 +35,21 @@ fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) ->
              or build it with `dovy build --release {source} -o {name}` (or set {named} to its path)"
         ));
     };
-    let status =
-        Command::new(&program).args(args).status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
-    Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+    let mut command = Command::new(&program);
+    command.args(args);
+    // It takes the place of `dovy`: a signal sent to this process is then
+    // its own to answer, as `dovy profile` does by writing its recording.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let e = command.exec();
+        Err(format!("cannot run {}: {e}", program.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
+        Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
+    }
 }
 
 pub fn run(args: &[String]) -> Result<ExitCode, String> {
