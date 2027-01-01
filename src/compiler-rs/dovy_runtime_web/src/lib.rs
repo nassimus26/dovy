@@ -162,6 +162,14 @@ pub extern "C" fn dovy_rt_read_line(out: W) -> u8 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_enter() -> u8 {
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_leave() {}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_dedicated_enter() -> u8 {
     0
 }

@@ -6,7 +6,7 @@
 // the first time the program is late, so a program that never is pays
 // nothing. Two fibers never draw at once: the stage gives turns.
 
-import ui.{Stage, StageTurn, Image, after}
+import ui.{Stage, StageTurn, Image, after, takeThread, giveThread}
 
 internal class StandIn(internal gpu: Gpu, internal renderer: Renderer, internal surface: Surface) {
     internal var pictures: Map<Int, Image> = [:]
@@ -44,6 +44,8 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer, internal 
 /// Draws on the CAMetalLayer at address `layer` for `stage` until the
 /// window closes. Runs in a task of its own.
 pub fun drawWhileBusy(stage: Stage, layer: Int) {
+    // A busy program keeps the pool's carriers too.
+    let own = takeThread()
     var hand: StandIn? = null
     var failed = false
     while not failed and stage.awaitMotion() {
@@ -68,6 +70,7 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
         sleep(Duration(max(left, step / 4)))
     }
     hand?.close()
+    giveThread(own)
 }
 
 /// The address of an object, for a fiber that may not hold it.

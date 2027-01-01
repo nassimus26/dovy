@@ -11,7 +11,7 @@
 
 import os
 import time.{Instant}
-import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined, catchUp}
+import ui.{Window, PointerShape, Dropped, InputEvent, Key, KeyMods, AmbientRoot, Command, Device, Insets, PointerKind, FramePacer, refreshInterval, refreshRate, Image, Op, Rect, displayList, pixelSide, Stage, HeldFrame, hold, glides, rejoined, catchUp, takeThread, giveThread}
 import uimetal.{addressOf, Objc, Id, Quad, Gpu, Renderer, Surface, Target, loadObjc, drawWhileBusy}
 
 pub value ShellError(pub message: String) : Error {}
@@ -766,9 +766,7 @@ internal fun activates(): Bool = os.env("DOVY_UI_ACTIVATE") != "0"
 
 // The fiber may move between threads again.
 fun unpin(pinned: Bool) {
-    if pinned {
-        unsafe { __pinLeave() }
-    }
+    giveThread(pinned)
 }
 
 /// Opens a window titled `title` showing `content`, `width` by `height`
@@ -790,8 +788,9 @@ pub fun openWindow(
         return Err(ShellError("the macOS shell runs only on macOS"))
     }
     // A fiber that is not the main thread's own may run on it for a while:
-    // it stays there until the window closes.
-    let pinned = unsafe { __pinEnter() == 1 }
+    // it stays there, and no task of the program beside it, until the window
+    // closes.
+    let pinned = takeThread()
     if not onMainThread() {
         unpin(pinned)
         return Err(ShellError("the macOS shell opens windows on the main thread only (call it from main)"))

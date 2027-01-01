@@ -8,7 +8,7 @@
 // through a DXGI swapchain (gpu.dovy).
 
 @When(os = "windows")
-import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, Rect, FramePacer, refreshInterval, refreshRate, pixelSide}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, Dropped, AmbientRoot, Device, PointerKind, Rect, FramePacer, refreshInterval, refreshRate, pixelSide, takeThread, giveThread}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -367,7 +367,7 @@ pub class AppWindow(internal var ui: Window) {
     internal fun unpin() {
         if pinned {
             pinned = false
-            unsafe { __pinLeave() }
+            giveThread(true)
         }
     }
 
@@ -776,9 +776,9 @@ pub fun openWindow(
     let app = AppWindow(ui)
     unsafe {
         // Windows gives a window's messages, and OLE its drags, only to the
-        // thread that made it: the fiber stays on it until the window
-        // closes.
-        app.pinned = __pinEnter() == 1
+        // thread that made it: the fiber stays on it, and no task of the
+        // program beside it, until the window closes.
+        app.pinned = takeThread()
         SetProcessDPIAware()
         app.scale = if scale > 0 then scale else scaleOfScreen()
         let cls = windowClass

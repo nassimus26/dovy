@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The thread of a window (11.11, 30.3). Fibers share the carriers of the
+// pool, a time slice each: behind the tasks of a busy program, the fiber of
+// a window would answer late, and its frames stutter. It has its thread to
+// itself instead, which the system shares out as it does any other's, and
+// so has the fiber that draws while the program is busy.
+
+@Foreign("dovy_rt_own_thread_enter")
+unsafe fun ownThreadEnter(): u8
+
+@Foreign("dovy_rt_own_thread_leave")
+unsafe fun ownThreadLeave()
+
+/// For a shell: the running fiber stays on its thread, and no task of the
+/// program runs there, until `giveThread` gets what this returned.
+pub fun takeThread(): Bool = unsafe { ownThreadEnter() } == 1
+
+/// The end of `takeThread`, by the same fiber.
+pub fun giveThread(taken: Bool) {
+    if taken {
+        unsafe { ownThreadLeave() }
+    }
+}

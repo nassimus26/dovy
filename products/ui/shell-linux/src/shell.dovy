@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer, or by the Vulkan renderer when the
 // build and the run ask for it (gpu.dovy), and put on the screen.
 
-import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer, pixelSide}
+import ui.{Window, ImageSide, PointerShape, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer, pixelSide, takeThread, giveThread}
 import os
 import time.{Instant}
 
@@ -296,24 +296,25 @@ pub class AppWindow(internal var ui: Window) {
     /// Runs until the window is closed: input looked at every few
     /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
+        let own = takeThread()
         while self.pump() {
             self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
+        giveThread(own)
         self.close()
     }
 
     /// Runs as `run` does for `d`, then returns whether the window is
     /// still open; for tests and programs with their own loop.
     pub fun runFor(d: Duration): Bool {
+        let own = takeThread()
         let end = Instant.now() + d
-        while Instant.now() < end {
-            if not self.pump() {
-                return false
-            }
+        while Instant.now() < end and self.pump() {
             let left = end - Instant.now()
             let wait = pacer.idleWait(ui, Instant.now())
             self.waitForInput(if left < wait then left else wait)
         }
+        giveThread(own)
         return open
     }
 

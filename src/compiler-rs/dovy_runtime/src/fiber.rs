@@ -1158,6 +1158,9 @@ pub struct Worker {
     /// [`c_stack_top`]), and how many C calls run on it now (chapter 15.8).
     ffi_stack: *mut u8,
     ffi_depth: usize,
+    /// How many times its fiber took the thread for itself
+    /// ([`dovy_rt_own_thread_enter`]).
+    own: usize,
     /// When the outermost of them started, in [`sys::ticks`].
     ffi_since: u64,
     /// Where the running fiber's stack was when it called C.
@@ -1790,6 +1793,7 @@ unsafe fn new_worker(w: *mut Worker) {
             preempt: false,
             ffi_stack: null_mut(),
             ffi_depth: 0,
+            own: 0,
             ffi_since: 0,
             ffi_sp: 0,
             idle_sp: AtomicUsize::new(0),
@@ -1834,7 +1838,7 @@ unsafe fn new_worker(w: *mut Worker) {
 // would never go on. Another carrier stands in for each one lost (chapter
 // 11.11), so that as many as the pool has run fibers.
 //
-// A carrier is lost, or away, in two cases:
+// A carrier is lost, or away, in three cases:
 //
 // - Its thread is inside a foreign call for [`FOREIGN_LONG`]. Only the
 //   ticker looks for that, and it looks only while a fiber waits for a
@@ -1844,6 +1848,7 @@ unsafe fn new_worker(w: *mut Worker) {
 //   lock the runtime cannot see, and a fiber that then wanted it here would
 //   block the only thread that can let it go: until the foreign call
 //   returns, the carrier runs only fibers that cannot run elsewhere.
+// - Its fiber took the thread for itself ([`dovy_rt_own_thread_enter`]).
 //
 // Fibers under foreign frames never move; only those that could be stolen
 // go to the replacement.
@@ -1876,7 +1881,10 @@ fn carriers() -> impl Iterator<Item = *mut Worker> {
 #[inline]
 unsafe fn under_foreign(w: *mut Worker) -> bool {
     // SAFETY: a worker lives as long as the program.
-    unsafe { core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0 && !(*w).pinned }
+    unsafe {
+        (core::ptr::read_volatile(&raw const (*w).ffi_depth) > 0 || core::ptr::read_volatile(&raw const (*w).own) > 0)
+            && !(*w).pinned
+    }
 }
 
 /// Whether `w` is lost to the fibers that wait for a carrier. A hint
@@ -1886,7 +1894,8 @@ unsafe fn away(w: *mut Worker) -> bool {
     // SAFETY: a worker lives as long as the program.
     unsafe {
         under_foreign(w)
-            && (core::ptr::read_volatile(&raw const (*w).idle)
+            && (core::ptr::read_volatile(&raw const (*w).own) > 0
+                || core::ptr::read_volatile(&raw const (*w).idle)
                 || (core::ptr::read_volatile(&raw const (*w).call_long)
                     && core::ptr::read_volatile(&raw const (*w).ffi_since)
                         == core::ptr::read_volatile(&raw const (*w).call_seen)))
@@ -2075,6 +2084,57 @@ unsafe fn balance_spares(now: u64) -> bool {
 
 // ------------------------------------------------------- dedicated thread
 //
+/// The running fiber takes its thread for itself until
+/// [`dovy_rt_own_thread_leave`]: it stays on it, and the fibers that could
+/// run elsewhere do, on a carrier that stands in for this one. For a fiber
+/// that owes someone an answer in time, such as the one of a window, whose
+/// thread the system shares out by its own rules: behind the tasks of a
+/// program it would wait a time slice for each. 1 when it did; 0 where the
+/// carrier is none of the pool's.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_enter() -> u8 {
+    if INIT.load(Ordering::Acquire) != 2 {
+        return 0;
+    }
+    let w = worker();
+    if w.is_null() {
+        return 0;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; this thread's worker and its running fiber.
+    unsafe {
+        if (*w).pinned || !(*w).sim.is_null() || (*w).current.is_null() {
+            unlock();
+            return 0;
+        }
+        (*(*(*w).current).rest).pins += 1;
+        (*w).own += 1;
+        // What waits behind this fiber already.
+        relieve(w, false);
+    }
+    unlock();
+    1
+}
+
+/// The end of [`dovy_rt_own_thread_enter`], by the same fiber.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_own_thread_leave() {
+    let w = worker();
+    if w.is_null() {
+        return;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; this thread's worker and its running fiber,
+    // which stayed here since it entered.
+    unsafe {
+        if (*w).own > 0 {
+            (*w).own -= 1;
+            (*(*(*w).current).rest).pins -= 1;
+        }
+    }
+    unlock();
+}
+
 // One thread outside the pool that fibers move to for work that must stay
 // on one thread and may hold it long, such as calls into Python (chapter
 // 15.3): its carrier is never stolen from, never steals and is never

@@ -8,7 +8,7 @@
 // are one fiber's at a time: the stage gives turns, and every call here
 // that touches it is made in one.
 
-import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, Op, Rect, Color, after}
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, Op, Rect, Color, after, takeThread, giveThread}
 
 /// A window's device, queue and swapchain, as another fiber may know them:
 /// their addresses.
@@ -98,6 +98,8 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
 /// Runs in a task of its own, which has to end before the window's own
 /// device is closed.
 pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
+    // A busy program keeps the pool's carriers too.
+    let own = takeThread()
     var hand: StandIn? = null
     let tries = BusyTries()
     while true {
@@ -164,4 +166,5 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         sleep(Duration(max(left, step / 4)))
     }
     hand?.close()
+    giveThread(own)
 }
