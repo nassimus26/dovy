@@ -1153,7 +1153,7 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
     }
     lap("lower start", t)
     l.exportAll()
-    while l.nextWork < l.queue.count and l.endless == null {
+    while l.hasWork() and l.endless == null {
         let work = l.queue[l.nextWork]
         l.nextWork += 1
         if work.kind == WORK_HIR {
@@ -1224,7 +1224,7 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
             let id = l.program.functions.count
             l.gap = ""
             var made: List<Function> = []
-            let failed = catchFailure { made.add(if work.kind == WORK_EQ then l.eqGlue(work.ty, id) else if work.kind == WORK_HASH then l.hashGlue(work.ty, id) else if work.kind == WORK_DROP then l.dropGlue(work.ty, id) else if work.kind == WORK_TRACE then l.traceGlue(work.ty, id) else if work.kind == WORK_CLOSE then l.closeGlue(work.ty, id) else l.retainElemsGlue(work.ty, id)) }
+            let failed = catchFailure { made.add(if work.kind == WORK_EQ then l.eqGlue(work.ty, id) else if work.kind == WORK_HASH then l.hashGlue(work.ty, id) else if work.kind == WORK_DROP then l.dropGlue(work.ty, id) else if work.kind == WORK_TRACE then l.traceGlue(work.ty, id) else if work.kind == WORK_CLOSE then l.closeGlue(work.ty, id) else if work.kind == WORK_TRAIT_CAST then l.castGlue(work.ty, id) else l.retainElemsGlue(work.ty, id)) }
             match failed {
                 Ok(_)        -> {
                     if l.gap != "" {
@@ -1239,6 +1239,10 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
     }
     if l.endless != null {
         return l
+    }
+    // The types trait values hold are known: what each cast to a trait finds.
+    for c in l.casts {
+        l.program.functions[c.func] = if c.gap != "" then Function(hexOf("!unported glue: ${c.gap}"), l.program.functions[c.func].symbol) else l.castGlue(c.to, c.func)
     }
     // Classes named only in debug information get their layouts now.
     while l.pendingClasses.count > 0 {

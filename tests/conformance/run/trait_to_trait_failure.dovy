@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `x as any Trait` fails when the type of the value does not implement the
+// trait (chapter 2.16).
+
+trait Named { fun name(): String }
+
+trait Scored : Named { fun score(): f64 }
+
+class Plain : Named { pub fun name(): String = "plain" }
+
+class Half : Scored {
+    pub fun name(): String = "half"
+    pub fun score(): f64 = 0.5
+}
+
+fun main() {
+    let all: List<any Named> = [Half(), Plain()]
+    for x in all {
+        print((x as any Scored).score())
+    }
+}

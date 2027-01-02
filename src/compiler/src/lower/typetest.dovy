@@ -4,14 +4,153 @@
 // Type tests and casts (chapter 2.16; src/compiler-rs/dovy_mir/src/lower/
 // typetest.rs). A class instance is tested by walking the chain of
 // parents in its type information; a trait value by its method table,
-// whose first word identifies the boxed type; a nullable value by its
-// flag, then its payload.
+// whose first word identifies the boxed type, which a test for a trait
+// looks up; a nullable value by its flag, then its payload.
 
-import types.{Type, TypeKind}
-import mir.{BinOp, Callee, Const, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator}
-import mir.{runtimeSymbol, OBJECT_HEADER}
+import types.{TraitRef, Type, TypeKind, adtType}
+import mir.{BinOp, Callee, Const, Function, MTy, Num, Operand, Place, Rvalue, RuntimeFn, Stmt, Terminator}
+import mir.{localPlace, runtimeSymbol, OBJECT_HEADER}
 
 internal value Held(pub value: Val, pub ty: Type)
+
+// The address of what a trait value holds, and its method table for
+// another trait.
+internal value Recast(pub data: Operand, pub table: Operand)
+
+// A type a cast's function knows: its number, and its method table, or -1
+// for a trait type.
+internal value CastFrom(pub id: Int, pub table: Int)
+
+// A cast of trait values to another trait type. Which types they hold is
+// known only once the whole program is lowered, so a function of its own
+// finds the method table, written last: `(table: ptr) -> ptr`, the one for
+// `to` of the type that this one is for, null when it does not implement
+// the trait, `NESTED` when it is a trait type itself.
+internal class TraitCast(pub to: Type, pub func: Int) {
+    // How many of the program's method tables were looked at, and the types
+    // met.
+    pub var looked: Int = 0
+    pub var met: Set<String> = Set()
+    pub var found: List<CastFrom> = []
+    // What could not be made.
+    pub var gap: String = ""
+}
+
+internal const WORK_TRAIT_CAST: Int = 17
+
+// What a cast's function gives for a trait type: the value is a trait
+// value in a box, and what that one holds is to be looked at.
+const NESTED: Int = 1
+
+extend Lower {
+    // The function that finds the method table for the trait type `to`.
+    internal fun castFn(to: Type): Int {
+        let key = tkey(to)
+        let known = castIds[key]
+        if known != null {
+            return casts[known].func
+        }
+        let w = Work(WORK_TRAIT_CAST, -1, [])
+        w.ty = to
+        let id = newFunc(w)
+        castIds[key] = casts.count
+        casts.add(TraitCast(to, id))
+        return id
+    }
+
+    // Whether something is left to lower: once nothing is, the members that
+    // the casts to trait types give a way to.
+    internal fun hasWork(): Bool {
+        if nextWork >= queue.count {
+            self.findCastTables()
+        }
+        return nextWork < queue.count
+    }
+
+    // Look at the types held by trait values since the last time: each
+    // that implements the trait of a cast gets its method table, whose
+    // functions may be new to the program.
+    fun findCastTables() {
+        var i = 0
+        while i < casts.count {
+            let c = casts[i]
+            // Another library of a live session may have made the value, of
+            // any type declared so far.
+            if session != null and c.looked == 0 {
+                for a in 0..<hir.adts.count {
+                    if hir.adts[a].generics.count == 0 {
+                        self.castFrom(c, adtType(a))
+                    }
+                }
+            }
+            while c.looked < boxed.count {
+                let (held, _) = boxed[c.looked]
+                c.looked += 1
+                self.castFrom(c, held)
+            }
+            i += 1
+        }
+    }
+
+    fun castFrom(c: TraitCast, ty: Type) {
+        let key = tkey(ty)
+        if c.met.contains(key) {
+            return
+        }
+        c.met.add(key)
+        if ty.kind == TypeKind.Dyn {
+            c.found.add(CastFrom(typeId(ty), -1))
+            return
+        }
+        let tr = tys.dynOf(c.to) ?? return
+        if not self.holdsTrait(ty, tr) {
+            return
+        }
+        let table = vtable(ty, c.to)
+        if table == null {
+            c.gap = gap
+            return
+        }
+        c.found.add(CastFrom(typeId(ty), table))
+    }
+
+    // Whether `ty`, which is not a trait type, implements `tr`, written or
+    // generated.
+    fun holdsTrait(ty: Type, tr: TraitRef): Bool {
+        if tr.id == anythingTrait or hir.implementsTrait(ty, tr) {
+            return true
+        }
+        if tr.id != showTrait {
+            return false
+        }
+        let adt = adtOf(ty)
+        if adt >= 0 {
+            return showMethod(adt) >= 0
+        }
+        return ty.kind == TypeKind.Str or ty.kind == TypeKind.Int or ty.kind == TypeKind.Float or ty.kind == TypeKind.Bool or ty.kind == TypeKind.Char
+    }
+
+    // The function of `WORK_TRAIT_CAST`.
+    internal fun castGlue(to: Type, id: Int): Function {
+        let f = glueLower("cast", to, id, MTy.Ptr)
+        let r = f.func.retLocal ?? 0
+        let held = f.newLocal(MTy.Ptr)
+        f.func.params = [held]
+        for c in casts[castIds[tkey(to)] ?? 0].found {
+            let same = f.compute(MTy.I8, Rvalue.Bin(BinOp.Eq, ptrNum(), Operand.Copy(Place(true, held, 0, MTy.Ptr)), intOp(c.id, MTy.Ptr), noSite()))
+            let yes = f.newBlock()
+            let next = f.newBlock()
+            f.termTo(Terminator.Branch(same, yes, next), yes)
+            let given = if c.table >= 0 then Operand.Const(Const.VTable(c.table)) else intOp(NESTED, MTy.Ptr)
+            f.assign(localPlace(r, MTy.Ptr), Rvalue.Use(given))
+            f.termTo(Terminator.Return, next)
+        }
+        f.assign(localPlace(r, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+        f.term(Terminator.Return)
+        f.finish()
+        return f.func
+    }
+}
 
 extend FnLower {
     // A scalar copied to a new local, so that it can be dereferenced.
@@ -32,6 +171,31 @@ extend FnLower {
         let o = derefLocal(obj)
         let f = l.field(from, 0) ?? return null
         return Held(at(Place(true, o, OBJECT_HEADER + f.offset, f.ty)), t)
+    }
+
+    // The address of what the trait value `v` holds, and its method table
+    // for the trait type `to`, null when it does not implement the trait.
+    fun toTrait(v: Val, to: Type): Recast {
+        let find = l.castFn(to)
+        let p = l.program.ptrBytes
+        let layout = MTy.Agg(l.dynLayout())
+        let fat = mem(v, layout)
+        let data = derefLocal(Operand.Copy(fat.field(0, MTy.Ptr)))
+        let vt = derefLocal(Operand.Copy(fat.field(p, MTy.Ptr)))
+        let table = temp(MTy.Ptr)
+        let head = newBlock()
+        let nested = newBlock()
+        let done = newBlock()
+        termTo(Terminator.Goto(head), head)
+        push(Stmt.Call(table, Callee.Func(find), [Operand.Copy(localPlace(vt, MTy.Ptr))]))
+        let again = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, l.ptrNum(), Operand.Copy(table), intOp(NESTED, MTy.Ptr), l.noSite()))
+        termTo(Terminator.Branch(again, nested, done), nested)
+        // The box holds a trait value: its method table, then its address.
+        let inner = Place(true, data, 0, layout)
+        assign(localPlace(vt, MTy.Ptr), Rvalue.Use(Operand.Copy(inner.field(p, MTy.Ptr))))
+        assign(localPlace(data, MTy.Ptr), Rvalue.Use(Operand.Copy(inner.field(0, MTy.Ptr))))
+        termTo(Terminator.Goto(head), done)
+        return Recast(Operand.Copy(localPlace(data, MTy.Ptr)), Operand.Copy(table))
     }
 
     // 1 when `v`, a `from`, holds a `to`.
@@ -59,6 +223,10 @@ extend FnLower {
         }
         if from == to {
             return intOp(1, MTy.I8)
+        }
+        if from.kind == TypeKind.Dyn and to.kind == TypeKind.Dyn {
+            let c = self.toTrait(v, to)
+            return compute(MTy.I8, Rvalue.Bin(BinOp.Ne, l.ptrNum(), c.table, intOp(0, MTy.Ptr), l.noSite()))
         }
         if from.kind == TypeKind.Dyn {
             let p = l.program.ptrBytes
@@ -112,6 +280,14 @@ extend FnLower {
         if inner != null {
             let p = payload(v, from)
             return downcast(p, inner, to)
+        }
+        if from.kind == TypeKind.Dyn and to.kind == TypeKind.Dyn {
+            // The same value, with the method table of the other trait.
+            let c = self.toTrait(v, to)
+            let fat = temp(MTy.Agg(l.dynLayout()))
+            assign(fat.field(0, MTy.Ptr), Rvalue.Use(c.data))
+            assign(fat.field(l.program.ptrBytes, MTy.Ptr), Rvalue.Use(c.table))
+            return Val.Mem(fat)
         }
         if from.kind == TypeKind.Dyn {
             let fat = mem(v, MTy.Agg(l.dynLayout()))

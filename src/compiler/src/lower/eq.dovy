@@ -146,7 +146,7 @@ extend Lower {
     }
 
     // A function with no body of its own in the program.
-    fun glueLower(what: String, ty: Type, id: Int, ret: MTy): FnLower {
+    internal fun glueLower(what: String, ty: Type, id: Int, ret: MTy): FnLower {
         let shown = show(ty)
         let func = Function(hexOf("$what $shown"), hexOf(mangle(package, "$what\$\$$id\$\$${plainName(shown)}")))
         func.ret = ret

@@ -1573,6 +1573,12 @@ impl<'h> Interp<'h> {
                 let held = o.borrow().fields[0].clone();
                 self.is_a(&held, target)
             }
+            // A trait type: of any value whose type implements the trait.
+            _ if let Some(tr) = self.hir.dyn_of(target).cloned() => {
+                let Some(ty) = type_of(v) else { return false };
+                Some(tr.trait_) == self.hir.anything
+                    || self.hir.impl_of(ty, tr.trait_).is_some_and(|(_, args)| args == tr.args)
+            }
             V::Obj(o) => {
                 let ty = o.borrow().ty;
                 match self.hir.adt_of(target) {

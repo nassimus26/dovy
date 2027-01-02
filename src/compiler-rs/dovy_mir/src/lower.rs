@@ -156,6 +156,9 @@ fn lower_with(
         only_called: HashMap::new(),
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
+        tabled: Vec::new(),
+        casts: Vec::new(),
+        cast_ids: HashMap::new(),
         next_func: 0,
         managed_tys: HashMap::new(),
         closed_fns: HashMap::new(),
@@ -243,7 +246,7 @@ fn lower_with(
     let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     let mut unoptimized = Vec::new();
     let mut made: HashMap<FuncId, hir::FuncId> = HashMap::new();
-    while let Some(work) = l.queue.pop_front() {
+    while let Some(work) = l.next_work() {
         if l.program.endless.is_some() {
             break;
         }
@@ -270,6 +273,7 @@ fn lower_with(
             Work::Close(ty) => l.close_glue(ty, id, package),
             Work::Eq(ty) => l.eq_glue(ty, id, package),
             Work::Hash(ty) => l.hash_glue(ty, id, package),
+            Work::TraitCast(ty) => l.cast_glue(ty, id, package),
             Work::FfiThunk(f) => l.ffi_thunk(f, package),
             Work::Callback(f) => l.callback_wrapper(f, package),
             Work::FfiPtrThunk(id) => l.ffi_ptr_thunk(id, package),
@@ -280,11 +284,7 @@ fn lower_with(
             unoptimized.push(func.clone());
         }
         if !raw {
-            let owners = crate::moved::owners(&func);
-            crate::opt::moves(&mut func);
-            crate::moved::last_uses(&l.program, &mut func, owners);
-            crate::moved::empty(&l.program, &mut func);
-            crate::taken::taken(&mut func);
+            tidy(&l.program, &mut func);
         }
         l.program.functions.push(func);
     }
@@ -294,6 +294,18 @@ fn lower_with(
         l.program.functions.clear();
         l.program.exports.clear();
         return Some(l.program);
+    }
+    // The types trait values hold are known: what each cast to a trait finds.
+    for i in 0..l.casts.len() {
+        let (to, id) = (l.casts[i].to, l.casts[i].func);
+        let mut func = l.cast_glue(to, id, package);
+        if verify {
+            unoptimized[id.0 as usize] = func.clone();
+        }
+        if !raw {
+            tidy(&l.program, &mut func);
+        }
+        l.program.functions[id.0 as usize] = func;
     }
     // Classes named only in debug information get their layouts now.
     while let Some(ty) = l.pending_classes.pop() {
@@ -382,6 +394,15 @@ fn lower_with(
     Some(l.program)
 }
 
+/// The passes each function goes through as it is made.
+fn tidy(program: &Program, func: &mut Function) {
+    let owners = crate::moved::owners(func);
+    crate::opt::moves(func);
+    crate::moved::last_uses(program, func, owners);
+    crate::moved::empty(program, func);
+    crate::taken::taken(func);
+}
+
 /// Where the fields of a `value`, `class` or `enum` type are.
 #[derive(Debug, Clone)]
 struct AdtLayout {
@@ -453,6 +474,9 @@ enum Work {
     /// The hash of a value of a recursive value or enum type, by its
     /// address.
     Hash(Ty),
+    /// What finds a type's method table for this trait type. Its
+    /// body is written last, when every type held is known.
+    TraitCast(Ty),
     /// The thunk of a C function, run on the carrier's stack.
     FfiThunk(hir::FuncId),
     /// A function of the C convention that calls a Dovy function: what C
@@ -603,6 +627,12 @@ struct Lower<'a> {
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
     type_ids: HashMap<Ty, u64>,
+    /// The type each method table of the program is for, in their order.
+    tabled: Vec<Ty>,
+    /// The casts to trait types (`typetest.rs`), and the place of each
+    /// trait type among them.
+    casts: Vec<typetest::TraitCast>,
+    cast_ids: HashMap<Ty, usize>,
 }
 
 impl<'a> Lower<'a> {
@@ -744,6 +774,15 @@ impl<'a> Lower<'a> {
             });
         self.self_returning.insert(f, known);
         known
+    }
+
+    /// What to lower next: once nothing is left, the members that the casts
+    /// to trait types give a way to.
+    fn next_work(&mut self) -> Option<Work> {
+        if self.queue.is_empty() {
+            self.find_cast_tables();
+        }
+        self.queue.pop_front()
     }
 
     fn new_func(&mut self, work: Work) -> FuncId {
@@ -1230,6 +1269,7 @@ impl<'a> Lower<'a> {
         };
         self.program.vtables.push(VTable { type_id, obj_offset, funcs, dyn_key });
         self.vtables.insert((concrete, dyn_ty), id);
+        self.tabled.push(concrete);
         id
     }
 

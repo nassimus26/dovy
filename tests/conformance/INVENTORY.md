@@ -28,7 +28,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.13 Generics | run/method_type_arguments.dovy, run/type_param_defaults.dovy, errors/call_mistakes.dovy, errors/declaration_mistakes.dovy, errors/generic_grows_without_end.dovy |
 | 2.14 Traits | run/arrays.dovy, run/derive_eq_own_hash.dovy, run/operator_traits.dovy, run/primitive_operators.dovy, run/show.dovy, run/some_types.dovy, run/trait_extends_show.dovy, errors/ord_without_compare.dovy, errors/primitive_operators.dovy, errors/some_types.dovy, errors/trait_value_not_shown.dovy |
 | 2.15 The `dyn` type *(Locked as a feature)* | run/dyn.dovy, run/dyn_as_trait.dovy, run/dyn_convert.dovy, run/dyn_methods.dovy, run/dyn_missing.dovy, run/dyn_nullable_elements.dovy, run/dyn_operators.dovy, run/dyn_shared_class.dovy, errors/dyn.dovy |
-| 2.16 Type tests and casts | run/cast_failure.dovy, run/ml_activations.dovy, run/type_tests.dovy, errors/type_tests.dovy |
+| 2.16 Type tests and casts | run/cast_failure.dovy, run/ml_activations.dovy, run/trait_to_trait.dovy, run/trait_to_trait_failure.dovy, run/type_tests.dovy, errors/type_tests.dovy |
 | 2.17 Type inference | errors/report_ranges.dovy |
 | 3.1 Local bindings | run/deferred_let.dovy, run/function_values.dovy, run/lazy_let.dovy, run/lazy_let_released_in_order.dovy, run/lazy_scope_ends.dovy, run/lazy_scope_ends_first.dovy, run/tuples.dovy, errors/deferred_let.dovy, errors/lazy_let.dovy, errors/tuples.dovy |
 | 3.2 Constants and top-level bindings | none |

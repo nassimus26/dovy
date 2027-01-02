@@ -19,7 +19,7 @@ use super::ensure_body;
 use super::reflect::specialize;
 use crate::collect::{Cx, Source};
 use crate::reflect::Site;
-use crate::{AdtId, ExprKind, FuncId, FuncKind, ParamId, Span, TableEntry, TraitRef, Ty};
+use crate::{AdtId, ExprKind, FuncId, FuncKind, ParamId, PatKind, Span, TableEntry, TraitId, TraitRef, Ty};
 
 /// Types nested deeper than this are not gone into: an instance that calls
 /// itself with ever larger types is reported by code generation (2.13).
@@ -116,6 +116,11 @@ struct Walk {
     queue: VecDeque<(FuncId, Vec<Ty>, Span)>,
     seen: HashSet<(FuncId, Vec<Ty>)>,
     types: HashSet<Ty>,
+    /// The types of `types` that are declared, in the order they were met.
+    met: Vec<Ty>,
+    /// The traits that values are tested for, and those they extend: any
+    /// type met that implements one may run its members through a table.
+    tested: HashSet<TraitId>,
 }
 
 /// Make every expansion of a late member that the program may run.
@@ -123,7 +128,13 @@ pub(super) fn expand_late(cx: &mut Cx) {
     if cx.reflect.late.is_empty() {
         return;
     }
-    let mut w = Walk { queue: VecDeque::new(), seen: HashSet::new(), types: HashSet::new() };
+    let mut w = Walk {
+        queue: VecDeque::new(),
+        seen: HashSet::new(),
+        types: HashSet::new(),
+        met: Vec::new(),
+        tested: HashSet::new(),
+    };
     for i in 0..cx.hir.funcs.len() {
         let def = &cx.hir.funcs[i];
         if def.generics.is_empty() && def.body.as_ref().is_some_and(|b| b.root.is_some()) {
@@ -195,12 +206,47 @@ impl Walk {
                     }
                 }
                 ExprKind::CCallback(g) => self.add(cx, *g, Vec::new(), at),
+                ExprKind::Cast { target, .. } | ExprKind::TypeTest { target, .. } => {
+                    let to = cx.hir.subst(*target, &subst);
+                    self.test(cx, to, at);
+                }
                 _ => {}
+            }
+        }
+        for p in &body.pats {
+            if let PatKind::Type { target, .. } = p.kind {
+                let to = cx.hir.subst(target, &subst);
+                self.test(cx, to, from);
             }
         }
         for l in &body.locals {
             let ty = cx.hir.subst(l.ty, &subst);
             self.meet(cx, ty, from);
+        }
+    }
+
+    /// A value is tested for the type `to`: of a trait type, the types met so
+    /// far that implement it.
+    fn test(&mut self, cx: &mut Cx, to: Ty, from: Span) {
+        let Some(tr) = cx.hir.dyn_of(to).cloned() else { return };
+        for t in cx.hir.with_supers(&tr, None) {
+            if !self.tested.insert(t.trait_) {
+                continue;
+            }
+            for ty in self.met.clone() {
+                self.implementations(cx, ty, Some(t.trait_), from);
+            }
+        }
+    }
+
+    /// The traits `ty` implements, or `only` that one.
+    fn implementations(&mut self, cx: &mut Cx, ty: Ty, only: Option<TraitId>, from: Span) {
+        let Some((adt, args)) = cx.hir.adt_of(ty).map(|(a, x)| (a, x.to_vec())) else { return };
+        let subst: Vec<(ParamId, Ty)> = cx.hir.adt(adt).generics.iter().copied().zip(args).collect();
+        for i in cx.hir.adt(adt).impls.clone() {
+            if only.is_none_or(|t| t == i.trait_ref.trait_) {
+                self.implementation(cx, ty, &i, &subst, from);
+            }
         }
     }
 
@@ -239,9 +285,8 @@ impl Walk {
             self.meet(cx, *a, from);
         }
         let subst: Vec<(ParamId, Ty)> = cx.hir.adt(adt).generics.iter().copied().zip(args.iter().copied()).collect();
-        for i in cx.hir.adt(adt).impls.clone() {
-            self.implementation(cx, ty, &i, &subst, from);
-        }
+        self.met.push(ty);
+        self.implementations(cx, ty, None, from);
         self.own_table(cx, adt, ty, &subst, from);
         for f in [cx.hir.show_methods.get(&adt), cx.hir.ord_methods.get(&adt)]
             .into_iter()
@@ -257,7 +302,8 @@ impl Walk {
     /// trait whose members run without a call (`close`, `equals`, `hash`).
     fn implementation(&mut self, cx: &mut Cx, ty: Ty, i: &crate::Impl, subst: &[(ParamId, Ty)], from: Span) {
         let tr = i.trait_ref.trait_;
-        let silent = [cx.hir.closeable, cx.hir.eq_trait, cx.hir.hash_trait, cx.hir.ord_trait].contains(&Some(tr));
+        let silent = [cx.hir.closeable, cx.hir.eq_trait, cx.hir.hash_trait, cx.hir.ord_trait].contains(&Some(tr))
+            || self.tested.contains(&tr);
         for (f, member) in i.funcs.iter().zip(cx.hir.trait_def(tr).members.clone()) {
             if !silent && !cx.reflect.late.contains(f) {
                 continue;

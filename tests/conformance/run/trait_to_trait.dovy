@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A trait value tested for another trait: the type it holds says whether
+// it implements it (chapter 2.16).
+
+trait Named { fun name(): String }
+
+trait Scored : Named { fun score(): f64 }
+
+trait Ranked : Scored {
+    fun rank(): Int
+    fun line(): String = "${name()} is ${rank()}"
+}
+
+trait Boxed<T> : Named { fun inside(): T }
+
+class Plain : Named { pub fun name(): String = "plain" }
+
+class Half(label: String) : Scored {
+    pub fun name(): String = label
+    pub fun score(): f64 = 0.5
+}
+
+value First(at: Int) : Ranked {
+    pub fun name(): String = "first"
+    pub fun score(): f64 = 1.0
+    pub fun rank(): Int = at
+}
+
+// A type with parameters of its own.
+class Holder<T>(held: T) : Scored, Boxed<T> {
+    pub fun name(): String = "holder"
+    pub fun score(): f64 = 0.25
+    pub fun inside(): T = held
+}
+
+// A subclass that implements more than its class does.
+open class Base : Named { pub open fun name(): String = "base" }
+
+class Derived : Base(), Scored {
+    pub override fun name(): String = "derived"
+    pub fun score(): f64 = 0.75
+}
+
+fun scored(x: any Named): (any Scored)? {
+    let d: dyn = x
+    return d as? any Scored
+}
+
+fun tell(x: any Named): String = match x {
+    is any Ranked -> x.line()
+    is any Scored -> "${x.name()} has ${x.score()}"
+    _             -> x.name()
+}
+
+// The value found is kept alive by itself.
+fun kept(): (any Scored)? {
+    let short: any Named = Half("kept")
+    return short as? any Scored
+}
+
+fun asBase(): Base = Derived()
+
+fun scores(x: any Named) {
+    print("${x.name()}: ${(x as? any Scored)?.score()} ${scored(x)?.score()} ${(x as? any Ranked)?.rank()}")
+}
+
+fun insides(x: any Named) {
+    print("  ${(x as? any Boxed<Int>)?.inside()} ${(x as? any Boxed<String>)?.inside()}")
+}
+
+// A trait value inside another.
+fun nested(inner: any Scored) {
+    let outer: any Named = inner
+    print("${(outer as? any Scored)?.score()} ${(outer as? any Ranked) == null}")
+}
+
+fun rank(x: (any Named)?): Int? = (x as? any Ranked)?.rank()
+
+fun main() {
+    let all: List<any Named> = [Plain(), Half("half"), First(3), Holder(7), Holder("x"), Base(), asBase()]
+    for x in all {
+        scores(x)
+        insides(x)
+        print("  ${tell(x)}")
+    }
+    nested(Half("inner"))
+    print(rank(First(8)))
+    print(rank(null))
+    print(kept()?.name())
+    print((all[1] as any Scored).score())
+}

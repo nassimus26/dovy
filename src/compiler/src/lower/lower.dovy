@@ -179,6 +179,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var boxedFuncs: Map<String, Int> = [:]
     internal var vtables: Map<String, Int> = [:]
     internal var typeIds: Map<String, Int> = [:]
+    // The casts to trait types (typetest.dovy), and the place of each
+    // trait type among them.
+    internal var casts: List<TraitCast> = []
+    internal var castIds: Map<String, Int> = [:]
     // For a library of a live session (live.dovy), with the classes in a
     // line and their type information.
     internal var session: LiveCell? = null
@@ -298,6 +302,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var failure: Int = -1
     internal var closeable: Int = -1
     internal var showTrait: Int = -1
+    internal var anythingTrait: Int = -1
     internal var ordTrait: Int = -1
     internal var hashTrait: Int = -1
     internal var preludeFile: Int = 0
@@ -333,6 +338,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         failure = cx.preludeAdt("Failure")
         closeable = cx.preludeTrait("Closeable")
         showTrait = cx.preludeTrait("Show")
+        anythingTrait = cx.preludeTrait("Anything")
         ordTrait = cx.preludeTrait("Ord")
         hashTrait = cx.preludeTrait("Hash")
     }

@@ -91,7 +91,7 @@ impl<'a> Lower<'a> {
     }
 
     /// A function with no HIR body of its own, lowered by `body`.
-    fn glue(
+    pub(super) fn glue(
         &mut self,
         name: String,
         symbol: String,
@@ -207,7 +207,7 @@ impl<'a> Lower<'a> {
         f.func
     }
 
-    fn glue_names(&mut self, what: &str, ty: Ty, id: FuncId, package: &[&str]) -> (String, String) {
+    pub(super) fn glue_names(&mut self, what: &str, ty: Ty, id: FuncId, package: &[&str]) -> (String, String) {
         let shown = self.show(ty);
         let plain: String = shown.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         (format!("{what} {shown}"), mangle(package, &format!("{what}$${}$${plain}", id.0)))

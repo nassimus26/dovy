@@ -291,6 +291,11 @@ class LateWalk(ck: Checker) {
     internal var next: Int = 0
     var seen: Set<String> = Set()
     var met: Set<Type> = Set()
+    // Those of `met` that are declared, in the order they were met.
+    var declared: List<Type> = []
+    // The traits that values are tested for, and those they extend: any
+    // type met that implements one may run its members through a table.
+    var tested: Set<Int> = Set()
 
     fun known(t: Type): Bool =
         t.kind != TypeKind.Error and not ck.program.types.hasParams(t) and ck.program.types.depth(t) <= DEEP
@@ -356,10 +361,43 @@ class LateWalk(ck: Checker) {
                 }
             } else if e.kind == E_CCALLBACK {
                 self.add(e.a, [], at)
+            } else if e.kind == E_CAST or e.kind == E_TYPE_TEST {
+                self.test(types.subst(e.target, subst), at)
+            }
+        }
+        for p in body.pats {
+            if p.kind == P_TYPE {
+                self.test(types.subst(p.target, subst), from)
             }
         }
         for l in body.locals {
             self.meet(types.subst(l.ty, subst), from)
+        }
+    }
+
+    // A value is tested for the type `to`: of a trait type, the types met
+    // so far that implement it.
+    fun test(to: Type, from: From) {
+        let tr = ck.program.types.dynOf(to) ?? return
+        for t in ck.supersOf(tr, null) {
+            if tested.contains(t.id) {
+                continue
+            }
+            tested.add(t.id)
+            let known = declared
+            for ty in known {
+                self.implementations(ty, t.id, from)
+            }
+        }
+    }
+
+    // The traits `ty` implements, or only the trait `only` when it is not -1.
+    fun implementations(ty: Type, only: Int, from: From) {
+        let subst = ck.substOf(ty)
+        for i in ck.program.adts[ck.program.types.adtOf(ty)].impls {
+            if only < 0 or i.traitRef.id == only {
+                self.implementation(ty, i, subst, from)
+            }
         }
     }
 
@@ -400,9 +438,8 @@ class LateWalk(ck: Checker) {
             self.meet(a, from)
         }
         let subst = ck.substOf(ty)
-        for i in ck.program.adts[adt].impls {
-            self.implementation(ty, i, subst, from)
-        }
+        declared.add(ty)
+        self.implementations(ty, -1, from)
         self.ownTable(adt, ty, subst, from)
         for f in [ck.showOf(adt), ck.orderOf(adt)] {
             if f >= 0 {
@@ -416,7 +453,7 @@ class LateWalk(ck: Checker) {
     fun implementation(ty: Type, i: Impl, subst: List<Bind>, from: From) {
         let types = ck.program.types
         let tr = i.traitRef.id
-        let silent = ["Closeable", "Eq", "Hash", "Ord"].any { n -> ck.preludeTraitId(n) == tr }
+        let silent = tested.contains(tr) or ["Closeable", "Eq", "Hash", "Ord"].any { n -> ck.preludeTraitId(n) == tr }
         let members = ck.program.traits[tr].members
         for k in 0..<members.count {
             if k >= i.funcs.count {

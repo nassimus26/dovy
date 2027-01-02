@@ -2474,6 +2474,15 @@ internal class Interp(internal ck: Checker) {
             if isDyn(a.ty) and not isDyn(target) {
                 return isA(a.fields[0], target)
             }
+        }
+        let tr = types.dynOf(target)
+        if tr != null {
+            // A trait type: of any value whose type implements the trait.
+            let ty = typeOfV(v) ?? return false
+            return tr.id == ck.cx.preludeTrait("Anything") or program.implementsTrait(ty, tr)
+        }
+        if k == V_OBJ {
+            let a = aggOf(v)
             let adt = types.adtOf(target)
             if adt < 0 {
                 return false

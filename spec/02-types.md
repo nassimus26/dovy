@@ -419,7 +419,8 @@ if x is String then print(x.upper())        // narrowed to String
 
 These apply to class hierarchies, trait objects and `dyn`. Numeric conversion uses the type name, not `as`.
 
-- A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
+- A test names a type the program can tell at run time: a subclass of a class, a type that implements the trait of an `any` value, another trait that extends it, or the `T` of a `T?`. A test that can never hold, or that names a type parameter, is a compile error; one that always holds is a warning. `x as? T` gives `null` where `x as T` fails with the message `the value is not a T`.
+- A test for a trait, `x as? any Scored`, `x as any Scored` or an `is any Scored` arm, asks whether the type of the value held implements the trait, whatever trait the value was held as: an `any Named` that holds a `Half`, which is `Scored`, gives the same value as an `any Scored`. A type with type parameters, a subclass that implements more than its class, a value held as `dyn` and a trait value inside another one count too. `x is any Scored` is not written outside a `match`.
 - `x is Port`, `x as? Port` and `x as Port`, for a type with a condition ([32.2](32-facts.md#322-types-with-a-condition)), test the condition.
 - After `x is T` in a condition, a `let` local or a parameter `x` is a `T` where the test holds, as after a null check; in a `match`, an `is T` arm narrows the subject the same way.
 - Status: implemented for class hierarchies, `any` values, nullable values and `dyn` values.

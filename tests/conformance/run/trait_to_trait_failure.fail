@@ -1,0 +1,2 @@
+failure: the value is not a `any Scored`
+  at main  trait_to_trait_failure.dovy:21
