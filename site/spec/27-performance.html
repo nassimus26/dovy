@@ -222,8 +222,9 @@
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds (<a href="21-implementation.html#the-backend-interface">21.8</a>). <code>--explain</code> is described in 27.4.</p>
 <p>PGO works with recordings: <code>--pgo record</code> builds a program that writes a profile each time it runs (into <code>target/pgo</code> in a project, <code>&lt;name&gt;.pgo</code> beside a single file), and <code>--pgo &lt;path&gt;</code> (that directory, a <code>.profraw</code> or a <code>.profdata</code>) merges the recording with <code>llvm-profdata</code> and optimizes with it.</p>
-<p>A function changed since the recording is optimized without its profile, with a warning. <code>--pgo auto</code> waits for <code>dovy bench</code>, and recordings from <code>dovy profile</code> and the flight recorder for those tools.</p>
-<p>Whole-program optimization across bound C libraries, post-link layout and CPU selection come later in Phase 3, step 1.</p>
+<p>A function changed since the recording is optimized without its profile, with a warning. <code>--pgo record</code> is not supported on Windows yet.</p>
+<p><code>--pgo prod.dovyrec</code> takes recordings of <code>dovy profile cpu</code> and of the flight recorder, several when the option is repeated or names a directory of them (<a href="20-debugging.html#from-production-profiles-to-faster-builds">20.9</a>); <code>--pgo auto</code> runs the project's <code>bench</code> blocks with <code>dovy bench --cpu-profile</code> and builds with those recordings.</p>
+<p>Both are for 64-bit programs, not for WebAssembly or boards. What a recording gains in speed has not been measured. Whole-program optimization across bound C libraries, post-link layout and CPU selection come later in Phase 3, step 1.</p>
 </details>
 <h2 id="274-checks-that-cost-nothing-in-hot-loops">27.4 Checks that cost nothing in hot loops</h2>
 <p>Dovy checks that an index is inside the list. In most loops, the compiler proves it once and removes the check from the loop. <code>dovy build --explain</code> shows the checks that remain.</p>
@@ -380,7 +381,7 @@
 <li>each loop vectorized, unrolled or not, with the vectorizer's reason;</li>
 <li>every check (overflow, index, division, conversion), reference-count operation and allocation left inside a loop, with a count at the top.</li>
 </ul>
-<p><code>@Hot</code> turns each of those inside a function's loops into a <code>perf-hot-loop</code> warning in release builds; with <code>--pgo</code>, so does every loop nest the profile shows as hot.</p>
+<p><code>@Hot</code> turns each of those inside a function's loops into a <code>perf-hot-loop</code> warning in release builds; with <code>--pgo</code>, so does every loop nest the profile shows as hot (with a recording of <code>dovy profile cpu</code>: whose line was on the stack in one sample of a hundred or more).</p>
 </details>
 <h2 id="275-simd-portable-vectors-first-class-from-the-first-release">27.5 SIMD: portable vectors, first class from the first release</h2>
 <p><code>Simd&lt;T, N&gt;</code> works on several numbers at once. The same code runs on every processor:</p>

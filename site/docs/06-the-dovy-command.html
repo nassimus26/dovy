@@ -160,7 +160,9 @@
 <tr><td><code>--target &lt;name&gt;</code></td><td>Builds for another target, such as <code>linux-arm64</code> or <code>wasm32-wasi</code></td></tr>
 <tr><td><code>-o &lt;path&gt;</code></td><td>Writes the executable somewhere else</td></tr>
 <tr><td><code>--cpu &lt;level&gt;</code></td><td>Instruction-set baseline of release code: <code>native</code>, <code>x86-64-v3</code>, <code>apple-m1</code>...</td></tr>
-<tr><td><code>--pgo record</code> / <code>--pgo &lt;dir&gt;</code></td><td>Profile-guided optimization: record a profile, then build with it</td></tr>
+<tr><td><code>--pgo &lt;file.dovyrec&gt;</code></td><td>Profile-guided optimization with what <code>dovy profile cpu</code> recorded of a running program; repeat it, or name a directory, for several recordings</td></tr>
+<tr><td><code>--pgo auto</code></td><td>The same with the project's <code>bench</code> blocks, run and recorded by the build</td></tr>
+<tr><td><code>--pgo record</code> / <code>--pgo &lt;dir&gt;</code></td><td>The same with exact counts: build a program that records a profile, then build with it</td></tr>
 <tr><td><code>--explain</code></td><td>Writes what the optimizer did, line by line, and why it did not</td></tr>
 <tr><td><code>--size-report</code></td><td>Lists what the binary contains and why each part is there</td></tr>
 <tr><td><code>--timings</code></td><td>Says how long each phase of the build took</td></tr>

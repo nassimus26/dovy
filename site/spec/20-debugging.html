@@ -311,7 +311,7 @@
 <p>On <code>channels</code> with 20 million items, one carrier, its cost was within the noise of the measuring machine (about 1% of processor time).</p>
 </details></li>
 </ul>
-<p>Left: <code>--pgo</code> from a recording; the profilers through <code>dovy dap</code>. They are item 12 of the roadmap's step 7.3. What the Java tools have and Dovy does otherwise, or not, is <a href="#beside-the-tools-of-java">at the end of this section</a>.</p>
+<p>Left: the profilers through <code>dovy dap</code>, item 12 of the roadmap's step 7.3. What the Java tools have and Dovy does otherwise, or not, is <a href="#beside-the-tools-of-java">at the end of this section</a>.</p>
 <p>Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks.</p>
 <p>Nothing has to be rebuilt or restarted to profile a program. This section is <strong>Locked</strong>.</p>
 </details>
@@ -383,9 +383,26 @@ size = "8 MB"      # a power of two from 1 MB to 64 MB, 2 MB when not given</cod
 <p>A profile recorded in production can be given to the compiler, which then makes the most used code faster.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A recording from production is a valid optimization profile.</p>
-<p><code>dovy build --release --pgo prod.dovyrec</code> (or several recordings, merged and weighted by sample count) uses it for inlining, block layout, hot and cold splitting, devirtualization of <code>dyn</code> and trait calls by observed type, loop unrolling and the choice of <code>@MultiVersion</code> variants.</p>
+<p><code>dovy build --release --pgo prod.dovyrec</code> (or several recordings, merged and weighted by sample count) uses it for inlining, block layout, hot and cold splitting, devirtualization of <code>dyn</code> and trait calls by observed type, and loop unrolling; the choice of <code>@MultiVersion</code> variants follows when those exist.</p>
 <p>This is how an ahead-of-time compiler gets the adaptive optimization of a runtime that recompiles hot code: the program is optimized for what it actually did, offline and repeatably.</p>
 <p>Recordings keep their build id; <code>dovy build</code> maps them onto changed sources by function and line, and reports how much of the profile still matched.</p>
+<p>How it is done, in both compilers:</p>
+<ul>
+<li>The stacks become LLVM's sample profile, one entry for each function whoever called it, since a recording does not say which frames were inlined.<details class="more"><summary>Read more</summary>
+<p>Time in C code and in the runtime counts for the Dovy line that called it. Samples of a fiber that waited are left out, and the flight recorder's files are accepted for their <code>cpu</code> samples.</p>
+<p>A recording of waits, memory or the heap is an error, as is one without samples.</p>
+</details></li>
+<li>A function is found by its name and file, or, when the file moved, by the one file that has it.<details class="more"><summary>Read more</summary>
+<p>Its lines are moved by the one distance at which most of what was seen falls on lines with code again, and its calls on lines that call the same functions. A function edited in its middle therefore matches in part.</p>
+<p>The build prints <code>pgo: N% of the samples matched</code>, warns under 50%, and is an error when nothing matched.</p>
+</details></li>
+<li>A line is not one place in the code.<details class="more"><summary>Read more</summary>
+<p>In a build that follows a recording, the debug information tells apart (by DWARF discriminators) a line's innermost loop, the code around it, its failure paths, which count as never run, and each function a call through a method table can reach.</p>
+<p>Stack traces are the same.</p>
+</details></li>
+<li>A call through a method table is compared with its known targets by how often each was seen; where the table has more than four, LLVM compares with those that were seen most.</li>
+<li>Samples are time, not counts: a line that takes long looks as if it ran more often. <code>--pgo record</code> gives exact counts.</li>
+</ul>
 </details>
 <h3 id="formats-and-integration">Formats and integration</h3>
 <p>Recordings can be converted to pprof, OTLP, the Chrome trace format and speedscope, to open them in the tool you already use.</p>
