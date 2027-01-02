@@ -154,7 +154,15 @@ pub(crate) fn unfinished(from: u64, least: u64, f: &mut dyn FnMut(&[usize], u64)
 static RATE: AtomicUsize = AtomicUsize::new(0);
 /// The bytes left before the next.
 static LEFT: AtomicUsize = AtomicUsize::new(0);
-static mut HEAP: Heap = Heap { made: Stacks::new(), blocks: core::ptr::null_mut(), room: 0, used: 0 };
+static mut HEAP: Heap = Heap {
+    made: Stacks::new(),
+    cycles: Stacks::new(),
+    blocks: core::ptr::null_mut(),
+    room: 0,
+    used: 0,
+    live: 0,
+    peak: 0,
+};
 static HEAP_FROM: AtomicU64 = AtomicU64::new(0);
 
 /// A recorded block that is still live; `at` 0 for a free place.
@@ -171,11 +179,17 @@ struct Block {
 struct Heap {
     /// The stacks that allocated, with the bytes each stands for.
     made: Stacks,
+    /// The cycles that the collector freed, with how many objects: how many
+    /// types, each by its type information, then where the first was made.
+    cycles: Stacks,
     /// The live blocks, by address: a table of `room` places, a power of
     /// two, at most half full.
     blocks: *mut Block,
     room: usize,
     used: usize,
+    /// The bytes that the live blocks stand for, and the most they did.
+    live: usize,
+    peak: usize,
 }
 
 impl Heap {
@@ -226,6 +240,8 @@ impl Heap {
         unsafe {
             let p = self.find(b.at);
             self.used += usize::from((*self.blocks.add(p)).at == 0);
+            self.live += b.weight;
+            self.peak = self.peak.max(self.live);
             *self.blocks.add(p) = b;
         }
     }
@@ -242,6 +258,7 @@ impl Heap {
                 return;
             }
             self.used -= 1;
+            self.live = self.live.saturating_sub((*self.blocks.add(hole)).weight);
             let mut p = hole;
             loop {
                 p = (p + 1) & (self.room - 1);
@@ -261,6 +278,8 @@ impl Heap {
 
     fn clear(&mut self) {
         self.made.clear();
+        self.cycles.clear();
+        (self.live, self.peak) = (0, 0);
         if !self.blocks.is_null() {
             // SAFETY: from `sys::alloc`, and no longer used.
             unsafe { sys::dealloc(self.blocks.cast()) };
@@ -351,6 +370,11 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
             out.push(b"ok\n");
         }
         (true, b"read") => read_heap(out),
+        (true, b"peak") => {
+            // SAFETY: a racy read of a word, of one's own recording.
+            out.int(unsafe { (&raw const HEAP.peak).read_volatile() } as u64);
+            out.push(b"\n");
+        }
         (_, b"stop") => {
             if memory {
                 stop_heap()
@@ -414,7 +438,10 @@ fn read_waits(out: &mut Text) {
 /// `memory NANOS RATE`, then for each stack that allocated `made SAMPLES
 /// BYTES` and its frames, and for each recorded block still live `live SIZE
 /// BYTES TYPE`, a tab, and its frames; the type is `-` when the block does
-/// not say (text, lists of numbers).
+/// not say (text, lists of numbers). Before the live blocks, for each cycle of
+/// objects that the collector freed meanwhile, `cycle COUNT OBJECTS`, the types
+/// in brackets, each holding the next and the last the first, and the frames
+/// of where an object of it was made, if that was recorded.
 fn read_heap(out: &mut Text) {
     out.push(b"memory ");
     out.int(sys::now() - HEAP_FROM.load(Ordering::Relaxed));
@@ -431,6 +458,20 @@ fn read_heap(out: &mut Text) {
             out.push(b" ");
             out.int(bytes as u64);
             crate::sampler::frames_of(stack, out);
+            out.push(b"\n");
+        });
+        heap.cycles.each(|_, stack, count, objects| {
+            out.push(b"cycle ");
+            out.int(count as u64);
+            out.push(b" ");
+            out.int(objects as u64);
+            let types = stack[0];
+            for info in &stack[1..=types] {
+                out.push(b"\t[");
+                out.push(type_words(*info));
+                out.push(b"]");
+            }
+            crate::sampler::frames_of(&stack[types + 1..], out);
             out.push(b"\n");
         });
         for i in 0..heap.room {
@@ -503,4 +544,128 @@ fn type_of(at: usize) -> &'static [u8] {
         return b"";
     }
     crate::trace::name_of(drop).strip_prefix(b"drop ").unwrap_or(b"")
+}
+
+/// The most types of a cycle that are kept.
+const CYCLE: usize = 12;
+
+/// The collector is about to free `blocks`, each of which holds the next, and
+/// the last the first.
+pub(crate) fn cycle(blocks: &[usize]) {
+    let info = |at: usize| {
+        // SAFETY: a live block, whose header is its first two words.
+        unsafe { *(at as *const usize).add(1) }
+    };
+    // The same cycle found from another of its objects is the same: it
+    // starts with the type at the lowest address.
+    let first = (0..blocks.len()).min_by_key(|i| info(blocks[*i])).unwrap_or(0);
+    let n = blocks.len().min(CYCLE);
+    let mut stack = [0; DEPTH];
+    stack[0] = n;
+    for i in 0..n {
+        stack[i + 1] = info(blocks[(first + i) % blocks.len()]);
+    }
+    let mut len = n + 1;
+    fiber::short_lock(&BUSY);
+    // SAFETY: `BUSY` is held.
+    unsafe {
+        let heap = &mut *(&raw mut HEAP);
+        if heap.used > 0 {
+            let b = *heap.blocks.add(heap.find(blocks[first]));
+            if b.at != 0 {
+                let made = heap.made.stack(b.stack);
+                let more = made.len().min(DEPTH - len);
+                stack[len..len + more].copy_from_slice(&made[..more]);
+                len += more;
+            }
+        }
+        heap.cycles.add(&stack[..len], blocks.len());
+    }
+    BUSY.store(false, Ordering::Release);
+}
+
+/// The name of a type by its information.
+fn type_words(info: usize) -> &'static [u8] {
+    if info == 0 {
+        return b"object";
+    }
+    // SAFETY: the information of an object's type, which never goes.
+    let name = unsafe { crate::type_name(info as *const crate::TypeInfo) };
+    if name.is_empty() { b"object" } else { name }
+}
+
+/// Whether the program says at its end which cycles the collector had to
+/// free (`DOVY_CHECK_CYCLES`).
+static CHECKS: AtomicBool = AtomicBool::new(false);
+
+/// Called before the first allocation: to say where the objects of a cycle
+/// were made, all that are made are recorded.
+pub(crate) fn check_cycles() {
+    if sys::env_set(b"DOVY_CHECK_CYCLES\0") {
+        CHECKS.store(true, Ordering::Relaxed);
+        LEFT.store(1, Ordering::Relaxed);
+        HEAP_FROM.store(sys::now(), Ordering::Relaxed);
+        RATE.store(1, Ordering::Relaxed);
+    }
+}
+
+/// The program ended, and the cycles that were left are freed.
+pub(crate) fn cycles_checked() {
+    if !CHECKS.load(Ordering::Relaxed) {
+        return;
+    }
+    stop_heap();
+    // One place in the source may be several in the code (a loop that was
+    // unrolled): what reads the same is added up.
+    let mut found: crate::heap::List<Said> = crate::heap::List::new();
+    let mut all = Text::new();
+    // SAFETY: the program ended: nothing is recorded any more.
+    unsafe { &*(&raw const HEAP) }.cycles.each(|_, stack, count, _| {
+        let from = all.bytes().len();
+        let types = stack[0];
+        for info in &stack[1..=types] {
+            all.push(type_words(*info));
+            all.push(b" -> ");
+        }
+        all.push(type_words(stack[1]));
+        all.push(b" had to be collected: a `weak` field would free them at once\n");
+        for pc in &stack[types + 1..] {
+            crate::trace::frames_at(*pc, &mut |name, file, line| {
+                if !name.is_empty() && !file.is_empty() && !file.starts_with(b"<") {
+                    all.push(b"    made in ");
+                    all.push(name);
+                    all.push(b"  ");
+                    all.push(file);
+                    all.push(b":");
+                    all.int(line as u64);
+                    all.push(b"\n");
+                }
+            });
+        }
+        let text = all.bytes();
+        let same = |s: &Said| text[s.from..s.to] == text[from..];
+        match found.all().iter().position(same) {
+            Some(at) => found.all_mut()[at].count += count,
+            None => {
+                found.push(Said { from, to: text.len(), count });
+            }
+        }
+    });
+    found.all_mut().sort_unstable_by_key(|s| core::cmp::Reverse(s.count));
+    let mut out = Text::new();
+    for s in found.all() {
+        out.push(b"cycle check: ");
+        out.int(s.count as u64);
+        out.push(if s.count == 1 { b" cycle of " } else { b" cycles of " });
+        out.push(&all.bytes()[s.from..s.to]);
+    }
+    sys::write_stderr(out.bytes());
+}
+
+/// What is said of some cycles, a part of a text, and how many they are.
+#[derive(Clone, Copy)]
+struct Said {
+    from: usize,
+    to: usize,
+    count: usize,
 }

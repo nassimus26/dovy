@@ -47,7 +47,9 @@ usage:
                                     its source files, which are in DIR, with what
                                     each line weighs beside it
   dovy profile diff BEFORE AFTER    what changed between two of one kind
-  dovy profile export FILE --format html|folded|pprof|json [-o FILE]
+  dovy profile export FILE --format html|folded|pprof|json|speedscope|otlp|chrome
+                                    [-o FILE]; chrome, a trace along the time,
+                                    is of what `dump` wrote;
                                     `-o -` prints it; `--against OTHER` adds
                                     to html and json the change since another
   --remote URL in place of PID      a program of another machine that serves its
@@ -266,7 +268,7 @@ internal value Plan(
     }
 
     pub get start: String = match kind {
-        "cpu"   -> if event == null { "cpu start $hz" } else { "cpu start $hz event ${event ?? ""}" }
+        "cpu"   -> if event == null { "cpu start $hz tasks" } else { "cpu start $hz event ${event ?? ""}" }
         "wall"  -> "cpu start $hz wall"
         "locks" -> "waits start"
         else    -> if all { "memory start 1" } else { "memory start" }
@@ -385,6 +387,11 @@ internal fun tables(text: String, path: String, top: Int): Result<Unit, any Erro
     } else if isMemory(text) {
         let (made, live) = parseMemory(text)
         memory(made, live, top)
+        let cycles = parseCycles(text)
+        if not cycles.isEmpty {
+            print("cycles that only the collector could free; a `weak` field would end them at once")
+            events(cycles, "objects that hold each other", { if it.frames.isEmpty { it.what } else { "${it.what}: ${it.site}" } }, top) { n -> "$n objects" }
+        }
     } else if isWaits(text) {
         locks(parseWaits(text), top)
     } else {
@@ -643,7 +650,8 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         return Ok(Unit)
     }
     if what == "export" and a.words.count == 2 {
-        let all = graphsOf(fs.readText(a.words[1])?, a.words[1])?
+        let text = fs.readText(a.words[1])?
+        let all = graphsOf(text, a.words[1])?
         let r = all.graphs[0].recording
         let format = a.options.get("--format") ?? "html"
         let other = a.options.get("--against")
@@ -658,15 +666,22 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         // Only the page and the JSON are worth the call tree.
         let view = if format == "html" or format == "json" { viewOf(all, before, other ?? "") } else { "" }
         let bytes = match format {
-            "html"   -> webPage(view, a.words[1].split("/").last ?? "").bytes()
-            "folded" -> folded(r).bytes()
-            "json"   -> view.bytes()
-            "pprof"  -> if all.graphs[0].unit == "samples" { pprof(r) } else {
-                return Err(ToolError("pprof takes a recording of the processor or of wall-clock time: html, folded and json take them all"))
+            "html"       -> webPage(view, a.words[1].split("/").last ?? "").bytes()
+            "folded"     -> folded(r).bytes()
+            "json"       -> view.bytes()
+            "pprof"      -> pprof(r, unit = all.graphs[0].unit)
+            "speedscope" -> speedscope(all, a.words[1].split("/").last ?? "").bytes()
+            "otlp"       -> otlp(all).bytes()
+            "chrome"     -> if text.startsWith("flight ") { chromeTrace(text).bytes() } else {
+                return Err(ToolError("the format chrome draws along the time, which only the flight recorder keeps: `dovy profile dump PID`. speedscope takes every recording"))
             }
-            _        -> return Err(ToolError("unknown format `$format`: html, folded, pprof or json"))
+            _            -> return Err(ToolError("unknown format `$format`: html, folded, pprof, json, speedscope, otlp or chrome"))
         }
-        let path = a.options.get("-o") ?? "${a.words[1]}.${if format == "pprof" { "pb" } else { format }}"
+        let path = a.options.get("-o") ?? "${a.words[1]}.${match format {
+            "pprof" -> "pb"
+            "speedscope" | "otlp" | "chrome" -> "$format.json"
+            _ -> format
+        }}"
         if path == "-" {
             print(__string(bytes.toList()))
             return Ok(Unit)
@@ -779,6 +794,16 @@ fun report(r: Recording, top: Int) {
             rows.add([percent(s.own, r.kept), percent(s.total, r.kept), s.name])
         }
         print(term.table(rows, header = ["own", "total", title], border = term.Border.None))
+    }
+    var parts: List<List<String>> = []
+    for (kind, n) in kinds(r) {
+        parts.add([percent(n, r.kept), kind])
+    }
+    if not parts.isEmpty {
+        print(term.table(parts, header = ["own", "kind of code"], border = term.Border.None))
+    }
+    if not r.spans.isEmpty {
+        events(r.spans, "span", { if it.frames.isEmpty { it.what } else { "${it.what}: ${it.site}" } }, top) { n -> brief(n) }
     }
 }
 

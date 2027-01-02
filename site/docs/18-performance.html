@@ -169,6 +169,15 @@ dovy profile cpu -- ./app input    # starts the program and records all of it</c
 <tr><td>macOS</td><td>Instructions and cycles, the system's work for the program included; none in a virtual machine</td></tr>
 <tr><td>Windows</td><td>Cycles</td></tr>
 </table></div>
+<p>The work of a task counts for what started it: under <code>handleRequest</code> in the flame graph is also what its <code>async { }</code> blocks did.</p>
+<p>The spans of your program (<code>trace.span("load order") { ... }</code>, <code>@Traced</code>) are in the recording too, with how many there were and how long they took.</p>
+<p><code>dovy profile memory</code> ends with the objects that hold each other in a circle, which only the cycle collector could free: <code>Node -&gt; Node -&gt; Node: link (src/main.dovy:9)</code>. Make one of the references <code>weak</code>, and they go as soon as nothing else uses them.</p>
+<p><code>DOVY_CHECK_CYCLES=1 ./app</code> says the same when the program ends.</p>
+<p>To open a recording in another tool:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy profile export app.dovyrec --format speedscope    # https://www.speedscope.app
+dovy profile export app.dovyrec --format pprof         # go tool pprof, Pyroscope
+dovy profile export flight.dovyrec --format chrome     # https://ui.perfetto.dev: what `dovy profile dump` wrote, along the time</code></pre></div>
+<p><code>otlp</code>, <code>folded</code>, <code>json</code> and <code>html</code> are the others.</p>
 <p><code>dovy monitor 4711</code> shows the same live, in the terminal or with <code>--web</code> as a page.</p>
 </details>
 <h2 id="what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></h2>

@@ -384,6 +384,9 @@ pub shared class Registry() {
     var stateSets: Map<String, (String, List<(String, String)>, List<String>, String)> = Map()
     // The help and labels of each `info`.
     var infos: Map<String, (String, List<(String, String)>)> = Map()
+    // The help and labels of each metric that is read when it is asked for,
+    // whether it is a counter, and what reads it.
+    var read: Map<String, (String, List<(String, String)>, Bool, shared () -> f64)> = Map()
     // The names in the order they were first registered, with their kind.
     var order: List<(String, String)> = []
     // Whether `render` and `snapshot` add the runtime's counters.
@@ -464,6 +467,30 @@ pub shared class Registry() {
         return h
     }
 
+    // A gauge whose value is what `read` gives each time the metrics are asked
+    // for: the length of a queue, the size of a cache. It runs while the
+    // registry is locked, so it is short and touches no metric. A second call
+    // with the same name and labels takes the place of the first.
+    pub fun gaugeRead(name: String, help: String = "", labels: List<(String, String)> = [], read: shared () -> f64) {
+        readBy(name, help, labels, false, read)
+    }
+
+    // The same for a total that something else counts already, which never
+    // falls.
+    pub fun counterRead(name: String, help: String = "", labels: List<(String, String)> = [], read: shared () -> f64) {
+        readBy(name, help, labels, true, read)
+    }
+
+    fun readBy(name: String, help: String, labels: List<(String, String)>, counts: Bool, by: shared () -> f64) {
+        let kind = if counts { "counter that is read" } else { "gauge that is read" }
+        let key = keyOf(name, labels)
+        if not read.containsKey(key) {
+            claim(name, kind)
+            order.add((key, kind))
+        }
+        read[key] = (help, labels, counts, by)
+    }
+
     // Says something of the program by labels, such as its version; `name`
     // ends in `_info`.
     pub fun info(name: String, labels: List<(String, String)>, help: String = "") {
@@ -528,6 +555,12 @@ pub shared class Registry() {
                     let g = gauges.get(key) ?? continue
                     out.add(MetricSnapshot(MetricKind.Gauge, g.name, g.help, g.labels, value = g.value))
                 }
+                "counter that is read" | "gauge that is read" -> {
+                    let (help, labels, counts, by) = read.get(key) ?? continue
+                    let value = by()
+                    let kind = if counts { MetricKind.Counter } else { MetricKind.Gauge }
+                    out.add(MetricSnapshot(kind, nameOf(key), help, labels, count = if counts { Int(value.floor()) } else { 0 }, value = value))
+                }
                 "summary" -> {
                     let s = summaries.get(key) ?? continue
                     out.add(MetricSnapshot(MetricKind.Summary, s.name, s.help, s.labels, count = s.count, value = s.sumOfValues, quantiles = s.values()))
@@ -581,6 +614,7 @@ pub shared class Registry() {
         summaries = Map()
         natives = Map()
         infos = Map()
+        read = Map()
         stateSets = Map()
         order = []
         withRuntime = false
@@ -635,6 +669,17 @@ pub fun counter(name: String, help: String = "", labels: List<(String, String)> 
     registry.counter(name, help, labels)
 
 pub fun gauge(name: String, help: String = "", labels: List<(String, String)> = []): Gauge = registry.gauge(name, help, labels)
+
+// A gauge of the program's registry that `read` gives when it is asked for:
+// `metrics.gaugeRead("queue_length") { f64(queue.count) }`.
+pub fun gaugeRead(name: String, help: String = "", labels: List<(String, String)> = [], read: shared () -> f64) {
+    registry.gaugeRead(name, help, labels, read)
+}
+
+// The same for a total that something else counts already.
+pub fun counterRead(name: String, help: String = "", labels: List<(String, String)> = [], read: shared () -> f64) {
+    registry.counterRead(name, help, labels, read)
+}
 
 pub fun histogram(name: String, help: String = "", labels: List<(String, String)> = [], buckets: List<f64> = defaultBuckets()): Histogram =
     registry.histogram(name, help, labels, buckets)

@@ -3254,7 +3254,9 @@ metrics/NativeHistogram.sumOfValues	pub get sumOfValues : f64
 metrics/Registry	pub shared class Registry ( )
 metrics/Registry.clear	pub fun clear ( )
 metrics/Registry.counter	pub fun counter ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : Counter
+metrics/Registry.counterRead	pub fun counterRead ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , read : shared ( ) -> f64 )
 metrics/Registry.gauge	pub fun gauge ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : Gauge
+metrics/Registry.gaugeRead	pub fun gaugeRead ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , read : shared ( ) -> f64 )
 metrics/Registry.histogram	pub fun histogram ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , buckets : List < f64 > = defaultBuckets ( ) ) : Histogram
 metrics/Registry.includeRuntime	pub fun includeRuntime ( )
 metrics/Registry.includesRuntime	pub get includesRuntime : Bool
@@ -3275,9 +3277,11 @@ metrics/Summary.values	pub fun values ( ) : List < ( f64 , f64 ) >
 metrics/Timed	pub annotation Timed on Function
 metrics/counted	pub fun counted < T , E > ( name : String , body : ( ) -> Result < T , E > ) : Result < T , E >
 metrics/counter	pub fun counter ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : Counter
+metrics/counterRead	pub fun counterRead ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , read : shared ( ) -> f64 )
 metrics/defaultBuckets	pub fun defaultBuckets ( ) : List < f64 >
 metrics/defaultQuantiles	pub fun defaultQuantiles ( ) : List < f64 >
 metrics/gauge	pub fun gauge ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] ) : Gauge
+metrics/gaugeRead	pub fun gaugeRead ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , read : shared ( ) -> f64 )
 metrics/global	pub fun global ( ) : Registry
 metrics/histogram	pub fun histogram ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , buckets : List < f64 > = defaultBuckets ( ) ) : Histogram
 metrics/info	pub fun info ( name : String , labels : List < ( String , String ) > , help : String = " " )
@@ -3716,8 +3720,10 @@ perf/Costs.fibers	pub get fibers : Int
 perf/Costs.liveBlocks	pub get liveBlocks : Int
 perf/Costs.liveBytes	pub get liveBytes : Int
 perf/Costs.since	pub fun since ( earlier : Costs ) : Costs
+perf/HardwareCounts	pub value HardwareCounts ( pub instructions : Int ? = null , pub cycles : Int ? = null , pub cacheMisses : Int ? = null , pub branchMisses : Int ? = null , )
+perf/HardwareCounts.perCycle	pub get perCycle : f64 ?
 perf/HotFunction	pub value HotFunction ( pub name : String , pub samples : Int , pub share : f64 )
-perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Duration > , pub costs : Costs , )
+perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Duration > , pub costs : Costs , pub hardware : HardwareCounts = HardwareCounts ( ) , pub peakBytes : Int ? = null , )
 perf/Measurement.allocatedBytesPerRun	pub get allocatedBytesPerRun : Int
 perf/Measurement.allocationsPerRun	pub get allocationsPerRun : Int
 perf/Measurement.cycleTime	pub get cycleTime : Duration
@@ -3750,6 +3756,7 @@ perf/WaitSite	pub value WaitSite ( pub place : String , pub kind : String , pub 
 perf/assertFasterThan	pub fun assertFasterThan ( other : Measurement , m : Measurement , by : f64 = 0.0 )
 perf/assertMaxAllocations	pub fun assertMaxAllocations < T > ( n : Int , body : ( ) -> T ) : T
 perf/assertNoAllocation	pub fun assertNoAllocation < T > ( body : ( ) -> T ) : T
+perf/assertRunsWithin	pub fun assertRunsWithin < T > ( limit : Duration , runs : Int = 100 , warmup : Int = 10 , body : ( ) -> T ) : Measurement
 perf/assertWithin	pub fun assertWithin ( limit : Duration , m : Measurement )
 perf/consume	@ NoInline pub fun consume < T > ( value : T )
 perf/costOf	pub fun costOf < T > ( body : ( ) -> T ) : Costs
@@ -3760,9 +3767,11 @@ perf/measureEach	pub fun measureEach < S , T > ( setup : ( ) -> S , label : Stri
 perf/measureFibers	pub fun measureFibers < T > ( fibers : Int , runs : Int = 1000 , label : String = " " , warmup : Int = 10 , body : shared ( ) -> T , ) : Measurement
 perf/measureFor	pub fun measureFor < T > ( time : Duration , label : String = " " , warmup : Duration = 200ms , samples : Int = 100 , body : ( ) -> T , ) : Measurement
 perf/memoryDelta	pub fun memoryDelta < T > ( body : ( ) -> T ) : MemoryDelta
+perf/peakBytes	pub fun peakBytes < T > ( body : ( ) -> T ) : Int ?
 perf/profile	pub fun profile < T > ( cpu : Bool = true , memory : Bool = false , locks : Bool = false , body : ( ) -> T ) : Recording
 perf/reportTo	pub fun reportTo ( on : Bool )
 perf/startProfile	pub fun startProfile ( cpu : Bool = true , memory : Bool = false , locks : Bool = false ) : Result < Profiling , String >
+perf/whyNotCounted	pub fun whyNotCounted ( ) : String ?
 proto/decode	pub fun decode < T > ( data : Bytes ) : Result < T , ProtoError >
 proto/encode	pub fun encode < T > ( x : T ) : Bytes
 proto/schemaOf	pub fun schemaOf < T > ( name : String = " " ) : String

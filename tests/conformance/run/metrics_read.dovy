@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Metrics that are read when they are asked for (chapter 20.10).
+
+import metrics
+
+shared class Jobs() {
+    var waiting = 0
+    var done = 0
+
+    pub fun add() {
+        waiting += 1
+    }
+
+    pub fun finish() {
+        waiting -= 1
+        done += 1
+    }
+
+    pub get length: f64 = f64(waiting)
+
+    pub get finished: f64 = f64(done)
+}
+
+fun main() {
+    let r = metrics.Registry()
+    let jobs = Jobs()
+    r.gaugeRead("jobs_waiting", "Jobs that wait.", [("queue", "mail")]) { jobs.length }
+    r.counterRead("jobs_done_total", "Jobs that ended.") { jobs.finished }
+    r.gaugeRead("load", "Half of something.") { 0.5 }
+    print(r.render())
+    for _ in 0..<3 {
+        jobs.add()
+    }
+    jobs.finish()
+    r.gaugeRead("load", "Half of something.") { 1.5 }
+    print(r.render())
+    let all = r.snapshot()
+    print("${all.map { "${it.name} ${it.count} ${it.value}" }}")
+    metrics.gaugeRead("answer") { 42.0 }
+    print(metrics.render())
+}

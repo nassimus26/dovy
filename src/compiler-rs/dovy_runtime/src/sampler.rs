@@ -315,6 +315,9 @@ struct Cpu {
     /// The samples since the last look at them, and when the next may be.
     since: u64,
     look_at: u64,
+    /// A stack goes on with those of the fiber that started its fiber, and so
+    /// on, as often as finding them takes little of the time.
+    tasks: bool,
     /// The name of the counter that drives it in place of the clock, or
     /// empty: a stack's sum is then how many of its events it stands for.
     event: &'static [u8],
@@ -337,6 +340,7 @@ static mut CPU: Cpu = Cpu {
     off: Stacks::new(),
     since: 0,
     look_at: 0,
+    tasks: false,
     event: b"",
     by: b"",
     before: [None; crate::hardware::KINDS],
@@ -511,6 +515,10 @@ fn collect() {
         driven::collect();
         return;
     }
+    if c.tasks {
+        collect_with_tasks();
+        return;
+    }
     fiber::each_sample(|s| {
         let mut stack = [0; DEPTH];
         if let Some(n) = s.read(&mut stack) {
@@ -520,6 +528,71 @@ fn collect() {
             }
         }
     });
+}
+
+/// A stack that a carrier took, and the fiber it is of.
+#[derive(Clone, Copy)]
+struct Taken {
+    stack: [usize; DEPTH],
+    count: usize,
+    fiber: u64,
+}
+
+/// As [`collect`], each stack going on with those of the fibers that its own
+/// descends from, which wait for it most of the time.
+fn collect_with_tasks() {
+    /// The most fibers a stack goes through.
+    const DEEP: usize = 16;
+    /// Between two searches passes this many times what one takes.
+    const REST: u64 = 20;
+    let c = cpu();
+    let mut taken: crate::heap::List<Taken> = crate::heap::List::new();
+    fiber::each_sample(|s| {
+        let mut stack = [0; DEPTH];
+        if let Some((count, fiber)) = s.read_with_fiber(&mut stack) {
+            taken.push(Taken { stack, count, fiber: fiber as u64 });
+        }
+    });
+    let from = sys::now();
+    // Each fiber on the way up with the one that started it.
+    let mut above: crate::heap::List<(u64, u64)> = crate::heap::List::new();
+    let mut stacks: crate::heap::List<Taken> = crate::heap::List::new();
+    if from >= c.look_at && taken.all().iter().any(|t| t.fiber != 0) {
+        let mut ids: crate::heap::List<u64> = crate::heap::List::new();
+        for t in taken.all() {
+            ids.push(t.fiber);
+        }
+        // The newest are first, and a fiber is newer than what started it:
+        // one pass finds the whole way.
+        fiber::each_parent(&mut |id, parent| {
+            if ids.all().contains(&id) && above.push((id, parent as u64)) && !ids.all().contains(&(parent as u64)) {
+                ids.push(parent as u64);
+            }
+        });
+        fiber::each_parked_of(ids.all(), &mut |id, frames| {
+            let mut stack = [0; DEPTH];
+            stack[..frames.len()].copy_from_slice(frames);
+            stacks.push(Taken { stack, count: frames.len(), fiber: id as u64 });
+        });
+        let now = sys::now();
+        c.look_at = now + (now - from) * REST;
+    }
+    for t in taken.all_mut() {
+        let mut at = t.fiber;
+        for _ in 0..DEEP {
+            let Some((_, parent)) = above.all().iter().find(|a| a.0 == at && at != 0) else { break };
+            at = *parent;
+            if let Some(more) = stacks.all().iter().find(|s| s.fiber == at) {
+                let n = more.count.min(DEPTH - t.count);
+                t.stack[t.count..t.count + n].copy_from_slice(&more.stack[..n]);
+                t.count += n;
+            }
+        }
+        c.samples += 1;
+        if c.stacks.add(&t.stack[..t.count], 0) == 0 {
+            c.lost += 1;
+        }
+    }
 }
 
 /// A tool left: the profiler it may have started stops, so that a tool
@@ -538,6 +611,7 @@ pub(crate) fn stop() {
     if c.every != 0 {
         c.ran = sys::now() - c.started;
         c.every = 0;
+        crate::spans::record(false);
         let now = crate::hardware::read();
         c.counted = core::array::from_fn(|i| now[i].zip(c.before[i]).map(|(now, before)| now.saturating_sub(before)));
         if !c.event.is_empty() {
@@ -644,6 +718,7 @@ fn request(line: &[u8], out: &mut Text) {
             c.by = b"";
             let (how, event) = (words.next(), words.next().unwrap_or(b""));
             c.wall = how == Some(b"wall");
+            c.tasks = how == Some(b"tasks");
             if how == Some(b"event") {
                 let Some((at, name)) = driven::event(event) else {
                     out.push(
@@ -665,7 +740,14 @@ fn request(line: &[u8], out: &mut Text) {
             c.started = sys::now();
             c.every = 1_000_000_000 / hz;
             c.next = c.started;
-            out.push(if c.wall { b"ok wall" } else { b"ok" });
+            out.push(if c.wall {
+                b"ok wall"
+            } else if c.tasks {
+                b"ok tasks"
+            } else {
+                b"ok"
+            });
+            crate::spans::record(true);
             if !c.by.is_empty() {
                 out.push(b" event ");
                 out.push(c.by);
@@ -698,7 +780,7 @@ fn number(word: &[u8]) -> Option<u64> {
 /// The recording: a line `cpu NANOS SAMPLES LOST`, with the name of the
 /// counter that drove it after them, if one did; then
 /// `counters INSTRUCTIONS CYCLES CACHE-MISSES BRANCH-MISSES`, 0 for what is not
-/// known, once it stopped; then a line for each stack: its count, and its
+/// known, once it stopped; then the spans that ended ([`crate::spans`]), and a line for each stack: its count, and its
 /// frames, innermost first, after a tab each: `function` or
 /// `function file:line`.
 fn recording(out: &mut Text) {
@@ -722,6 +804,7 @@ fn recording(out: &mut Text) {
         }
         out.push(b"\n");
     }
+    crate::spans::read(out);
     c.stacks.each(|_, stack, count, sum| {
         out.int(if c.by.is_empty() { count } else { sum } as u64);
         frames_from(stack, out);

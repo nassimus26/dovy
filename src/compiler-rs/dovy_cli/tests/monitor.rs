@@ -549,6 +549,107 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(status == Some(1) && text.contains("missing"), "{text}");
 }
 
+/// Orders, each in a span, computed by a task of their own, which leave
+/// cycles behind.
+const ORDERS: &str = r#"import perf
+import trace
+
+class Node(pub let n: Int) {
+    pub var next: Node? = null
+}
+
+fun link(n: Int): Int {
+    for i in 0..<n {
+        let a = Node(i)
+        let b = Node(i)
+        a.next = b
+        b.next = a
+    }
+    return n
+}
+
+fun burn(n: Int): Int {
+    var x = n
+    for i in 0..<3000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun order(n: Int): Int = trace.span("an order") { _ ->
+    let work = async { burn(n) }
+    await work + link(200)
+}
+
+fun main(args: List<String>) {
+    var s = 0
+    for i in 0..<(args[0].toInt() ?? 0) {
+        s += order(i) % 7
+    }
+    if args.count > 1 {
+        print("${perf.dumpFlightRecorder(args[1])}")
+    }
+    print("$s")
+}
+"#;
+
+/// What a recording says beside the functions: the spans of the program, who
+/// started a task, the kind of code, and the cycles that were collected; and
+/// what other tools read.
+#[test]
+fn a_recording_holds_spans_tasks_and_cycles() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("orders");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let source = tmp.join("orders.dovy");
+    std::fs::write(&source, ORDERS).unwrap();
+    let (program, tool) = std::thread::scope(|s| {
+        let program = s.spawn(|| build(&source, "orders/orders"));
+        let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "orders/dovy-monitor");
+        (program.join().unwrap(), tool)
+    });
+    let program = program.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = dovy().arg("profile").args(args).env("DOVY_MONITOR", &tool).current_dir(&tmp).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+        text
+    };
+
+    let text = run(&["cpu", "--hz", "200", "-o", "cpu.dovyrec", "--", program, "60"]);
+    assert!(text.contains("an order: order (orders/orders.dovy:") && text.contains("Dovy code"), "{text}");
+    let kept = std::fs::read_to_string(tmp.join("cpu.dovyrec")).unwrap();
+    // The task's stack goes on with the one of `main`, which waits for it.
+    let whole = |l: &str| !l.starts_with("span ") && l.contains("\tburn ") && l.contains("\tmain orders/orders.dovy:");
+    assert!(kept.lines().any(whole), "no stack of `burn` leads to `main`: {kept}");
+    let text = run(&["memory", "--all", "-o", "memory.dovyrec", "--", program, "60"]);
+    assert!(text.contains("Node -> Node -> Node: link (orders/orders.dovy:"), "{text}");
+
+    // The flight recorder keeps the spans with their times.
+    let out = Command::new(program).args(["60", "flight.dovyrec"]).current_dir(&tmp).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = run(&["show", "flight.dovyrec"]);
+    assert!(text.contains("an order: order (orders/orders.dovy:"), "{text}");
+    let text = run(&["export", "flight.dovyrec", "--format", "chrome", "-o", "-"]);
+    assert!(text.contains("\"name\":\"an order\",\"cat\":\"span\",\"ph\":\"X\""), "{text}");
+    for (file, format, holds) in [
+        ("cpu", "speedscope", "\"unit\":\"nanoseconds\""),
+        ("memory", "speedscope", "\"unit\":\"bytes\""),
+        ("memory", "otlp", "\"stackTable\":[{},"),
+    ] {
+        let text = run(&["export", &format!("{file}.dovyrec"), "--format", format, "-o", "-"]);
+        assert!(text.contains(holds) && text.contains("orders.dovy"), "{text}");
+    }
+    run(&["export", "memory.dovyrec", "--format", "pprof", "-o", "memory.pb"]);
+
+    // Said at the end when asked for.
+    let out = Command::new(program).arg("5").env("DOVY_CHECK_CYCLES", "1").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && text.contains("cycle check: 1000 cycles of Node -> Node -> Node had"), "{text}");
+    assert!(text.contains("made in link  orders/orders.dovy:"), "{text}");
+    let out = Command::new(program).arg("5").output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+}
+
 /// `dovy profile heap`: every live block by what holds it, from a program
 /// whose fibers wait, compute and have ended.
 #[test]

@@ -1,0 +1,24 @@
+# HELP jobs_waiting Jobs that wait.
+# TYPE jobs_waiting gauge
+jobs_waiting{queue="mail"} 0
+# HELP jobs_done_total Jobs that ended.
+# TYPE jobs_done_total counter
+jobs_done_total 0
+# HELP load Half of something.
+# TYPE load gauge
+load 0.5
+
+# HELP jobs_waiting Jobs that wait.
+# TYPE jobs_waiting gauge
+jobs_waiting{queue="mail"} 2
+# HELP jobs_done_total Jobs that ended.
+# TYPE jobs_done_total counter
+jobs_done_total 1
+# HELP load Half of something.
+# TYPE load gauge
+load 1.5
+
+[jobs_waiting 0 2, jobs_done_total 1 1, load 0 1.5]
+# TYPE answer gauge
+answer 42
+

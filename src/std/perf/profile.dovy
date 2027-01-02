@@ -164,7 +164,7 @@ fun seen(text: String): List<Seen> {
     for line in text.split("\n").drop(1) {
         let parts = line.split("\t")
         let words = parts[0].split(" ")
-        if parts.count < 2 {
+        if parts.count < 2 or words[0] == "span" {
             continue
         }
         // `COUNT`, `made COUNT BYTES`, `live SIZE BYTES TYPE` or `KIND COUNT NANOS`.
@@ -279,6 +279,9 @@ internal class Profiler(let cpu: Bool, let memory: Bool, let locks: Bool) : Clos
         }
     }
 
+    // Whether it is part of a recording that was there before.
+    internal get goesOn: Bool = not around.isEmpty
+
     // Ends them and gives what they recorded.
     internal fun recording(): Recording {
         close()
@@ -380,6 +383,40 @@ class Kept(let path: String, cpu: Bool, memory: Bool, locks: Bool) : Closeable {
             }
         }
     }
+}
+
+// The most bytes alive at one moment of `body`, of those allocated since it
+// began; null when it cannot be recorded.
+internal fun peakOf(body: () -> Unit): Int? {
+    use p = Profiler(false, true, false)
+    p.start()
+    if p.refused != "" or p.goesOn {
+        return null
+    }
+    body()
+    return ask("memory peak").trim().toInt()
+}
+
+// The functions that take the most of `body`'s time, for the message of a
+// limit that it passed: it is run again for a while and recorded. Nothing when
+// it cannot be.
+internal fun hottestOf<T>(body: () -> T): String {
+    use p = Profiler(true, false, false)
+    p.start()
+    if p.refused != "" {
+        return ""
+    }
+    let start = __monotonicNanos()
+    var runs = 0
+    while runs == 0 or __monotonicNanos() - start < 300000000 {
+        body()
+        runs += 1
+    }
+    let text = StringBuilder()
+    for f in p.recording().hottest(5) {
+        text.append("\n  ${f.name}: ${f.share:.1}% of the time")
+    }
+    return text.build()
 }
 
 // What `allocatedAt` says.

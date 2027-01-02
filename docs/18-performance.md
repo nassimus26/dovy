@@ -54,6 +54,20 @@ dovy profile cpu --event cache-misses -- ./app input    # or branch-misses, inst
 | macOS | Instructions and cycles, the system's work for the program included; none in a virtual machine |
 | Windows | Cycles |
 
+The work of a task counts for what started it: under `handleRequest` in the flame graph is also what its `async { }` blocks did. The spans of your program (`trace.span("load order") { ... }`, `@Traced`) are in the recording too, with how many there were and how long they took.
+
+`dovy profile memory` ends with the objects that hold each other in a circle, which only the cycle collector could free: `Node -> Node -> Node: link (src/main.dovy:9)`. Make one of the references `weak`, and they go as soon as nothing else uses them. `DOVY_CHECK_CYCLES=1 ./app` says the same when the program ends.
+
+To open a recording in another tool:
+
+```text
+dovy profile export app.dovyrec --format speedscope    # https://www.speedscope.app
+dovy profile export app.dovyrec --format pprof         # go tool pprof, Pyroscope
+dovy profile export flight.dovyrec --format chrome     # https://ui.perfetto.dev: what `dovy profile dump` wrote, along the time
+```
+
+`otlp`, `folded`, `json` and `html` are the others.
+
 `dovy monitor 4711` shows the same live, in the terminal or with `--web` as a page.
 
 ## What the optimizer did: `--explain`

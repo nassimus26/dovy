@@ -1365,13 +1365,15 @@ value Measured(
     internal get cycleNanos: Int = figures[10]
     // For one run, what the processor counted: instructions, cycles, cache
     // misses and mispredicted branches; -1 for what the system does not tell.
-    internal get hardware: List<Int> = figures.drop(11)
+    internal get hardware: List<Int> = figures.drop(11).take(4)
+    // The most bytes of a run alive at one moment; -1 when not known.
+    internal get peak: Int = figures[15]
 
     // Its figures as `--save` keeps them.
     internal fun fields(): List<String> {
         var out = figures.take(11).map({ n -> "$n" })
         out.add("${half:.2}")
-        out.addAll(hardware.map({ n -> "$n" }))
+        out.addAll(figures.drop(11).map({ n -> "$n" }))
         return out
     }
 }
@@ -1382,7 +1384,7 @@ fun measuredOf(f: List<String>, nth: Int): Measured {
     for i in 1..11 {
         figures.add(if i < f.count then f[i].toInt(10) ?? 0 else 0)
     }
-    for i in 12..15 {
+    for i in 12..16 {
         figures.add(if i < f.count then f[i].toInt(10) ?? -1 else -1)
     }
     let half = 2.0 * f64(figures[3]) / f64(max(figures[7], 1)).sqrt()
@@ -1424,6 +1426,7 @@ fun joinedRuns(all: List<Measured>): Measured {
     for i in 11..14 {
         figures.add(if all.all({ m -> m.figures[i] >= 0 }) then sum(i) / n else -1)
     }
+    figures.add(if all.all({ m -> m.peak >= 0 }) then most(15) else -1)
     return Measured(all[0].label, figures, half)
 }
 
@@ -1477,6 +1480,10 @@ fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String,
         let waits = rows.any({ m -> m.lockWaits != 0 })
         let cycles = rows.any({ m -> m.cycleNanos != 0 })
         var head = ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]
+        let peaks = rows.any({ m -> m.peak >= 0 })
+        if peaks {
+            head.add("peak bytes")
+        }
         if waits {
             head.add("lock waits")
             head.add("waited")
@@ -1503,6 +1510,9 @@ fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String,
             while i < 7 {
                 row.add(if i >= 1 and i <= 4 then durationText("${m.figures[i]}") else "${m.figures[i]}")
                 i += 1
+            }
+            if peaks {
+                row.add(if m.peak < 0 then "-" else "${m.peak}")
             }
             if waits {
                 row.add("${m.lockWaits}")

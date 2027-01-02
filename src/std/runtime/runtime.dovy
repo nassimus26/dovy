@@ -212,16 +212,21 @@ pub fun parseStats(text: String, budgets: List<BudgetStats> = []): RuntimeStats 
 // as `dovy_runtime::pool::dealloc`: the words after their lengths,
 // and any other symbol as it is.
 pub fun symbolName(symbol: String): String {
-    if not symbol.startsWith("_RNv") {
+    if not symbol.startsWith("_RN") {
         return symbol
     }
     var words: List<String> = []
-    var at = 4
+    var at = 3
     let n = symbol.byteCount
     while at < n {
         let b = Int(symbol.__byte(at))
-        // `Cs`, digits of base 62 and `_`: which crate it is.
-        if b == 0x43 and at + 1 < n and Int(symbol.__byte(at + 1)) == 0x73 {
+        // What follows the name: types and other crates.
+        if not words.isEmpty and (b == 0x45 or b == 0x4B or b == 0x4C) {
+            break
+        }
+        // `s` or `B`, digits of base 62 and `_`: one of several with a
+        // name, such as the crate, or a place before.
+        if b == 0x73 or b == 0x42 {
             while at < n and Int(symbol.__byte(at)) != 0x5F {
                 at += 1
             }

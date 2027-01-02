@@ -43,6 +43,10 @@ pub(crate) unsafe fn keep(block: *mut u8) -> *mut u8 {
         if room > LARGEST {
             return block;
         }
+        if crate::watch::heap_on() {
+            // For the program it is freed now.
+            crate::watch::freed(block);
+        }
         core::ptr::write_bytes(block, FILL, room);
         block.cast::<u64>().write(COUNT);
         while BUSY.swap(true, Ordering::Acquire) {

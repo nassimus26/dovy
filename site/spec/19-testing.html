@@ -631,7 +631,7 @@ bench "map lookups" {
 <p>The benchmark runs once for each value, and with several parameters for each combination, as <code>sorting[size=100]</code>. A filter picks one run by that name, or all of them by the benchmark's. Several <code>measure</code> blocks in one benchmark are compared in one table.</p>
 </details></li>
 <li><strong>Forks.</strong> <code>dovy bench --forks N</code>, or <code>[bench] forks = N</code> in <code>dovy.toml</code>, runs each benchmark in N new processes, one after the other, and joins their rows: the median of the medians, the mean of the means, the largest p99. Without it one process runs every benchmark.</li>
-<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, and peak live bytes.<details class="more"><summary>Read more</summary>
+<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, and peak live bytes, which one more run after the timed ones gives.<details class="more"><summary>Read more</summary>
 <p>Lock waits, their time and the cycle collector's are totals of the row, shown when there are some.</p>
 <p>So are the processor's own counts for a run, where the system tells them: instructions and cycles, with how many of the one in the other, cache misses and mispredicted branches.</p>
 <p>They are those of the thread that runs the block, less what timing costs, and <code>Measurement.hardware</code> has them, null where nothing is known; <code>measureFibers</code> gives none, since the threads that look for work would count too.</p>
@@ -673,11 +673,13 @@ test "no lock waits under load" {
 <p>The number of allocations is exact, so it is checked in every build. Times are checked only in release builds, because they depend on the machine.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run.</p>
-<p>Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>, or <code>@Release</code> on the test) and are reported as skipped in dev builds.</p>
+<p>Times depend on the machine, so time limits are checked only in release builds (<code>dovy test --release</code>; <code>@When(profile = "release")</code> on a test that only makes sense there) and are reported as skipped in dev builds.</p>
 <ul>
-<li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</li>
+<li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</li>
+<li><code>peakBytes { }</code> runs a block and gives the most bytes it had alive at one moment.</li>
+<li><code>assertRunsWithin(200us, runs = 100) { }</code> measures a block and checks its median, and says which functions took the time when it is too long.</li>
 <li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by <code>dovy bench --check</code>.</li>
-<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran:</li>
+<li>A failing performance assertion prints the measured figures and the allocation sites of the block, from a profile recorded while it ran; <code>assertRunsWithin</code> names its hottest functions, from a profile of some more runs, so that the recording does not weigh on the times:</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">FAIL test "the hot path does not allocate" (src/main_test.dovy, 4 ms)
   failure: expected none, but the block allocated 10 heap blocks (3672 bytes)
@@ -716,7 +718,7 @@ test "parsing time goes to the lexer, not to allocation" {
 </ul>
 <p>The interval of a mean is twice its standard error, and with forks at least what the distance between the processes gives (Student's t).</p>
 <p><code>@Param</code>, <code>--forks</code>, <code>[bench]</code>, a branch as the baseline, <code>@Profile</code>, <code>--cpu-profile</code> and <code>profile { }</code> are tested by <code>benchmarks_take_parameters_and_tests_are_profiled</code> (<code>selfhost_test.rs</code>), and the pages by <code>monitor.rs</code>.</p>
-<p>Not yet: peak live bytes per run, the hottest functions of a failing time limit, <code>@Release</code>, and profiles in the interpreter and on WebAssembly, where the program answers that it has no profiler.</p>
+<p>Peak live bytes are a column of <code>dovy bench</code> and <code>peakBytes { }</code>; <code>assertRunsWithin</code> names the hottest functions. There are no profiles in the interpreter and on WebAssembly, where the program answers that it has no profiler.</p>
 <p>The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
 </details>
 <aside class="licence" aria-label="Licence">

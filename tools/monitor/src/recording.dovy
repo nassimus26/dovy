@@ -26,6 +26,9 @@ pub value Recording(
     pub event: String = "",
     // What the processor counted meanwhile, or null where nothing is known.
     pub counters: Counters? = null,
+    // The spans that ended meanwhile (`trace.span`, `@Traced`): the name, how
+    // many, their nanoseconds, and where they were opened.
+    pub spans: List<Event> = [],
 ) {
     // The samples whose stacks are here.
     pub get kept: Int = samples - lost
@@ -77,12 +80,20 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
     }
     var stacks: List<Stack> = []
     var counters: Counters? = null
+    var spans: List<Event> = []
     for i in 1..<lines.count {
         let parts = lines[i].split("\t")
         if parts[0].startsWith("counters ") {
             let n = parts[0].split(" ").drop(1).map { it.toInt() ?? 0 }
             if n.count >= 4 {
                 counters = Counters(n[0], n[1], n[2], n[3])
+            }
+            continue
+        }
+        if parts[0].startsWith("span ") {
+            let words = parts[0].split(" ")
+            if words.count == 3 and parts.count > 1 {
+                spans.add(Event(parts[1], words[1].toInt() ?? 0, words[2].toInt() ?? 0, openedAt(parts)))
             }
             continue
         }
@@ -101,12 +112,23 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
             stacks,
             event = if head.count > 4 { head[4] } else { "" },
             counters = counters,
+            spans = spans,
         ),
     )
 }
 
+// Where a span was opened: its frames without those of the library that
+// ends it. The name comes before them.
+internal fun openedAt(parts: List<String>): List<Frame> {
+    var frames = framesOf(parts.drop(1))
+    while not frames.isEmpty and (frames[0].place.isEmpty or frames[0].place.startsWith("<")) {
+        frames.removeAt(0)
+    }
+    return frames
+}
+
 // The frames of a line, after its first part.
-fun framesOf(parts: List<String>): List<Frame> {
+internal fun framesOf(parts: List<String>): List<Frame> {
     var frames: List<Frame> = []
     for k in 1..<parts.count {
         // The place follows the last space: names hold spaces. One place
@@ -281,6 +303,70 @@ pub fun parseMemory(text: String): (List<Event>, List<Event>) {
     return (made, live)
 }
 
+// The cycles of objects that only the collector freed, of `memory read`: their
+// types, how many such cycles, the objects in them, and where one was made.
+pub fun parseCycles(text: String): List<Event> {
+    var out: List<Event> = []
+    for line in text.split("\n").drop(1) {
+        let parts = line.split("\t")
+        let words = parts[0].split(" ")
+        if words.count != 3 or words[0] != "cycle" {
+            continue
+        }
+        var types: List<String> = []
+        for p in parts.drop(1) {
+            if p.startsWith("[") and p.endsWith("]") {
+                types.add(p.drop(1).dropLast(1))
+            }
+        }
+        if types.isEmpty {
+            continue
+        }
+        let first = types[0]
+        let frames = framesOf(parts.drop(types.count))
+        types.add(first)
+        out.add(Event(types.join(" -> "), words[1].toInt() ?? 0, words[2].toInt() ?? 0, frames))
+    }
+    return out
+}
+
+// What kind of code a stack ran, by its innermost function.
+pub fun kindOf(frames: List<Frame>): String {
+    let f = frames.first ?? return "unknown"
+    if not f.place.isEmpty {
+        return "Dovy code"
+    }
+    let name = f.name
+    let has = { words: List<String> -> words.any { name.contains(it) } }
+    if not name.startsWith("dovy_r") {
+        return "native code and the system"
+    }
+    if has(["::cycles::"]) {
+        return "cycle collector"
+    }
+    if has(["release", "retain", "free_alone", "give_up"]) {
+        return "reference counting"
+    }
+    if has(["::pool::", "_alloc", "::alloc", "dealloc"]) {
+        return "allocating and freeing memory"
+    }
+    return "the runtime"
+}
+
+// The samples by the kind of code they were in, the largest first.
+pub fun kinds(r: Recording): List<(String, Int)> {
+    var counts: Map<String, Int> = Map()
+    for s in r.stacks {
+        let kind = kindOf(s.frames)
+        counts[kind] = (counts.get(kind) ?? 0) + s.count
+    }
+    var out: List<(String, Int)> = []
+    for (kind, n) in counts {
+        out.add((kind, n))
+    }
+    return out.sortedBy { it.0 }.sortedBy { -it.1 }
+}
+
 // The counts and amounts of `events` added up by `key`, the largest
 // amount first.
 pub fun grouped(events: List<Event>, key: (Event) -> String): List<(String, Int, Int)> {
@@ -368,10 +454,14 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
     }
     if isMemory(text) {
         let (made, live) = parseMemory(text)
-        let graphs = [
+        var graphs = [
             Graph("Allocated", "bytes", weighed(made)),
             Graph("Still live", "bytes", weighed(live)),
         ]
+        let cycles = parseCycles(text)
+        if not cycles.isEmpty {
+            graphs.add(Graph("Cycles that the collector freed", "objects", weighed(cycles)))
+        }
         return Ok(Graphs("memory", word(3), word(1).toInt() ?? 0, made.map { it.count }.sum(), 0, 0, graphs))
     }
     if isHeap(text) {
@@ -387,15 +477,28 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
     }
     if isFlight(text) {
         let f = parseFlight(text)?
-        let graphs = [
+        var graphs = [
             Graph("Processor time", "samples", f.cpu),
             Graph("Waits of 1 ms or more", "nanoseconds", weighed(f.waits)),
             Graph("Allocated, from samples", "bytes", weighed(f.memory.map { it.copy(what = "") })),
         ]
+        if not f.cpu.spans.isEmpty {
+            graphs.add(Graph("Spans", "nanoseconds", weighed(f.cpu.spans)))
+        }
         return Ok(Graphs("flight", "", f.span, f.cpu.samples, 0, f.cpu.hz, graphs))
     }
     let r = recordingIn(text, path)?
     let wall = word(3) == "wall"
+    var graphs = [
+        if r.event.isEmpty {
+            Graph(if wall { "Every fiber" } else { "Processor time" }, "samples", r)
+        } else {
+            Graph(eventTitle(r.event), r.event, r)
+        },
+    ]
+    if not r.spans.isEmpty {
+        graphs.add(Graph("Spans", "nanoseconds", weighed(r.spans)))
+    }
     return Ok(
         Graphs(
             if wall { "wall" } else { "cpu" },
@@ -404,13 +507,7 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
             r.samples,
             r.lost,
             r.hz,
-            [
-                if r.event.isEmpty {
-                    Graph(if wall { "Every fiber" } else { "Processor time" }, "samples", r)
-                } else {
-                    Graph(eventTitle(r.event), r.event, r)
-                },
-            ],
+            graphs,
             counters = r.counters,
         ),
     )
@@ -492,14 +589,18 @@ pub fun difference(before: Recording, after: Recording): List<(String, f64, f64)
 
 // The recording as pprof's `Profile` message, not compressed, which
 // `go tool pprof`, Pyroscope and speedscope read.
-pub fun pprof(r: Recording): Bytes {
+pub fun pprof(r: Recording, unit: String = "samples"): Bytes {
+    // Of time each stack has its samples and their nanoseconds; of another
+    // measure, its amount alone.
+    let timed = unit == "samples"
+    let types = if timed { [("samples", "count"), ("cpu", "nanoseconds")] } else { [(if unit == "nanoseconds" { "delay" } else { "space" }, unit)] }
     let strings = Table()
     let functions = Table()
     let locations = Table()
     _ = strings.id("")
     let out = ByteBuffer()
     let period = 1000000000 / max(r.hz, 1)
-    for (kind, unit) in [("samples", "count"), ("cpu", "nanoseconds")] {
+    for (kind, unit) in types {
         message(out, 1) { m ->
             number(m, 1, strings.id(kind))
             number(m, 2, strings.id(unit))
@@ -540,17 +641,19 @@ pub fun pprof(r: Recording): Bytes {
                 number(m, 1, location)
             }
             number(m, 2, s.count)
-            number(m, 2, s.count * period)
+            if timed {
+                number(m, 2, s.count * period)
+            }
         }
     }
     out.addBytes(locationText.toBytes())
     out.addBytes(functionText.toBytes())
     number(out, 10, r.nanos)
     message(out, 11) { m ->
-        number(m, 1, strings.id("cpu"))
-        number(m, 2, strings.id("nanoseconds"))
+        number(m, 1, strings.id(types[types.count - 1].0))
+        number(m, 2, strings.id(types[types.count - 1].1))
     }
-    number(out, 12, period)
+    number(out, 12, if timed { period } else { 1 })
     for text in strings.names {
         let bytes = text.bytes()
         varint(out, 6 * 8 + 2)
@@ -652,6 +755,7 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
     var cycles: List<Event> = []
     var memory: List<Event> = []
     var figures: List<List<Int>> = []
+    var spans: List<Event> = []
     for i in 1..<lines.count {
         let parts = lines[i].split("\t")
         let words = parts[0].split(" ")
@@ -668,6 +772,10 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
             cycles.add(
                 Event("cycles", if words.count > 3 { words[3].toInt() ?? 0 } else { 0 }, value, []),
             )
+        } else if words[0] == "span" {
+            if parts.count > 1 {
+                spans.add(Event(parts[1], 1, value, openedAt(parts)))
+            }
         } else if words[0] == "memory" {
             memory.add(Event("memory", 1, value, framesOf(parts)))
         } else if words[0] == "figures" {
@@ -684,7 +792,7 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
         }
     }
     let every = if head.count > 3 { head[3].toInt() ?? 0 } else { 0 }
-    let cpu = Recording(span, samples, 0, if every > 0 { 1000000000 / every } else { 20 }, stacks)
+    let cpu = Recording(span, samples, 0, if every > 0 { 1000000000 / every } else { 20 }, stacks, spans = spans)
     return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, memory, figures))
 }
 

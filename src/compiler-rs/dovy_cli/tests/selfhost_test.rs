@@ -1376,7 +1376,7 @@ fun main() {}
     ),
     (
         "src/main_test.dovy",
-        r#"import dovy.observe.perf.{measure, measureEach, consume, profile, assertNoAllocation}
+        r#"import dovy.observe.perf.{measure, measureEach, consume, profile, assertNoAllocation, assertRunsWithin}
 
 @Param("size", [10, 1_000])
 @Param("order", ["up", "down"])
@@ -1409,6 +1409,11 @@ test "a block is recorded" {
 
 test "allocates" {
     assertNoAllocation { consume(make(100)) }
+}
+
+@When(profile = "release")
+test "takes too long" {
+    assertRunsWithin(1ns, runs = 3) { consume(spin(1_000_000)) }
 }
 "#,
     ),
@@ -1495,8 +1500,8 @@ fn benchmarks_take_parameters_and_tests_are_profiled() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let saved = std::fs::read_to_string(side.join("measured/target/bench/counted.tsv")).unwrap();
         let fields: Vec<i64> = saved.lines().next().unwrap().split('\t').skip(15).map(|f| f.parse().unwrap()).collect();
-        assert_eq!(fields.len(), 4, "{saved}");
-        let names = ["instructions/run", "cycles/run", "cache misses/run", "branch misses/run"];
+        assert_eq!(fields.len(), 5, "{saved}");
+        let names = ["instructions/run", "cycles/run", "cache misses/run", "branch misses/run", "peak bytes"];
         for (name, n) in names.iter().zip(&fields) {
             assert_eq!(text.contains(name), *n >= 0, "{name}: {text}\n{saved}");
         }
@@ -1551,6 +1556,9 @@ fn benchmarks_take_parameters_and_tests_are_profiled() {
         assert!(kept.starts_with("dovyrec 1 999 cpu dev/") && kept.contains("\tspin "), "{kept}");
     }
 
+    // A time limit that does not hold names what took the time.
+    both_tests(&sides, "takes too long", &["expected a median of at most", "spin: ", "% of the time"]);
+
     // What they refuse, in the same words.
     let (want, got) = sides.command("bench", "mismeasured", &["--dev"]);
     let report = plain(&want.stderr, &sides.rust);
@@ -1564,6 +1572,19 @@ fn benchmarks_take_parameters_and_tests_are_profiled() {
         "`@Profile` says what to record",
     ] {
         assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
+}
+
+/// Runs the release build of one test of `measured`, which fails in both and
+/// says `wanted`; its times differ.
+fn both_tests(sides: &Sides, name: &str, wanted: &[&str]) {
+    let (want, got) = sides.command("test", "measured", &["--release", name]);
+    for (side, out) in [("rust", &want), ("dovy", &got)] {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{side}: {text}");
+        for w in wanted {
+            assert!(text.contains(w), "{side} does not say `{w}`: {text}");
+        }
     }
 }
 

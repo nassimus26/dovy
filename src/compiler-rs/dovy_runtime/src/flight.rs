@@ -6,7 +6,7 @@
 //! ([`crate::diag`]) looks at the running fibers' stacks twenty times a
 //! second, less and less often down to once a second while the program only
 //! waits, and at the counters once a second, waits of a millisecond or more
-//! are noted by the fibers that waited, one allocation for each 512 KiB or
+//! are noted by the fibers that waited, the spans that they end, one allocation for each 512 KiB or
 //! more with what it stands for, and runs of the cycle collector as
 //! they end. What is oldest gives way to what is new. The record is read by
 //! `dovy profile dump`, and written to a file when a program that ran for a
@@ -44,8 +44,9 @@ pub(crate) const FIRST_WAIT: usize = 1;
 const CYCLES: usize = 6;
 const FIGURES: usize = 7;
 const MEMORY: usize = 8;
-const KINDS: [&[u8]; 9] =
-    [b"cpu", b"lock", b"channel", b"condition", b"task", b"foreign", b"cycles", b"figures", b"memory"];
+pub(crate) const SPAN: usize = 9;
+const KINDS: [&[u8]; 10] =
+    [b"cpu", b"lock", b"channel", b"condition", b"task", b"foreign", b"cycles", b"figures", b"memory", b"span"];
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// Guards the ring; held for a few hundred instructions.
@@ -317,6 +318,11 @@ fn write_ring(ring: &Ring, now: u64, out: &mut Text) {
                 }
             }
             CPU => crate::sampler::frames_from(rest, out),
+            SPAN => {
+                out.push(b"\t");
+                crate::spans::name(rest.first().copied().unwrap_or(usize::MAX), out);
+                crate::sampler::frames_of(rest.get(1..).unwrap_or(&[]), out);
+            }
             _ => crate::sampler::frames_of(rest, out),
         }
         out.push(b"\n");

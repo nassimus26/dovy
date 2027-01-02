@@ -742,6 +742,8 @@ bench "making lists" (src/main_test.dovy)
 - `dovy bench --forks 5` runs each benchmark in 5 new processes and joins their results, which shows what differs from one start to the next. With `measure(runs = 1, warmup = 0)` it gives the time of a cold start.
 - The table also shows lock waits and the time of the cycle collector when there are some.
 - Where the system tells a program what the processor counted, the table has the instructions and cycles of a run, and on Linux its cache misses and mispredicted branches; `m.hardware` has them in a test. Instructions hardly change from run to run, so they show a small change that times hide. macOS tells the first two, Windows the cycles, and most virtual machines nothing (`whyNotCounted()` says why).
+- The column `peak bytes` is the most a run had allocated and not freed at one moment; `peakBytes { ... }` gives it in a test.
+- `assertRunsWithin(200us) { parse(text) }` measures a block and, when its median is over the limit, names the functions that took the time.
 - `assertWithin(200us, m)` puts a limit on a measurement's median, and `assertFasterThan(old, new, by = 10.0)` compares two. Both check in release builds, and say in a dev build that they did not.
 
 Save the results of a run and compare later ones with them:

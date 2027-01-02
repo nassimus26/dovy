@@ -113,6 +113,9 @@ internal fun recorded(text: String, resource: List<(String, String)>, now: Int):
         let stack = words.stack(parts)
         if event[0] == "cpu" {
             cpu.add("\"stackIndex\":$stack", every)
+        } else if event[0] == "span" {
+            // Spans go to the collector as traces.
+            continue
         } else if event[0] == "memory" {
             memory.add("\"stackIndex\":$stack", amount)
         } else {

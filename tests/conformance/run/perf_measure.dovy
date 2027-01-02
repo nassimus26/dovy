@@ -4,7 +4,7 @@
 // The `perf` package (19.14): what a block costs, counted exactly, and
 // timed.
 
-import perf.{measure, measureFor, measureEach, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta, whyNotCounted}
+import perf.{measure, measureFor, measureEach, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta, peakBytes, assertRunsWithin, whyNotCounted}
 
 class Point(pub x: Int, pub y: Int)
 
@@ -110,6 +110,15 @@ fun main() {
     let n = counted.hardware.instructions
     print("counted: ${n == null or (n > 2000 and n < 1000000)}, ${n == null or whyNotCounted() != "all"}")
 
+    // The most alive at one moment: two lists one after the other are never
+    // there together. Null where the program does not record itself.
+    let one = peakBytes { consume(points(100)) }
+    let two = peakBytes {
+        consume(points(100))
+        consume(points(100))
+    }
+    print("peak: ${one == null or one >= 1600}, ${one == two}, ${(peakBytes { 1 + xs.count } ?? 0) == 0}")
+
     // From several fibers at once, whose own costs are taken off.
     let sum4 = Total()
     let shared4 = measureFibers(4, runs = 400, warmup = 0) { sum4.add() }
@@ -117,4 +126,5 @@ fun main() {
 
     // A limit that holds in any build.
     assertWithin(10min, r)
+    print("within: ${assertRunsWithin(10min, runs = 3) { consume(points(4)) }.runs}")
 }

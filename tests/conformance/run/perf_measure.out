@@ -14,4 +14,6 @@ batches: true, true
 allocations per run: 5, true
 each: 30 runs, 32 made, 160 left, 0 allocations per run
 counted: true, true
+peak: true, true, true
 from fibers: 400, 400, true
+within: 3

@@ -7793,11 +7793,20 @@ fn main_seen() -> bool {
 /// The most parked fibers whose stacks are shown.
 const SHOWN: usize = 10_000;
 
+/// The same of `main` and of the fibers numbered `ids` alone.
+pub(crate) fn each_parked_of(ids: &[u64], f: &mut dyn FnMut(usize, &[usize])) {
+    parked(Some(ids), &mut |id, _, stack, _| f(id, stack));
+}
+
 /// Call `f` with the number, the state, the return addresses and, for one
 /// that waits for a lock, the start of that wait (0 for the others) of each
 /// fiber that is not running, `main` (number 0) first, up to [`SHOWN`];
 /// how many more there are.
 pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usize {
+    parked(None, f)
+}
+
+fn parked(ids: Option<&[u64]>, f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usize {
     use crate::diag::DEPTH;
     struct Seen {
         id: usize,
@@ -7812,16 +7821,20 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
     // Room is made before the list's lock is taken, which fibers that
     // start and end wait for.
     let mut room = 0;
-    short_lock(&LISTED_BUSY);
-    // SAFETY: the list's lock is held.
-    unsafe {
-        let mut p = dovy_debug_fibers.head;
-        while !p.is_null() {
-            room += 1;
-            p = (*p).listed_next;
+    if let Some(ids) = ids {
+        room = ids.len();
+    } else {
+        short_lock(&LISTED_BUSY);
+        // SAFETY: the list's lock is held.
+        unsafe {
+            let mut p = dovy_debug_fibers.head;
+            while !p.is_null() {
+                room += 1;
+                p = (*p).listed_next;
+            }
         }
+        LISTED_BUSY.store(false, Ordering::Release);
     }
-    LISTED_BUSY.store(false, Ordering::Release);
     let room = (room + 65).min(SHOWN);
     let seen = sys::alloc(room * core::mem::size_of::<Seen>()).cast::<Seen>();
     if seen.is_null() {
@@ -7915,7 +7928,9 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
     unsafe {
         let mut p = dovy_debug_fibers.head;
         while !p.is_null() {
-            look(p, (*p).id, false);
+            if ids.is_none_or(|ids| ids.contains(&(*p).id)) {
+                look(p, (*p).id, false);
+            }
             p = (*p).listed_next;
         }
     }

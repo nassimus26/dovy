@@ -3389,6 +3389,8 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         // `perf.measure`'s costs: the interpreter keeps no allocator
         // counters, so every count is 0.
         81 => (0, vec!["0".repeat(20); 11].join(" ").into_bytes()),
+        // A span that ended, for recordings, which the interpreter has none of.
+        85 => (0, Vec::new()),
         // The processor's counters would be the interpreter's.
         84 => (0, b"- - - -\n0 - - - -\nthe interpreter does not count what a program costs the processor".to_vec()),
         // A program that records itself: nothing samples the interpreter.

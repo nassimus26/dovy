@@ -49,6 +49,7 @@ mod ring;
 mod sampler;
 mod seal;
 mod search;
+mod spans;
 mod spread;
 mod stats;
 mod sys;
@@ -136,6 +137,7 @@ pub extern "C" fn dovy_rt_main_bare(argc: c_int, argv: *const *const c_char, ent
         },
         _ => run(entry as *mut u8),
     }
+    watch::cycles_checked();
     check_leaks();
     record::ended(EXIT_STATUS.load(Ordering::Relaxed) as i32, false);
     stats::report();
@@ -447,6 +449,7 @@ static COUNT_LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// Read `DOVY_CHECK_LEAKS` before the first allocation.
 pub(crate) fn start_counting() {
     COUNT_LIVE.store(sys::env_set(b"DOVY_CHECK_LEAKS\0"), Ordering::Relaxed);
+    watch::check_cycles();
     leaks::start();
 }
 

@@ -1003,6 +1003,8 @@ struct Measured {
     /// For one run, what the processor counted: instructions, cycles, cache
     /// misses and mispredicted branches; -1 for what the system does not tell.
     hardware: [i64; 4],
+    /// The most bytes of a run alive at one moment; -1 when not known.
+    peak: i64,
     /// Half of the 95% confidence interval of the mean.
     half: f64,
 }
@@ -1025,6 +1027,7 @@ impl Measured {
             lock_nanos: n(10),
             cycle_nanos: n(11),
             hardware: [12, 13, 14, 15].map(|i| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(-1)),
+            peak: f.get(16).and_then(|v| v.parse().ok()).unwrap_or(-1),
             half: 2.0 * n(4) as f64 / (n(8).max(1) as f64).sqrt(),
         }
     }
@@ -1068,6 +1071,7 @@ impl Measured {
                 let known = all.iter().all(|m| m.hardware[i] >= 0);
                 if known { sum(&|m| m.hardware[i]) / n } else { -1 }
             }),
+            peak: if all.iter().all(|m| m.peak >= 0) { most(&|m| m.peak) } else { -1 },
             half: (t * (between / n as f64).sqrt()).max(2.0 * spread / (samples.max(1) as f64).sqrt()),
         }
     }
@@ -1090,7 +1094,7 @@ impl Measured {
         all.iter()
             .map(i64::to_string)
             .chain([format!("{:.2}", self.half)])
-            .chain(self.hardware.iter().map(i64::to_string))
+            .chain(self.hardware.iter().chain([&self.peak]).map(i64::to_string))
             .collect()
     }
 }
@@ -1136,6 +1140,8 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> (Strin
         let waits = rows.iter().any(|m| m.lock_waits != 0);
         let cycles = rows.iter().any(|m| m.cycle_nanos != 0);
         let mut head = vec!["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"];
+        let peaks = rows.iter().any(|m| m.peak >= 0);
+        head.extend(peaks.then_some("peak bytes"));
         head.extend(if waits { &["lock waits", "waited"][..] } else { &[] });
         head.extend(cycles.then_some("cycle collector"));
         // What the processor counted, where the system tells it.
@@ -1159,6 +1165,7 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> (Strin
                 m.allocations.to_string(),
                 m.bytes.to_string(),
             ];
+            row.extend(peaks.then(|| if m.peak < 0 { "-".into() } else { m.peak.to_string() }));
             if waits {
                 row.extend([m.lock_waits.to_string(), duration_text(m.lock_nanos)]);
             }

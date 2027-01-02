@@ -413,6 +413,9 @@ fn collect(closes: bool) {
             collect_garbage(candidates.get(i), garbage, &mut white, &mut stack);
         }
         let freed = white.len as u64;
+        if crate::watch::heap_on() {
+            note_cycles(&white, &mut stack);
+        }
         free_white(&white, &mut stack);
         for i in 0..candidates.len {
             crate::dovy_rt_weak_release(candidates.get(i));
@@ -531,6 +534,51 @@ fn collect_garbage(root: *mut u8, garbage: u64, white: &mut Blocks, stack: &mut 
         set_color(b, BLACK);
         white.push(b);
         children(b, stack);
+    }
+}
+
+/// Tell the recording of the memory which garbage blocks hold each other, by
+/// their types: one cycle for each reference that leads back. `kids` is empty
+/// and left so.
+fn note_cycles(white: &Blocks, kids: &mut Blocks) {
+    /// Blocks past this many in one run are not looked at.
+    const MOST: usize = 20_000;
+    /// What became of a block: not seen, on the way from the first, or left.
+    const NEW: u8 = 0;
+    const ON_WAY: u8 = 1;
+    const LEFT: u8 = 2;
+    let mut all: crate::heap::List<(usize, u8)> = crate::heap::List::new();
+    for i in 0..white.len.min(MOST) {
+        all.push((white.get(i) as usize, NEW));
+    }
+    all.all_mut().sort_unstable_by_key(|b| b.0);
+    let mut way: crate::heap::List<usize> = crate::heap::List::new();
+    for i in 0..white.len.min(MOST) {
+        kids.push(white.get(i));
+        while let Some(b) = kids.pop() {
+            if b.is_null() {
+                // Every block that the last one of the way holds was seen.
+                let last = way.all()[way.len - 1];
+                way.len -= 1;
+                if let Ok(at) = all.all().binary_search_by_key(&last, |b| b.0) {
+                    all.all_mut()[at].1 = LEFT;
+                }
+                continue;
+            }
+            let Ok(at) = all.all().binary_search_by_key(&(b as usize), |b| b.0) else { continue };
+            match all.all()[at].1 {
+                NEW if way.push(b as usize) => {
+                    all.all_mut()[at].1 = ON_WAY;
+                    kids.push(core::ptr::null_mut());
+                    children(b, kids);
+                }
+                ON_WAY => {
+                    let from = way.all().iter().rposition(|w| *w == b as usize).unwrap_or(0);
+                    crate::watch::cycle(&way.all()[from..]);
+                }
+                _ => {}
+            }
+        }
     }
 }
 

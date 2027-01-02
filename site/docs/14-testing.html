@@ -767,6 +767,8 @@ bench "making lists" {
 <li>Where the system tells a program what the processor counted, the table has the instructions and cycles of a run, and on Linux its cache misses and mispredicted branches; <code>m.hardware</code> has them in a test.<details class="more"><summary>Read more</summary>
 <p>Instructions hardly change from run to run, so they show a small change that times hide. macOS tells the first two, Windows the cycles, and most virtual machines nothing (<code>whyNotCounted()</code> says why).</p>
 </details></li>
+<li>The column <code>peak bytes</code> is the most a run had allocated and not freed at one moment; <code>peakBytes { ... }</code> gives it in a test.</li>
+<li><code>assertRunsWithin(200us) { parse(text) }</code> measures a block and, when its median is over the limit, names the functions that took the time.</li>
 <li><code>assertWithin(200us, m)</code> puts a limit on a measurement's median, and <code>assertFasterThan(old, new, by = 10.0)</code> compares two. Both check in release builds, and say in a dev build that they did not.</li>
 </ul>
 <p>Save the results of a run and compare later ones with them:</p>

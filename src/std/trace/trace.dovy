@@ -137,6 +137,9 @@ pub class Span(pub name: String, pub traceId: String, pub parentId: String) : Cl
             return
         }
         ended = true
+        let took = __monotonicNanos() - started
+        // For the recordings of `dovy profile`.
+        _ = __fs(85, name, "$took")
         let error = if not failure.isEmpty { failure } else { why }
         let r = SpanRecord(
             name,
@@ -144,7 +147,7 @@ pub class Span(pub name: String, pub traceId: String, pub parentId: String) : Cl
             spanId,
             parentId,
             start,
-            Duration(__monotonicNanos() - started),
+            Duration(took),
             fields,
             ok and failure.isEmpty,
             error,

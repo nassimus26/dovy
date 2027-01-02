@@ -77,6 +77,9 @@ const ASK_OWN: i64 = 83;
 /// The processor's own counters, for `perf.measure` (19.14): what
 /// `hardware::text` writes, with the name of the system's function in `a`.
 const HARDWARE: i64 = 84;
+/// A span of `trace` named `a` ended after `b` nanoseconds, for the
+/// recordings of the program ([`crate::spans`]).
+const SPAN: i64 = 85;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -516,7 +519,7 @@ fn recorded(op: i64, flags: i64) -> Recorded {
         ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED
         | ASK_OWN | HARDWARE => Recorded::Input(SYSTEM, true),
         HUGE_PAGES => Recorded::Input(SYSTEM, false),
-        TARGET => Recorded::Computed,
+        TARGET | SPAN => Recorded::Computed,
         _ if crate::crypto::owns(op) => {
             if crate::crypto::draws(op) {
                 Recorded::Input(SYSTEM, true)
@@ -745,6 +748,9 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             }
             job.push(&digits);
         }
+    } else if op == SPAN {
+        let nanos = b.iter().fold(0u64, |n, b| n.wrapping_mul(10).wrapping_add(u64::from(b.wrapping_sub(b'0'))));
+        crate::spans::ended(a, nanos);
     } else if op == HARDWARE {
         let mut text = crate::diag::Text::new();
         crate::hardware::text(a, &mut text);

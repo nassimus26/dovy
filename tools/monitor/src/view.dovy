@@ -174,7 +174,7 @@ fun side(now: Recording, before: Recording?): String {
 }
 
 // Samples as the time they stand for.
-fun timed(g: Graph): Graph {
+internal fun timed(g: Graph): Graph {
     let r = g.recording
     if g.unit != "samples" or r.hz <= 0 {
         return g

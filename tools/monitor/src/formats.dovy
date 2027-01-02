@@ -1,0 +1,176 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A recording in the formats of other tools, all of them JSON: speedscope, the
+// Chrome trace event format, and OTLP's profiles.
+
+// The numbers of the texts of a table, and the texts themselves.
+class Numbers() {
+    pub var items: List<String> = []
+    var ids: Map<String, Int> = Map()
+
+    pub fun id(item: String): Int {
+        let known = ids.get(item)
+        if known != null {
+            return known
+        }
+        ids[item] = items.count
+        items.add(item)
+        return items.count - 1
+    }
+}
+
+// The file and the line of a place; no file for code that is not Dovy's.
+fun parted(place: String): (String, Int) {
+    let cut = place.lastIndexOf(":")?.byte ?? return (place, 0)
+    return (place.__slice(0, cut), place.__slice(cut + 1, place.byteCount).toInt() ?? 0)
+}
+
+// What https://www.speedscope.app reads: each graph of the recording is a
+// profile of its own.
+internal fun speedscope(all: Graphs, name: String): String {
+    let frames = Numbers()
+    var profiles: List<String> = []
+    for graph in all.graphs {
+        let g = timed(graph)
+        var samples: List<String> = []
+        var weights: List<Int> = []
+        for s in g.recording.stacks {
+            // Outermost first.
+            let stack = s.frames.reversed().map { f ->
+                let (file, line) = parted(f.place)
+                let place =
+                    if file.isEmpty { "" } else { ",\"file\":${quoted(file)}${if line > 0 { ",\"line\":$line" } else { "" }}" }
+                "${frames.id("{\"name\":${quoted(f.name)}$place}")}"
+            }
+            samples.add("[${stack.join(",")}]")
+            weights.add(s.count)
+        }
+        let unit = match g.unit {
+            "nanoseconds" -> "nanoseconds"
+            "bytes"       -> "bytes"
+            _             -> "none"
+        }
+        profiles.add("{\"type\":\"sampled\",\"name\":${quoted(g.name)},\"unit\":\"$unit\",\"startValue\":0,\"endValue\":${weights.sum()},\n\"samples\":[${samples.join(",")}],\n\"weights\":[${weights.map { "$it" }.join(",")}]}")
+    }
+    return "{\"\$schema\":\"https://www.speedscope.app/file-format-schema.json\",\"exporter\":\"dovy\",\"name\":${quoted(name)},\"activeProfileIndex\":0,\n\"shared\":{\"frames\":[${frames.items.join(",\n")}]},\n\"profiles\":[${profiles.join(",\n")}]}\n"
+}
+
+// What the flight recorder kept as the Chrome trace event format, which
+// https://ui.perfetto.dev and chrome://tracing draw along the time: the spans,
+// the waits and the runs of the cycle collector as bars, the looks at the
+// stacks as points, memory and fibers as curves. A recording of another kind
+// has no times to draw.
+internal fun chromeTrace(text: String): String {
+    let lines = text.split("\n")
+    var rows: List<(Int, String)> = []
+    var span = 0
+    let words = { line: String -> line.split("\t")[0].split(" ") }
+    for line in lines.drop(1) {
+        let w = words(line)
+        if w.count > 2 {
+            // The oldest may have begun before it ended by as much.
+            let took = if w[0] == "cpu" or w[0] == "figures" or w[0] == "memory" { 0 } else { w[2].toInt() ?? 0 }
+            span = max(span, (w[1].toInt() ?? 0) + took)
+        }
+    }
+    let micros = { n: Int -> "${n / 1000}.${"${n % 1000}".padStart(3, '0')}" }
+    for line in lines.drop(1) {
+        let parts = line.split("\t")
+        let w = words(line)
+        if w.count < 3 {
+            continue
+        }
+        let end = span - (w[1].toInt() ?? 0)
+        let value = w[2].toInt() ?? 0
+        let bar = { name: String, kind: String, row: Int, args: String ->
+            rows.add((end - value, "{\"name\":${quoted(name)},\"cat\":\"$kind\",\"ph\":\"X\",\"pid\":1,\"tid\":$row,\"ts\":${micros(end - value)},\"dur\":${micros(value)},\"args\":{$args}}"))
+        }
+        let point = { name: String, kind: String, row: Int, args: String ->
+            rows.add((end, "{\"name\":${quoted(name)},\"cat\":\"$kind\",\"ph\":\"i\",\"s\":\"t\",\"pid\":1,\"tid\":$row,\"ts\":${micros(end)},\"args\":{$args}}"))
+        }
+        let stackOf = { frames: List<Frame> -> "\"stack\":${quoted(frames.map { if it.place.isEmpty { it.name } else { "${it.name} (${it.place})" } }.join(" < "))}" }
+        match w[0] {
+            "span"    -> if parts.count > 1 {
+                bar(parts[1], "span", 1, stackOf(openedAt(parts)))
+            }
+            "cpu"     -> {
+                let frames = framesOf(parts)
+                if not frames.isEmpty {
+                    point(frames[0].name, "cpu", 2, stackOf(frames))
+                }
+            }
+            "cycles"  -> bar("cycle collector", "cycles", 4, "\"freed\":${if w.count > 3 { w[3].toInt() ?? 0 } else { 0 }}")
+            "memory"  -> point("allocation", "memory", 5, "\"bytes\":$value,${stackOf(framesOf(parts))}")
+            "figures" -> if w.count > 4 {
+                rows.add((end, "{\"name\":\"live memory\",\"ph\":\"C\",\"pid\":1,\"ts\":${micros(end)},\"args\":{\"bytes\":$value}}"))
+                rows.add((end, "{\"name\":\"fibers\",\"ph\":\"C\",\"pid\":1,\"ts\":${micros(end)},\"args\":{\"all\":${w[3].toInt() ?? 0},\"ready\":${w[4].toInt() ?? 0}}}"))
+            }
+            _         -> bar("wait: ${w[0]}", "wait", 3, stackOf(framesOf(parts)))
+        }
+    }
+    var out: List<String> = []
+    for (row, name) in [(1, "spans"), (2, "processor"), (3, "waits"), (4, "cycle collector"), (5, "allocations")] {
+        out.add("{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":$row,\"args\":{\"name\":\"$name\"}}")
+    }
+    let ordered = rows.sortedBy { it.0 }
+    for (_, row) in ordered {
+        out.add(row)
+    }
+    return "{\"displayTimeUnit\":\"ms\",\"traceEvents\":[\n${out.join(",\n")}\n]}\n"
+}
+
+// The recording as OTLP's `v1development` profiles in the JSON encoding, a
+// profile for each of its graphs, which a collector of OpenTelemetry takes.
+internal fun otlp(all: Graphs): String {
+    let strings = Numbers()
+    let functions = Numbers()
+    let locations = Numbers()
+    let stacks = Numbers()
+    // The first of each table is the one that says nothing.
+    _ = strings.id("\"\"")
+    for table in [functions, locations, stacks] {
+        _ = table.id("{}")
+    }
+    var profiles: List<String> = []
+    for graph in all.graphs {
+        let g = timed(graph)
+        var samples: List<String> = []
+        for s in g.recording.stacks {
+            let at = s.frames.map { f ->
+                let (file, line) = parted(f.place)
+                let named = "\"nameStrindex\":${strings.id(quoted(f.name))}"
+                let function = functions.id(if file.isEmpty { "{$named}" } else { "{$named,\"filenameStrindex\":${strings.id(quoted(file))}}" })
+                "${locations.id("{\"lines\":[{\"functionIndex\":$function${if line > 0 { ",\"line\":\"$line\"" } else { "" }}}]}")}"
+            }
+            samples.add("{\"stackIndex\":${stacks.id("{\"locationIndices\":[${at.join(",")}]}")},\"values\":[\"${s.count}\"]}")
+        }
+        let kind = strings.id(quoted(g.name))
+        let unit = strings.id(quoted(g.unit))
+        profiles.add("{\"sampleType\":{\"typeStrindex\":$kind,\"unitStrindex\":$unit},\"durationNano\":\"${all.nanos}\",\"samples\":[${samples.join(",")}]}")
+    }
+    return "{\"resourceProfiles\":[{\"resource\":{},\"scopeProfiles\":[{\"scope\":{\"name\":\"dovy.profile\"},\"profiles\":[${profiles.join(",\n")}]}]}],\n\"dictionary\":{\"mappingTable\":[{}],\"locationTable\":[${locations.items.join(",")}],\"functionTable\":[${functions.items.join(",")}],\"linkTable\":[{}],\"stringTable\":[${strings.items.join(",")}],\"attributeTable\":[{}],\"stackTable\":[${stacks.items.join(",")}]}}\n"
+}
+
+test "speedscope takes each graph with its weights" {
+    let frames = [Frame("work", "src/main.dovy:3"), Frame("main", "src/main.dovy:9")]
+    let text = speedscope(Graphs("memory", "", 0, 2, 0, 0, [Graph("Allocated", "bytes", Recording(0, 24, 0, 1, [Stack(16, frames), Stack(8, frames.drop(1))]))]), "a")
+    assert text.contains("\"samples\":[[0,1],[0]],\n\"weights\":[16,8]"), text
+    assert text.contains("{\"name\":\"main\",\"file\":\"src/main.dovy\",\"line\":9}"), text
+    assert text.contains("\"\$schema\":\"https://www.speedscope.app"), text
+}
+
+test "what the flight recorder kept is drawn along the time" {
+    let text = chromeTrace("flight 5000000 0 50000000\nspan 1000000 2000000\torder\torder src/main.dovy:4\nlock 500000 1000000\tmain src/main.dovy:9\nfigures 0 4096 3 1 9000\n")
+    assert text.contains("{\"name\":\"order\",\"cat\":\"span\",\"ph\":\"X\",\"pid\":1,\"tid\":1,\"ts\":0.000,\"dur\":2000.000,\"args\":{\"stack\":\"order (src/main.dovy:4)\"}}"), text
+    assert text.contains("\"name\":\"wait: lock\",\"cat\":\"wait\",\"ph\":\"X\",\"pid\":1,\"tid\":3,\"ts\":1500.000,\"dur\":1000.000"), text
+    assert text.contains("\"args\":{\"all\":3,\"ready\":1}"), text
+}
+
+test "the profiles of OpenTelemetry share their tables" {
+    let frames = [Frame("work", "src/main.dovy:3"), Frame("main", "src/main.dovy:9")]
+    let text = otlp(Graphs("memory", "", 7, 2, 0, 0, [Graph("Allocated", "bytes", Recording(0, 24, 0, 1, [Stack(16, frames)]))]))
+    assert text.contains("\"samples\":[{\"stackIndex\":1,\"values\":[\"16\"]}]"), text
+    assert text.contains("\"stackTable\":[{},{\"locationIndices\":[1,2]}]"), text
+    assert text.contains("{\"nameStrindex\":1,\"filenameStrindex\":2}"), text
+}
