@@ -870,9 +870,9 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
     }
     let shape = bench_shape(&tables);
-    assert!(shape.contains("100 squares 200 10") && shape.contains("1000 squares 50 15"), "{shape}");
+    assert!(shape.contains("100 squares 200 9") && shape.contains("1000 squares 50 14"), "{shape}");
     let bytes = bench_bytes(&tables);
-    assert!(bytes.iter().any(|b| near_bytes(*b, 3856)) && bytes.iter().any(|b| near_bytes(*b, 26728)), "{bytes:?}");
+    assert!(bytes.iter().any(|b| near_bytes(*b, 3520)) && bytes.iter().any(|b| near_bytes(*b, 33728)), "{bytes:?}");
     sides.bench("bench", &["making"]);
 
     // Saved results (19.14): `--save`, `--compare` and `--check`.
@@ -905,7 +905,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
             .collect();
         std::fs::write(&at, lines.join("\n") + "\n").unwrap();
     }
-    checked(&["making", "--dev", "--check", "--regress", "100000"], false, "allocates 10 per run, not 2");
+    checked(&["making", "--dev", "--check", "--regress", "100000"], false, "allocates 9 per run, not 2");
     checked(&["making", "--dev", "--compare", "baseline"], true, "making lists: 100 squares");
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
