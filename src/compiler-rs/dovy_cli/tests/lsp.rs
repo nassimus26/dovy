@@ -2145,6 +2145,22 @@ fn a_test_is_written_before_what_is_not_proved() {
     assert!(!actions(&mut c, &doc, start.clone(), start).iter().any(|x| x.0 == TITLE));
 }
 
+/// The call of a function that checks what it is given is not written as
+/// its expression, which checks nothing.
+#[test]
+fn a_call_that_checks_is_not_inlined() {
+    let text = "fun half(n: Int): Int requires n > 0 = n / 2\n\nfun twice(n: Int): Int = n * 2\n\nfun main() {\n    print(half(4) + twice(4))\n}\n";
+    let (_dir, mut c, doc) = editing(text);
+    let titles = |c: &mut Client, needle: &str| -> Vec<String> {
+        let start = at(text, needle, 0, 1);
+        actions(c, &doc, start.clone(), start).into_iter().map(|x| x.0).collect()
+    };
+    let on = titles(&mut c, "twice(4)");
+    assert!(on.iter().any(|t| t == "Inline the call of `twice`"), "{on:?}");
+    let on = titles(&mut c, "half(4)");
+    assert!(!on.iter().any(|t| t.starts_with("Inline the call")), "{on:?}");
+}
+
 #[test]
 fn a_constant_is_described_as_one() {
     let (_dir, mut c, doc) = editing(PROOFS);

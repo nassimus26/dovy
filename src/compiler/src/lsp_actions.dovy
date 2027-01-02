@@ -948,7 +948,7 @@ fun testFirst(a: Analysis, file: Int, s: Int): List<Action> {
         let test = testOfProof(a, c) ?? return []
         text = "$text${indent}require($test)\n"
     }
-    let out = Action(TEST_FIRST, "quickfix", -1, [Edit(file, at, at, text)], false)
+    let out = Action(TEST_FIRST, "refactor.rewrite", -1, [Edit(file, at, at, text)], false)
     out.fixClass = "compiles"
     return [out]
 }
@@ -1481,6 +1481,10 @@ fun inlineFunction(a: Analysis, file: Int, s: Int, e: Int): List<Action> {
     let params = fd.2
     let dtree = a.files[df].tree
     if not a.files[df].user or dtree.child(decl, Kind.ANNOTATION) >= 0 {
+        return []
+    }
+    // The expression alone would lose what the function checks.
+    if dtree.child(decl, Kind.CONTRACT) >= 0 {
         return []
     }
     let expr = onlyExpression(dtree, decl)
