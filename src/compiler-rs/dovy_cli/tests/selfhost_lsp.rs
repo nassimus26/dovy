@@ -495,9 +495,32 @@ fun twice(n: Int): Int = match n {
 /// A point.
 value Point(x: Int)
 
+/// Half of a number.
+fun Int.half(): Int = self / 2
+
+/// A box of things.
+value Crate(
+    /// How many things it holds.
+    pub let held: Int,
+) {
+    /// The things and one more.
+    pub fun more(by: Int): Int = held + by
+}
+
+/// A colour.
+enum Colour {
+    /// As blood.
+    Red,
+    Blue,
+}
+
 fun main() {
     let shown = total([1], 2) + twice(3) + Point(1).x
     print(shown)
+    let crate = Crate(4)
+    let colour = Colour.Red
+    print(8.half() + crate.held + crate.more(1))
+    print(colour == Colour.Blue)
 }
 ";
 
@@ -509,9 +532,23 @@ fn hovering_a_local_does_not_show_its_functions_documentation() {
     c.initialize(&root, json!({}));
     c.open(&doc, DOCUMENTED);
     c.diagnostics("a documented program", &doc);
-    for needle in
-        ["total([1]", "twice(3)", "Point(1)", "shown)", "prices {", "delivery\n", "sum +=", "price\n", "other * 2"]
-    {
+    for needle in [
+        "total([1]",
+        "twice(3)",
+        "Point(1)",
+        "shown)",
+        "prices {",
+        "delivery\n",
+        "sum +=",
+        "price\n",
+        "other * 2",
+        "half() +",
+        "held + crate",
+        "more(1)",
+        "Red\n",
+        "Crate(4)",
+        "Colour.Red",
+    ] {
         c.request(
             needle,
             "textDocument/hover",

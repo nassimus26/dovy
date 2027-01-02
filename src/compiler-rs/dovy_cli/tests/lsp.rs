@@ -378,9 +378,32 @@ fun twice(n: Int): Int = match n {
 /// A point.
 value Point(x: Int)
 
+/// Half of a number.
+fun Int.half(): Int = self / 2
+
+/// A box of things.
+value Crate(
+    /// How many things it holds.
+    pub let held: Int,
+) {
+    /// The things and one more.
+    pub fun more(by: Int): Int = held + by
+}
+
+/// A colour.
+enum Colour {
+    /// As blood.
+    Red,
+    Blue,
+}
+
 fun main() {
     let shown = total([1], 2) + twice(3) + Point(1).x
     print(shown)
+    let crate = Crate(4)
+    let colour = Colour.Red
+    print(8.half() + crate.held + crate.more(1))
+    print(colour == Colour.Blue)
 }
 ";
 
@@ -403,6 +426,12 @@ fn hovering_a_local_does_not_show_its_functions_documentation() {
         ("total([1]", "fun total(", Some("The price of an order.")),
         ("twice(3)", "fun twice(", Some("Twice a number.")),
         ("Point(1)", "Point(", Some("A point.")),
+        ("half() +", "half(", Some("Half of a number.")),
+        ("held + crate", "held: Int", Some("How many things it holds.")),
+        ("more(1)", "more(", Some("The things and one more.")),
+        ("Red\n", "Red", Some("As blood.")),
+        ("Crate(4)", "Crate(", Some("A box of things.")),
+        ("Colour.Red", "Colour", Some("A colour.")),
         ("shown)", "let shown: Int", None),
         ("prices {", "prices: List<Int>", None),
         ("delivery\n", "delivery: Int", None),
