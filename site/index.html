@@ -116,6 +116,7 @@
         <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, and no borrow checker to fight.</p>
         <p class="lead"><strong>Not just another language. The best of each and more, without the drawbacks.</strong></p>
         <p class="lead"><strong>Safe by default:</strong> buffer overflows, use after free, null errors, data races, integer overflow and uninitialized data are <a href="safety.html">refused by the compiler or stopped at run time</a>, in every build.</p>
+        <p class="lead"><strong>Proved, not hoped:</strong> a type can say <code>Int where it in 1..65535</code>, a function can promise its result, and an ordinary <code>if</code> is the proof. <a href="#tab=proofs" id="see-proofs">See the smart compiler</a>.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
           <a class="btn" href="benchmarks.html">See the benchmarks</a>
@@ -330,12 +331,18 @@ fun main() {
       <p class="section-lead"><span class="pill done">Works today</span> <span class="pill wip">Being built</span> <span class="pill plan">Specified and planned</span></p>
       <div class="cards three">
         <article class="card"><div class="card-head"><h3>Concise as a script</h3><span class="pill done">Works today</span></div><p>Type inference, lambdas, enums with data, exhaustive <code>match</code>, null safety with <code>T?</code>, <code>?.</code> and <code>??</code>, and errors as values with <code>Result</code> and postfix <code>?</code>.</p></article>
+        <article class="card"><div class="card-head"><h3>An <code>if</code> becomes a proof</h3><span class="pill done">Works today</span></div><p>A type can carry a condition: <code>type Port = Int where it in 1..65535</code>. The compiler learns from every test you write, refuses a value that breaks the condition, and removes the checks it can prove. <a href="spec/32-facts.html">How</a></p></article>
+        <article class="card"><div class="card-head"><h3>Promises the compiler keeps</h3><span class="pill done">Works today</span></div><p><code>requires</code> and <code>ensures</code> say what a function needs and what it gives back. A named fact such as <code>Order[Paid]</code> makes shipping an unpaid order a compile error, and so is using a file after it was closed. <a href="docs/08-language-guide.html#conditions-the-compiler-checks">How</a></p></article>
         <article class="card"><div class="card-head"><h3>Native speed</h3><span class="pill done">Works today</span></div><p>Cranelift for fast dev builds, LLVM for release builds, portable <code>Simd&lt;T, N&gt;</code>, fused collection pipelines and auto-vectorized loops.</p></article>
+        <article class="card"><div class="card-head"><h3>No hidden cost</h3><span class="pill done">Works today</span></div><p><code>@NoAlloc</code>, <code>@NoFail</code>, <code>@NoCopy</code> and <code>@NoSuspend</code> are proved through every call, and the error names the call that breaks them. <code>dovy check --costs</code> shows what each line costs. <a href="spec/34-effects.html">How</a></p></article>
         <article class="card"><div class="card-head"><h3>Memory without pauses</h3><span class="pill done">Works today</span></div><p>Reference counting optimized at compile time, a per-fiber cycle collector with no global pause, and no borrow checker in sight.</p></article>
         <article class="card"><div class="card-head"><h3>Fibers on every core</h3><span class="pill done">Works today</span></div><p>Millions of lightweight fibers, <code>async</code>/<code>await</code>, channels, <code>select</code>, timeouts and <code>shared class</code>, with lock order checked at compile time. No function is ever coloured <code>async</code>.</p></article>
+        <article class="card"><div class="card-head"><h3>A failure you can replay</h3><span class="pill done">Works today</span></div><p><code>dovy run --record</code> keeps the random numbers, times, files, network answers and task order of a run; <code>dovy replay</code> runs it again exactly. <code>dovy profile</code> draws where time and memory go, on macOS and Linux. <a href="docs/14-testing.html#a-failure-that-shows-once-record-it">How</a></p></article>
+        <article class="card"><div class="card-head"><h3>Tests that control the world</h3><span class="pill done">Works today</span></div><p>Tests sit beside the code, with a clock that jumps a day, an HTTP server that answers what you say, and a disk, a database and random numbers of their own. No mocking library to add. <a href="docs/14-testing.html">How</a></p></article>
         <article class="card"><div class="card-head"><h3>One binary, any target</h3><span class="pill done">Works today</span></div><p>Native builds for macOS, Linux and Windows on x64 and arm64, cross-compiled from any machine, shipping only the code the program uses.</p></article>
-        <article class="card"><div class="card-head"><h3>C at full speed</h3><span class="pill done">Works today</span></div><p><code>import c "header.h"</code> binds C libraries directly, with callbacks, structs by value, variadics and C libraries built from Git, vcpkg or Conan.</p></article>
-        <article class="card"><div class="card-head"><h3>Services in a few lines</h3><span class="pill done">Works today</span></div><p>What Spring, Hibernate, Spring Data and MapStruct give a Java service: configuration, validation, JSON, repositories and checked SQL, DTO mappers, dependency injection, HTTP controllers, events and schedules, all resolved at compile time. <a href="services.html">How</a></p></article>
+        <article class="card"><div class="card-head"><h3>Every library, one import away</h3><span class="pill done">Works today</span></div><p><code>import c "header.h"</code> binds C libraries directly, with callbacks, structs by value and variadics. Python and Go packages come with types the compiler checks, and Rust crates are added by name. <a href="interop.html">How</a></p></article>
+        <article class="card"><div class="card-head"><h3>Upgrades without surprises</h3><span class="pill done">Works today</span></div><p><code>dovy check --compatibility</code> compares a package with its last version and says what would break its users. <code>dovy fix</code> applies only the fixes proven to keep what the program does. <a href="spec/33-costs-states-compatibility.html">How</a></p></article>
+        <article class="card"><div class="card-head"><h3>Services in a few lines</h3><span class="pill done">Works today</span></div><p>What Spring, Hibernate, Spring Data and MapStruct give a Java service: configuration, validation, JSON, repositories and checked SQL, DTO mappers, dependency injection, HTTP controllers, sign-in and access rules, events and schedules, all resolved at compile time. <a href="services.html">How</a></p></article>
         <article class="card"><div class="card-head"><h3>AI without a second runtime</h3><span class="pill wip">Being built</span></div><p><code>Tensor</code>, <code>@Differentiable</code> gradients at compile time and the <code>ml</code> layers work today, on the CPU and on Apple GPUs through Metal. <code>@Kernel</code> compiles for CUDA and ROCm too; Vulkan and WebGPU come next.</p></article>
         <article class="card"><div class="card-head"><h3>Bring your code</h3><span class="pill plan">Planned</span></div><p><code>dovy migrate</code> has a language model translate Java, Python, PHP or Rust projects, then keeps only what passes the project's own tests.</p></article>
       </div>
@@ -402,14 +409,66 @@ fun main() {
     <div class="wrap taste-wrap">
       <div class="taste-shell">
       <div class="seg taste-tabs" role="tablist" aria-label="Examples">
-        <button type="button" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="true" aria-pressed="true">AI model</button>
+        <button type="button" role="tab" id="tab-proofs" aria-controls="panel-proofs" aria-selected="true" aria-pressed="true">Smart compiler</button>
+        <button type="button" role="tab" id="tab-ai" aria-controls="panel-ai" aria-selected="false" aria-pressed="false">AI model</button>
         <button type="button" role="tab" id="tab-web" aria-controls="panel-web" aria-selected="false" aria-pressed="false">Web service</button>
         <button type="button" role="tab" id="tab-fibers" aria-controls="panel-fibers" aria-selected="false" aria-pressed="false">Concurrency</button>
         <button type="button" role="tab" id="tab-cluster" aria-controls="panel-cluster" aria-selected="false" aria-pressed="false">Cluster</button>
         <button type="button" role="tab" id="tab-db" aria-controls="panel-db" aria-selected="false" aria-pressed="false">Live database</button>
         <button type="button" role="tab" id="tab-c" aria-controls="panel-c" aria-selected="false" aria-pressed="false">C library</button>
       </div>
-    <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
+    <div class="two taste" id="panel-proofs" role="tabpanel" aria-labelledby="tab-proofs">
+      <div>
+        <h2>An ordinary <code>if</code> is a proof</h2>
+        <p>Say once what a value must be, and the compiler holds the whole program to it. There is no proof language to learn: it reads the tests you already write.</p>
+        <ul class="ticks">
+          <li>A <code>Port</code> is still an <code>Int</code>, with a condition. A wrong constant does not compile.</li>
+          <li>Inside <code>if typed is Port</code> the condition is known, so no check is left in the program.</li>
+          <li><code>NonEmpty</code> makes the average of an empty list a compile error, not a division by zero.</li>
+          <li><code>requires</code> and <code>ensures</code> state what a function needs and what it gives back.</li>
+          <li>What cannot be proved is checked when the program runs; <code>dovy check --facts</code> shows which is which, and why.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> This program, its output and the error were checked with Dovy 0.5.7.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>port.dovy</em></div>
+<pre><code class="dovy">type Port = Int where it in 1..65535
+type NonEmpty&lt;T&gt; = List&lt;T&gt; where it.count &gt; 0
+
+fun average(xs: NonEmpty&lt;Int&gt;): Int = xs.sum() / xs.count
+
+fun take(n: Int, stock: Int): Int
+    requires 0 &lt;= n and n &lt;= stock
+    ensures result == stock - n
+{
+    return stock - n
+}
+
+fun connect(port: Port): String = "listening on $port"
+
+fun main() {
+    let typed = "70000".toInt() ?? 0
+    if typed is Port {
+        print(connect(typed))   // proved by the `if`
+    } else {
+        print("$typed is not a port")
+    }
+    print(connect(8080))        // proved while compiling
+    print(average([12, 15, 18]))
+    print(take(2, stock = 5))
+}</code></pre>
+        <div class="code-out"><span class="prompt">$ dovy run port.dovy</span>
+70000 is not a port
+listening on 8080
+15
+3
+
+<span class="prompt">$ dovy run port.dovy    # with connect(70000)</span>
+error: this is never a `Port`: it is 70000
+help: a `Port` meets `it in 1..65535`</div>
+      </div>
+    </div>
+    <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
       <div>
         <h2>A neural network in one file</h2>
         <p>A small network learns three targets with tensors and gradients the compiler writes, running today. The model is ordinary Dovy code, compiled ahead of time into one native executable, with no Python runtime.</p>
@@ -423,8 +482,8 @@ fun main() {
       </div>
       <div class="code-card">
         <div class="code-head"><span></span><span></span><span></span><em>fit.dovy</em></div>
-<pre><code class="dovy">import math.diff.{grad}
-import tensor.{Tensor, matrix, randn}
+<pre><code class="dovy">import dovy.math.diff.{grad}
+import dovy.tensor.{Tensor, matrix, randn}
 
 fun inputs(): Tensor&lt;f64&gt; =
     matrix([[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]])
@@ -463,8 +522,8 @@ learned the 3 targets, loss under 0.01: true</div>
       </div>
       <div class="code-card">
         <div class="code-head"><span></span><span></span><span></span><em>todo.dovy</em></div>
-<pre><code class="dovy">import http.{Request}
-import web
+<pre><code class="dovy">import dovy.http.{Request}
+import dovy.web
 
 value Todo(@Length(1..200) pub title: String)
 @Controller("/todos")
@@ -503,7 +562,7 @@ fun main() {
       </div>
       <div class="code-card">
         <div class="code-head"><span></span><span></span><span></span><em>fibers.dovy</em></div>
-<pre><code class="dovy">import sync.{Counter}
+<pre><code class="dovy">import dovy.sync.{Counter}
 
 fun fetch(page: Int): Int {
     sleep(10ms)                // parks this fiber, not a thread
@@ -543,7 +602,7 @@ sum 2870
       </div>
       <div class="code-card">
         <div class="code-head"><span></span><span></span><span></span><em>cluster.dovy</em></div>
-<pre><code class="dovy">import cluster
+<pre><code class="dovy">import dovy.cluster
 
 value Sale(country: String, product: String, amount: Int)
 
@@ -584,8 +643,8 @@ fun main() {
       </div>
       <div class="code-card">
         <div class="code-head"><span></span><span></span><span></span><em>jobs.dovy</em></div>
-<pre><code class="dovy">import dovydb.*
-import dovydb_sql.*
+<pre><code class="dovy">import dovy.db.*
+import dovy.db.sql.*
 fun main(): Result&lt;Unit&gt; {
     let db = Database.open("jobs.db")?
     let s = Session(db)
@@ -668,7 +727,7 @@ fun main() {
         <li class="ph done"><div class="ph-head"><strong><a href="services.html">3. Services</a><em class="ph-tag">Spring Boot, Hibernate, MapStruct… in one language</em></strong><span>Done</span></div><div class="bar"><i style="width:100%"></i></div><p>Build a real web service in Dovy and ship it as one file: REST, gRPC and GraphQL APIs, a full standard library and optimized release builds, with what Spring Boot, Hibernate and MapStruct give Java built into the language.</p></li>
         <li class="ph done"><div class="ph-head"><strong>4. A Dovy compiler written in Dovy</strong><span>Done</span></div><div class="bar"><i style="width:100%"></i></div><p>Dovy’s compiler is being rewritten in Dovy itself, the test of a mature language. It already compiles itself; it will build programs faster than today’s Rust-based compiler, with the same checks and error messages.</p></li>
         <li class="ph wip ph-poc-row"><div class="ph-head"><strong><a href="ecosystem.html">5. Ecosystem</a></strong><span>About 96%</span></div><div class="bar"><i style="width:96%"></i></div><p>Six products written in Dovy that prove the language on the workloads it is meant for.</p><ul class="ph-steps ph-poc"><li class="done p-db"><span class="lib"><a class="p-name poc-title" href="dovy-db.html">5.1 Dovy-DB</a> Every data model, one transaction, any number of nodes: SQL on the PostgreSQL protocol, documents, vectors, geo, graphs and time series, replicated by Raft</span><span class="st">Done</span></li><li class="done p-cache"><span class="lib"><a class="p-name poc-title" href="dovy-cache.html">5.2 Dovy-Cache</a> Redis clients connect, the cluster runs itself: resharding online, failover, scripts in Dovy</span><span class="st">Done</span></li><li class="done p-stream"><span class="lib"><a class="p-name poc-title" href="dovy-broker.html">5.3 Dovy-Broker</a> A message broker for Kafka clients, alone or together with Dovy-DB: Raft-replicated partitions, exactly once, tiered storage</span><span class="st">Done</span></li><li class="wip p-ai"><span class="lib"><a class="p-name poc-title" href="dovy-ai.html">5.4 Dovy-AI</a> Our own deep-learning stack, not a PyTorch wrapper: native tensors, compiled autodiff, CUDA and Metal kernels, benchmarked against PyTorch</span><span class="st">About 85%</span></li><li class="wip p-ui"><span class="lib"><a class="p-name poc-title" href="dovy-ui.html">5.5 Dovy-UI</a> One interface, every screen: macOS, Windows, Linux, the web, iOS and Android on its own GPU renderer</span><span class="st">About 98%</span></li><li class="wip p-flow"><span class="lib"><a class="p-name poc-title" href="dovy-flow.html">5.6 Dovy-Flow</a> Workflows and background jobs that finish, whatever crashes; with <a href="dovy-db/jobs.html">jobs, expiry and counters</a> in Dovy-DB</span><span class="st">About 95%</span></li></ul><details class="ph-libs"><summary><strong><a href="docs/23-data-science-libraries.html">Data science libraries</a></strong>: 12 libraries, each a step of Dovy-AI, with its status</summary><ul class="ph-steps"><li class="done"><span class="lib"><b class="lib-name" style="--l:#3b8eea">NumPy</b> <code>python.numpy</code></span><span class="st">Bound</span></li><li class="done"><span class="lib"><b class="lib-name" style="--l:#d6339b">pandas</b> <code>python.pandas</code></span><span class="st">Bound</span></li><li class="done"><span class="lib"><b class="lib-name" style="--l:#14b8a6">Polars</b> <code>python.polars</code></span><span class="st">Bound</span></li><li class="done"><span class="lib"><b class="lib-name" style="--l:#f08a24">matplotlib</b> <code>python.matplotlib</code></span><span class="st">Bound</span></li><li class="wip"><span class="lib"><b class="lib-name" style="--l:#e5484d">Jupyter kernel</b> <code>dovy jupyter</code></span><span class="st">macOS, Linux bound</span></li><li class="done"><span class="lib"><b class="lib-name" style="--l:#8b5cf6">SciPy</b> <code>python.scipy</code></span><span class="st">Bound</span></li><li class="wip"><span class="lib"><b class="lib-name" style="--l:#d4a017">XGBoost</b> <code>python.xgboost</code></span><span class="st">Partly bound</span></li><li class="wip"><span class="lib"><b class="lib-name" style="--l:#22a55a">LightGBM</b> <code>python.lightgbm</code></span><span class="st">Partly bound</span></li><li class="done"><span class="lib"><b class="lib-name" style="--l:#06a6c9">ONNX and ONNX Runtime</b> <code>python.onnx</code></span><span class="st">Bound</span></li><li class="wip"><span class="lib"><b class="lib-name" style="--l:#c04fd8">Hugging Face</b> <code>python.huggingface</code></span><span class="st">Partly bound</span></li><li class="done"><span class="lib"><b class="lib-name" style="--l:#7cb518">OpenCV</b> <code>python.opencv</code></span><span class="st">Bound</span></li><li class="todo"><span class="lib"><b class="lib-name" style="--l:#ff6b4a">scikit-learn</b> (a native port in Dovy)</span><span class="st">Planned</span></li></ul></details><p class="ph-poc-link"><a href="ecosystem.html">Explore the Dovy ecosystem →</a></p></li>
-        <li class="ph wip" id="language-evolution"><div class="ph-head"><strong><a href="spec/32-facts.html">6. Smart compiler: proves what the code already says</a><em class="ph-tag">Ada/SPARK and Dafny contracts… without manual proofs</em></strong><span>About 99%</span></div><div class="bar"><i style="width:99%"></i></div><p>An ordinary <code>if</code> becomes a proof: a type can carry a condition, the compiler knows what each test established, and a check it can prove is removed in every build. All of it is part of 0.6.</p><ul class="ph-steps"><li class="done"><span class="lib">Stage 1 in the Rust compiler: <code>type Port = Int where it in 1..65535</code>, facts from <code>if</code></span><span class="st">Done</span></li><li class="done"><span class="lib">Stage 1 in the compiler written in Dovy, same programs, same messages</span><span class="st">Done</span></li><li class="done"><span class="lib">Stage 2: facts from <code>while</code>, <code>match</code>, <code>require</code> and loops; <code>var</code>, fields, <code>inout</code></span><span class="st">Done</span></li><li class="wip"><span class="lib">Stage 3: <code>requires</code> and <code>ensures</code>, checked in every build</span><span class="st">In progress</span></li><li class="done"><span class="lib"><code>dovy check --costs</code> and <code>@NoCopy</code></span><span class="st">Done</span></li><li class="done"><span class="lib">Effects in function types: <code>@NoAlloc</code>, <code>@NoFail</code>, <code>@NoSuspend</code> (<a href="spec/34-effects.html">chapter 34</a>)</span><span class="st">Done</span></li><li class="done"><span class="lib"><code>@NoCount</code>: a function proved to raise no reference count</span><span class="st">Done</span></li><li class="done"><span class="lib">Warnings for a race between a test and an action, and for a loop that cannot be cancelled (<a href="spec/33-costs-states-compatibility.html">chapter 33</a>)</span><span class="st">Done</span></li><li class="done"><span class="lib"><code>@Live</code> methods: using a closed file or socket is a compile error</span><span class="st">Done</span></li><li class="done"><span class="lib">Recorded runs: <code>dovy run --record</code>, <code>dovy replay</code></span><span class="st">Done</span></li><li class="done"><span class="lib"><code>dovy check --compatibility</code>: what a new version of a package breaks</span><span class="st">Done</span></li></ul></li>
+        <li class="ph wip" id="language-evolution"><div class="ph-head"><strong><a href="spec/32-facts.html">6. Smart compiler: proves what the code already says</a><em class="ph-tag">Ada/SPARK and Dafny contracts… without manual proofs</em></strong><span>About 99%</span></div><div class="bar"><i style="width:99%"></i></div><p>An ordinary <code>if</code> becomes a proof: a type can carry a condition, the compiler knows what each test established, and a check it can prove is removed in every build. Most of it works today, in Dovy 0.5.7; all of it is part of 0.6.</p><ul class="ph-steps"><li class="done"><span class="lib">Stage 1 in the Rust compiler: <code>type Port = Int where it in 1..65535</code>, facts from <code>if</code></span><span class="st">Done</span></li><li class="done"><span class="lib">Stage 1 in the compiler written in Dovy, same programs, same messages</span><span class="st">Done</span></li><li class="done"><span class="lib">Stage 2: facts from <code>while</code>, <code>match</code>, <code>require</code> and loops; <code>var</code>, fields, <code>inout</code></span><span class="st">Done</span></li><li class="wip"><span class="lib">Stage 3: <code>requires</code> and <code>ensures</code>, checked in every build</span><span class="st">In progress</span></li><li class="done"><span class="lib"><code>dovy check --costs</code> and <code>@NoCopy</code></span><span class="st">Done</span></li><li class="done"><span class="lib">Effects in function types: <code>@NoAlloc</code>, <code>@NoFail</code>, <code>@NoSuspend</code> (<a href="spec/34-effects.html">chapter 34</a>)</span><span class="st">Done</span></li><li class="done"><span class="lib"><code>@NoCount</code>: a function proved to raise no reference count</span><span class="st">Done</span></li><li class="done"><span class="lib">Warnings for a race between a test and an action, and for a loop that cannot be cancelled (<a href="spec/33-costs-states-compatibility.html">chapter 33</a>)</span><span class="st">Done</span></li><li class="done"><span class="lib"><code>@Live</code> methods: using a closed file or socket is a compile error</span><span class="st">Done</span></li><li class="done"><span class="lib">Recorded runs: <code>dovy run --record</code>, <code>dovy replay</code></span><span class="st">Done</span></li><li class="done"><span class="lib"><code>dovy check --compatibility</code>: what a new version of a package breaks</span><span class="st">Done</span></li></ul></li>
         <li class="ph wip"><div class="ph-head"><strong>7. Version 0.6</strong><span>About 89%</span></div><div class="bar"><i style="width:89%"></i></div><p>Everything needed for everyday use: run in the browser (WebAssembly) and on small devices, use existing Rust, Python, Go and JavaScript libraries, and rely on stable APIs. Already done: the package registry, Go interop both ways, and most configuration tooling.</p></li>
         <li class="ph wip"><div class="ph-head"><strong><a href="docs/26-scripting-and-hosting.html">7.1 Scripting and shared hosting</a></strong><span>About 80%</span></div><div class="bar"><i style="width:80%"></i></div><p>Change a running app’s behaviour with Dovy scripts, no rebuild needed, safely sandboxed. And put .dovy pages on a web host the way you put .php pages today.</p><ul class="ph-steps"><li class="done"><span class="lib">Scripts in any program: the <code>script</code> package, checked at load, sandboxed, with time and memory limits and hot reload</span><span class="st">Done</span></li><li class="done"><span class="lib"><code>dovy serve</code>: pages next to HTML and CSS, checked on first request, kept, reloaded on save</span><span class="st">Done</span></li><li class="done"><span class="lib">HTTP, FastCGI behind nginx, CGI under Apache, many sites per server</span><span class="st">Done</span></li><li class="done"><span class="lib">Host APIs from traits (<code>@ScriptApi</code>), and network access only to the hosts a program grants</span><span class="st">Done</span></li><li class="done"><span class="lib">A pilot on a real shared host: dovy.cc on OVH runs the examples on this page</span><span class="st">Done</span></li><li class="wip"><span class="lib">The whole language in scripts, at CPython's speed or better</span><span class="st">In progress</span></li></ul></li>
         <li class="ph done"><div class="ph-head"><strong><a href="docs/12-data-and-repositories.html#migrations">7.2 Database schema versioning</a></strong><span>Done</span></div><div class="bar"><i style="width:100%"></i></div><p>Your database evolves safely with your program: every change to tables and fields is versioned, checked and reviewable, as Flyway and Liquibase do for Java. An optional module.</p><ul class="ph-steps"><li class="done"><span class="lib">A separate <code>migrate</code> package next to the database drivers, linked only when used</span><span class="st">Done</span></li><li class="done"><span class="lib">Versioned SQL migrations with checksums, a lock so two servers never migrate at once, and the history in the database</span><span class="st">Done</span></li><li class="done"><span class="lib"><code>dovy db migrate</code>, <code>status</code>, <code>validate</code>, <code>baseline</code>, <code>repair</code> and <code>undo</code> on PostgreSQL, MySQL, SQLite and Dovy-DB</span><span class="st">Done</span></li><li class="done"><span class="lib">At startup: validate the schema against the model, migrate, or create and drop it for tests</span><span class="st">Done</span></li><li class="done"><span class="lib">The next migration written from your model by <code>dovy db diff</code>, with rollback, repeatable and code migrations</span><span class="st">Done</span></li><li class="done"><span class="lib">Every data model of Dovy-DB: tables, documents, key-value, vectors, geo, graphs and time series</span><span class="st">Done</span></li></ul></li>
@@ -849,8 +908,8 @@ dovy run</code></pre></div>
     </div>
   </div>
 </footer>
-<script src="home-examples.js?v=20261218fib" defer></script>
-<script src="common.js?v=20261227code" defer></script>
+<script src="home-examples.js?v=20270102a" defer></script>
+<script src="common.js?v=20270102a" defer></script>
 <script src="app.js?v=20270102tally" defer></script>
 <script src="suite.js?v=20261224a" defer></script>
 <script src="search.js?v=20261220a" defer></script>

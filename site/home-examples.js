@@ -8,6 +8,11 @@ window.DOVY_HOME_EXAMPLES = [
   "output": "2 shapes, total area 9.14159"
  },
  {
+  "name": "Conditions the compiler proves",
+  "code": "type Port = Int where it in 1..65535\ntype NonEmpty<T> = List<T> where it.count > 0\n\nfun average(xs: NonEmpty<Int>): Int = xs.sum() / xs.count\n\nfun take(n: Int, stock: Int): Int\n    requires 0 <= n and n <= stock\n    ensures result == stock - n\n{\n    return stock - n\n}\n\nfun connect(port: Port): String = \"listening on $port\"\n\nfun main() {\n    let typed = \"70000\".toInt() ?? 0\n    if typed is Port {\n        print(connect(typed))   // proved by the `if`\n    } else {\n        print(\"$typed is not a port\")\n    }\n    print(connect(8080))        // proved while compiling\n    print(average([12, 15, 18]))\n    print(take(2, stock = 5))\n}",
+  "output": "70000 is not a port\nlistening on 8080\n15\n3"
+ },
+ {
   "name": "Values are copied",
   "code": "value Point(x: Int, y: Int)\n\nfun main() {\n    let a = Point(1, 2)\n    var b = a                  // values are copied\n    b = b.copy(y = 5)\n    print(\"a = $a\")\n    print(\"b = $b\")\n    print(\"same? ${a == b}\")\n}",
   "output": "a = Point(x=1, y=2)\nb = Point(x=1, y=5)\nsame? false"

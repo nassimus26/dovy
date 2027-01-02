@@ -59,11 +59,11 @@
     <div class="wrap">
       <p class="eyebrow">Interoperability</p>
       <h1>Every library you rely on.<br><span class="grad">One import away.</span></h1>
-      <p class="lead">Dovy does not ask you to wait for its ecosystem. A C library is called straight from its header, a Python package is imported with types the compiler checks, a Go package by its path, and Rust crates are next. Where Dovy has its own rewrite of a library, your program will take it by itself, and the original stays as the fallback. And it goes the other way: Dovy code becomes a C library or a Python module.</p>
+      <p class="lead">Dovy does not ask you to wait for its ecosystem. A C library is called straight from its header, a Python package is imported with types the compiler checks, a Go package by its path, and a Rust crate by its name. Where Dovy has its own rewrite of a library, your program will take it by itself, and the original stays as the fallback. And it goes the other way: Dovy code becomes a C library or a Python module.</p>
       <p class="poc-chips">
         <a class="poc-chip" href="interop/c.html">C <span>works</span></a>
         <a class="poc-chip" href="interop/python.html">Python <span>works</span></a>
-        <a class="poc-chip" href="interop/rust.html">Rust</a>
+        <a class="poc-chip" href="interop/rust.html">Rust <span>in progress</span></a>
         <a class="poc-chip" href="interop/go.html">Go, both ways <span>works</span></a>
         <a class="poc-chip" href="#native">Native first <span>planned</span></a>
         <a class="poc-chip" href="#export">Export to C, Rust, Go, Python <span>works</span></a>
@@ -90,9 +90,9 @@
           <a class="more" href="interop/python.html">Learn more →</a>
         </div>
         <div class="lang">
-          <div class="lang-top"><strong>Rust</strong><span class="tag plan">Planned</span></div>
+          <div class="lang-top"><strong>Rust</strong><span class="tag wip">Works, in progress</span></div>
           <code>import rust "serde_json"</code>
-          <p>Add a crate by name and call it safely. No C layer.</p>
+          <p>Add a crate by name and call it safely: no C layer, and a fixed Rust toolchain fetched for you. Functions, types, closures and errors are bound today; some generic functions are not yet.</p>
           <a class="more" href="interop/rust.html">Learn more →</a>
         </div>
         <div class="lang">
@@ -108,7 +108,7 @@
           <a class="more" href="interop/java.html">Learn more →</a>
         </div>
         <div class="lang">
-          <div class="lang-top"><strong>C++</strong><span class="tag plan">Planned</span></div>
+          <div class="lang-top"><strong>C++</strong><span class="tag wip">In progress</span></div>
           <code>import cpp "shapes.hpp"</code>
           <p>Classes, strings, vectors and smart pointers, bound from headers.</p>
           <a class="more" href="interop/cpp.html">Learn more →</a>
@@ -248,6 +248,6 @@ Span wider = Textkit.widen(new Span(4, 9), 2);</code></pre>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261227code" defer></script>
+<script src="common.js?v=20270102a" defer></script>
 </body>
 </html>
