@@ -726,6 +726,8 @@ fn tasks(out: &mut Text) {
 /// Call `f` with the number, the state and the stack of every fiber, the
 /// running ones first; how many more there are.
 fn each_fiber(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
+    // One that ran may wait by the second look, or run on another thread.
+    let mut seen: crate::heap::List<usize> = crate::heap::List::new();
     if sys::handle_profile(fiber::on_profile) {
         // A look taken before, by the flight recorder, is in the way. The
         // profiler, when it runs, loses the samples read here.
@@ -739,7 +741,10 @@ fn each_fiber(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
                 let mut stack = [0; DEPTH];
                 if let Some((n, id)) = s.read_with_fiber(&mut stack) {
                     left = left.saturating_sub(1);
-                    f(id, b"running", &stack[..n]);
+                    if !seen.all().contains(&(id)) {
+                        f(id, b"running", &stack[..n]);
+                        seen.push(id);
+                    }
                 }
             });
             if left == 0 || sys::now() > until {
@@ -748,5 +753,9 @@ fn each_fiber(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
             sys::pause(100_000);
         }
     }
-    fiber::each_parked(&mut |id, state, stack, _| f(id, state, stack))
+    fiber::each_parked(&mut |id, state, stack, _| {
+        if !seen.all().contains(&id) {
+            f(id, state, stack);
+        }
+    })
 }

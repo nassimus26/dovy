@@ -264,7 +264,7 @@ Dovy-Flow is the sixth product: the former `jobs` package under a name of its ow
 | ✅ | Dovy-Cache as the second backend; queues and caches on nodes of their own | 100% | 13% |
 | ✅ | Benchmarks against PostgreSQL and Redis: a job queue, a cache with a time to live, a hot counter, [published](../bench/results/2026-12-24-jobs-vs-postgres-redis-linux-arm64.md) with the cases Dovy loses | 100% | 10% |
 
-### Phase 7. Version 0.6: 89%
+### Phase 7. Version 0.6: 90%
 
 | | Item | Done | Weight |
 |---|---|---|---|

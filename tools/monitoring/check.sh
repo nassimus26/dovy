@@ -102,7 +102,8 @@ done < <(curl -sf "$grafana/dashboards/uid/dovy-runtime" | jq -r '.dashboard.pan
 echo "grafana: $asked panel queries, $filled with data"
 [ "$failed" = 0 ] && [ "$filled" -gt $((asked / 2)) ]
 
-seen() { docker logs dovy-check-collector 2>&1 | grep -q "$1"; }
+# The whole log is read: with `-q`, grep ends first, and `docker` fails.
+seen() { docker logs dovy-check-collector 2>&1 | grep -c "$1"; }
 until_ok seen hotLoop || { docker logs dovy-check-collector 2>&1 | tail -60; exit 1; }
 until_ok seen dovy_build_info
 echo "collector: metrics and a profile that names the busy function"

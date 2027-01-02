@@ -1516,24 +1516,21 @@ fn benchmarks_take_parameters_and_tests_are_profiled() {
     // `monitor.rs` looks at.
     let report = sides.same("measured", &[]);
     assert!(report.contains("expected none, but the block allocated"), "{report}");
-    // Windows has no profiler that a program starts itself yet.
-    if !cfg!(windows) {
-        assert!(report.contains("2 passed, 1 failed;"), "{report}");
-        assert!(report.contains("    make (src/main.dovy:4): "), "no allocation site: {report}");
-        let report = sides.same("measured", &["--cpu-profile"]);
-        for expected in [
-            "  profile: target/test/profiles/allocates.dovyrec\n",
-            "profiles:\n  \"a recorded one\": target/test/profiles/a_recorded_one.dovyrec",
-            "target/test/profiles/a_recorded_one-memory.dovyrec",
-            "  \"a block is recorded\": target/test/profiles/a_block_is_recorded.dovyrec",
-        ] {
-            assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
-        }
-        for side in [&sides.rust, &sides.dovy] {
-            let at = side.join("measured/target/test/profiles/a_recorded_one.dovyrec");
-            let kept = std::fs::read_to_string(at).unwrap();
-            assert!(kept.starts_with("dovyrec 1 999 cpu dev/") && kept.contains("\tspin "), "{kept}");
-        }
+    assert!(report.contains("2 passed, 1 failed;"), "{report}");
+    assert!(report.contains("    make (src/main.dovy:4): "), "no allocation site: {report}");
+    let report = sides.same("measured", &["--cpu-profile"]);
+    for expected in [
+        "  profile: target/test/profiles/allocates.dovyrec\n",
+        "profiles:\n  \"a recorded one\": target/test/profiles/a_recorded_one.dovyrec",
+        "target/test/profiles/a_recorded_one-memory.dovyrec",
+        "  \"a block is recorded\": target/test/profiles/a_block_is_recorded.dovyrec",
+    ] {
+        assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
+    for side in [&sides.rust, &sides.dovy] {
+        let at = side.join("measured/target/test/profiles/a_recorded_one.dovyrec");
+        let kept = std::fs::read_to_string(at).unwrap();
+        assert!(kept.starts_with("dovyrec 1 999 cpu dev/") && kept.contains("\tspin "), "{kept}");
     }
 
     // What they refuse, in the same words.
