@@ -286,6 +286,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("tensor", "tensor/tensor.dovy"),
     StdFile("tensor", "tensor/assertions.dovy"),
     StdFile("tensor", "tensor/blas.dovy"),
+    StdFile("tensor", "tensor/deferred.dovy"),
     StdFile("tensor", "tensor/npy.dovy"),
     StdFile("tensor", "tensor/ragged.dovy"),
     StdFile("text", "text/align.dovy"),

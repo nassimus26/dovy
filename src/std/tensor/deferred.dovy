@@ -1,0 +1,360 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operations on tensors written down while the program runs and computed
+// together (chapter 27.6, *Graphs built at run time*):
+//
+//     var h = deferred(x)
+//     for layer in layers {
+//         h = (h * layer.scale + layer.shift).tanh()
+//     }
+//     let y = h.value()
+//
+// The compiler fuses a chain it can read in the source. Here which operations
+// there are is known only when they run: they depend on a loop, a condition,
+// a list of layers, or come from functions that know nothing of each other.
+// Each makes a node of a graph, and `value` computes the graph by the loop of
+// a chain (`chained`): a block that stays in the cache goes through all the
+// operations, then the next block, and no tensor is made in between. The
+// numbers are those of the operations one by one, bit for bit.
+
+// Operations in one pass over the tensors. A longer graph takes several.
+const PASS_OPS: Int = 48
+// What a step of `chained` can name.
+const PASS_LEAVES: Int = 26
+const PASS_PLACES: Int = 10
+
+enum NodeKind { Held, Pair, Number, NumberFirst, Single }
+
+/// A tensor still to be computed: what `deferred` and the operations on
+/// one give. `value` computes it, once.
+pub class Deferred(
+    kind: NodeKind,
+    // The operation, as a step of `chained` names it.
+    op: String,
+    var a: Deferred?,
+    var b: Deferred?,
+    k: f32,
+    /// Its shape.
+    pub shape: List<Int>,
+    var held: Tensor<f32>?,
+) : Add, Sub, Mul, Div, Neg, Add<f32, Deferred>, Sub<f32, Deferred>, Mul<f32, Deferred>, Div<f32, Deferred>,
+    Add<Tensor<f32>, Deferred>, Sub<Tensor<f32>, Deferred>, Mul<Tensor<f32>, Deferred>, Div<Tensor<f32>, Deferred> {
+    pub get count: Int = product(shape)
+
+    /// Whether it is computed already.
+    pub get isComputed: Bool = held != null
+
+    internal static fun of(x: Tensor<f32>): Deferred = Deferred(NodeKind.Held, "", null, null, 0.0, x.shape, x)
+
+    fun pair(op: String, other: Deferred): Deferred =
+        Deferred(NodeKind.Pair, op, self, other, 0.0, if shape == other.shape { shape } else { broadcast(shape, other.shape) }, null)
+    fun number(op: String, by: f32): Deferred = Deferred(NodeKind.Number, op, self, null, by, shape, null)
+    internal fun numberFirst(op: String, of: f32): Deferred = Deferred(NodeKind.NumberFirst, op, self, null, of, shape, null)
+    fun single(op: String): Deferred = Deferred(NodeKind.Single, op, self, null, 0.0, shape, null)
+
+    pub fun add(other: Deferred): Deferred = pair("+", other)
+    pub fun sub(other: Deferred): Deferred = pair("-", other)
+    pub fun mul(other: Deferred): Deferred = pair("*", other)
+    pub fun div(other: Deferred): Deferred = pair("/", other)
+    pub fun add(other: f32): Deferred = number("+", other)
+    pub fun sub(other: f32): Deferred = number("-", other)
+    pub fun mul(other: f32): Deferred = number("*", other)
+    pub fun div(other: f32): Deferred = number("/", other)
+    pub fun add(other: Tensor<f32>): Deferred = pair("+", Deferred.of(other))
+    pub fun sub(other: Tensor<f32>): Deferred = pair("-", Deferred.of(other))
+    pub fun mul(other: Tensor<f32>): Deferred = pair("*", Deferred.of(other))
+    pub fun div(other: Tensor<f32>): Deferred = pair("/", Deferred.of(other))
+    pub fun neg(): Deferred = single("n")
+    pub fun relu(): Deferred = single("r")
+    pub fun exp(): Deferred = single("e")
+    pub fun tanh(): Deferred = single("t")
+    pub fun gelu(): Deferred = single("g")
+    pub fun geluExact(): Deferred = single("x")
+    pub fun silu(): Deferred = single("s")
+    pub fun sqrt(): Deferred = single("q")
+
+    /// The tensor. It is kept, so a second call, or another graph that reads
+    /// this one, computes nothing again.
+    pub fun value(): Tensor<f32> {
+        let known = held
+        if known != null {
+            return known
+        }
+        let order = pending()
+        for (i, node) in order.indexed() {
+            if node.held != null {
+                continue
+            }
+            if not node.blockwise {
+                node.settleOperands()
+                node.keep(node.alone())
+                continue
+            }
+            // A node is looked at after its operands, whose passes fit: it is
+            // theirs joined, or a pass of its own over what they give.
+            if Pass.of(node) == null {
+                node.settleOperands()
+            }
+            if i == order.count - 1 {
+                node.settle()
+            }
+        }
+        return held ?? fail("a graph without a value")
+    }
+
+    // The nodes to compute, each after its operands. A graph may be as long
+    // as the program ran, so this does not call itself.
+    fun pending(): List<Deferred> {
+        var order: List<Deferred> = []
+        // A node is on `path` twice: to look at its operands, then to go
+        // after them.
+        var path: List<(Deferred, Bool)> = [(self, false)]
+        while true {
+            let (node, after) = path.removeLast() ?? break
+            if node.held != null or node.seen and not after {
+                continue
+            }
+            if after {
+                order.add(node)
+                continue
+            }
+            node.seen = true
+            path.add((node, true))
+            let b = node.b
+            if b != null {
+                path.add((b, false))
+            }
+            let a = node.a
+            if a != null {
+                path.add((a, false))
+            }
+        }
+        for node in order {
+            node.seen = false
+        }
+        return order
+    }
+    var seen: Bool = false
+
+    // Whether it is worth a pass over blocks, and can be in one: its operands
+    // have its shape.
+    get blockwise: Bool = count >= CHAIN_LEAST and (b?.shape ?? shape) == shape and (a?.shape ?? shape) == shape
+
+    fun settleOperands() {
+        a?.settle()
+        b?.settle()
+    }
+
+    // Computes it, its pass being one that fits.
+    fun settle() {
+        if held != null {
+            return
+        }
+        let pass = (if blockwise { Pass.of(self) } else { null }) ?? fail("a graph out of order")
+        let y = if pass.steps.count > 1 { pass.run() } else { null }
+        if y != null {
+            keep(y)
+        } else {
+            settleOperands()
+            keep(alone())
+        }
+    }
+
+    fun keep(y: Tensor<f32>) {
+        held = y
+        // What it was made of is not needed any more.
+        a = null
+        b = null
+    }
+
+    // Its operation, on operands that are computed.
+    fun alone(): Tensor<f32> {
+        let x = a?.held ?? fail("an operand without a value")
+        return match kind {
+            NodeKind.Held -> x
+            NodeKind.Pair -> {
+                let y = b?.held ?? fail("an operand without a value")
+                match op {
+                    "+"  -> x + y
+                    "-"  -> x - y
+                    "*"  -> x * y
+                    else -> x / y
+                }
+            }
+            NodeKind.Number -> match op {
+                "+"  -> x + k
+                "-"  -> x - k
+                "*"  -> x * k
+                else -> x / k
+            }
+            NodeKind.NumberFirst -> if op == "-" { x.subtractedFrom(k) } else { x.dividing(k) }
+            NodeKind.Single -> match op {
+                "n"  -> -x
+                "r"  -> x.relu()
+                "e"  -> x.exp()
+                "t"  -> x.tanh()
+                "g"  -> x.gelu()
+                "x"  -> x.geluExact()
+                "s"  -> x.silu()
+                else -> x.sqrt()
+            }
+        }
+    }
+
+    // Puts it and what it needs on `pass`, operands first; false when the pass
+    // becomes too long. What is computed is a tensor the pass reads, and so is
+    // a node of another shape, once it is computed.
+    internal fun join(pass: Pass): Bool {
+        if held != null {
+            return pass.leafOf(self) >= 0
+        }
+        if pass.placeOf(self) >= 0 {
+            return true
+        }
+        // The operands of a node that is no part of a pass are all computed,
+        // and it with them: `value` goes through the nodes in order.
+        if not blockwise or pass.nodes.count >= PASS_OPS {
+            return false
+        }
+        if not (a?.join(pass) ?? true) or not (b?.join(pass) ?? true) or pass.nodes.count >= PASS_OPS {
+            return false
+        }
+        if kind == NodeKind.Number or kind == NodeKind.NumberFirst {
+            if pass.numbers.count == PASS_LEAVES {
+                return false
+            }
+            pass.numbers.add(k)
+        }
+        pass.nodes.add(self)
+        return true
+    }
+
+    // The step that computes it, without where its result goes: its operands
+    // are at `x` and `y`.
+    internal fun step(x: String, y: String, number: String): String = match kind {
+        NodeKind.Pair        -> "$op$x$y"
+        NodeKind.Number      -> "$op$x$number"
+        NodeKind.NumberFirst -> "$op$number$x"
+        else                 -> "$op$x."
+    }
+
+    internal get takesNumber: Bool = kind == NodeKind.Number or kind == NodeKind.NumberFirst
+    internal get first: Deferred? = a
+    internal get second: Deferred? = b
+    internal get tensor: Tensor<f32>? = held
+}
+
+// One pass over the tensors: the operations, in an order in which each comes
+// after its operands, and the block each result is kept in.
+class Pass() {
+    internal var nodes: List<Deferred> = []
+    internal var numbers: List<f32> = []
+    internal var steps: List<String> = []
+    var leaves: List<Deferred> = []
+
+    // The pass that computes `root`; null when one pass is not enough.
+    internal static fun of(root: Deferred): Pass? {
+        let pass = Pass()
+        return if root.join(pass) and pass.written() { pass } else { null }
+    }
+
+    internal fun placeOf(node: Deferred): Int {
+        for i in 0..<nodes.count {
+            if nodes[i] === node {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // The place of `node` among the tensors read, -1 when they are too many.
+    internal fun leafOf(node: Deferred): Int {
+        for i in 0..<leaves.count {
+            if leaves[i] === node {
+                return i
+            }
+        }
+        if leaves.count == PASS_LEAVES {
+            return -1
+        }
+        leaves.add(node)
+        return leaves.count - 1
+    }
+
+    // Writes the steps. A result stays in its block until the last operation
+    // that reads it, whose own may take the block; false when more are needed
+    // at once than there are.
+    fun written(): Bool {
+        var readers = List.generate(nodes.count) { _ -> 0 }
+        for node in nodes {
+            for o in [node.first, node.second] {
+                let i = if o == null or o.tensor != null { -1 } else { placeOf(o) }
+                if i >= 0 {
+                    readers[i] += 1
+                }
+            }
+        }
+        var block = List.generate(nodes.count) { _ -> -1 }
+        var taken = List.generate(PASS_PLACES) { _ -> false }
+        var number = 0
+        for (i, node) in nodes.indexed() {
+            var names: List<String> = []
+            for o in [node.first, node.second] {
+                if o == null {
+                    names.add(".")
+                } else if o.tensor != null {
+                    names.add(letter(0x41 + leafOf(o)))
+                } else {
+                    let at = placeOf(o)
+                    names.add("${block[at]}")
+                    readers[at] -= 1
+                }
+            }
+            // Only once both are named: they may be one.
+            for o in [node.first, node.second] {
+                let at = if o == null or o.tensor != null { -1 } else { placeOf(o) }
+                if at >= 0 and readers[at] == 0 {
+                    taken[block[at]] = false
+                }
+            }
+            let written = node.step(names[0], names[1], if node.takesNumber { letter(0x61 + number) } else { "." })
+            if node.takesNumber {
+                number += 1
+            }
+            if i == nodes.count - 1 {
+                steps.add("$written=")
+                continue
+            }
+            let free = taken.indexOf(false) ?? return false
+            taken[free] = true
+            block[i] = free
+            steps.add("$written$free")
+        }
+        return true
+    }
+
+    internal fun run(): Tensor<f32>? =
+        chained(steps.join(""), leaves.map { l -> (l.tensor ?? fail("a tensor without a value")).contiguous() }, numbers)
+}
+
+fun letter(code: Int): String = "${Char(u32(code))}"
+
+extend f32 : Add<Deferred, Deferred> {
+    fun add(x: Deferred): Deferred = x + self
+}
+extend f32 : Sub<Deferred, Deferred> {
+    fun sub(x: Deferred): Deferred = x.numberFirst("-", self)
+}
+extend f32 : Mul<Deferred, Deferred> {
+    fun mul(x: Deferred): Deferred = x * self
+}
+extend f32 : Div<Deferred, Deferred> {
+    fun div(x: Deferred): Deferred = x.numberFirst("/", self)
+}
+
+/// `x` as the start of a graph: operations on it are written down, and computed
+/// together by `value`. For a chain whose operations are known only when the
+/// program runs; one that the source spells out is fused by the compiler
+/// without it.
+pub fun deferred(x: Tensor<f32>): Deferred = Deferred.of(x)

@@ -301,6 +301,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("tensor", "tensor/tensor.dovy", include_str!("../../../std/tensor/tensor.dovy")),
     ("tensor", "tensor/assertions.dovy", include_str!("../../../std/tensor/assertions.dovy")),
     ("tensor", "tensor/blas.dovy", include_str!("../../../std/tensor/blas.dovy")),
+    ("tensor", "tensor/deferred.dovy", include_str!("../../../std/tensor/deferred.dovy")),
     ("tensor", "tensor/npy.dovy", include_str!("../../../std/tensor/npy.dovy")),
     ("tensor", "tensor/ragged.dovy", include_str!("../../../std/tensor/ragged.dovy")),
     ("text", "text/align.dovy", include_str!("../../../std/text/align.dovy")),
