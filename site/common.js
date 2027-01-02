@@ -253,15 +253,25 @@ if (navToggle) {
 
 // ------------------------------------------------------------ run buttons
 
-// The home page's window example: its code can be edited, and Run opens a
-// dialog where site/ui-demo/sketch (built by tools/site/ui_demo.sh) runs
-// what the visitor wrote, in the browser. Closing the dialog stops it.
+// Examples that draw in a window: their code (`data-window`) can be edited,
+// and Run opens a dialog where site/ui-demo/sketch (built by
+// tools/site/ui_demo.sh) runs what the visitor wrote, in the browser.
+// Closing the dialog stops it.
 {
   const dialog = document.getElementById("ui-dialog");
-  const code = document.getElementById("ui-code");
-  if (dialog && code) {
-    const screen = dialog.querySelector(".ui-screen");
-    const reset = document.querySelector(".ui-reset");
+  const screen = dialog && dialog.querySelector(".ui-screen");
+  const open = (source) => {
+    // The frame's page reads the code from here.
+    window.dovyCode = source;
+    const frame = document.createElement("iframe");
+    frame.src = "ui-demo/sketch/index.html";
+    frame.title = "Your program's window";
+    screen.replaceChildren(frame);
+    if (!dialog.open) dialog.showModal();
+  };
+  if (dialog) for (const code of document.querySelectorAll("code[data-window]")) {
+    const card = code.closest(".code-card");
+    const reset = card.querySelector(".ui-reset");
     const original = code.textContent;
     code.contentEditable = "plaintext-only";
     if (code.contentEditable !== "plaintext-only") code.contentEditable = "true";
@@ -269,18 +279,10 @@ if (navToggle) {
     code.setAttribute("role", "textbox");
     code.setAttribute("aria-multiline", "true");
     code.setAttribute("aria-label", "Dovy code, editable");
-    code.closest(".code-card").classList.add("runnable");
+    card.classList.add("runnable");
     const text = () => code.innerText.replace(/\u00a0/g, " ").replace(/\r/g, "");
-    const run = () => {
-      // The frame's page reads the code from here.
-      window.dovyCode = text();
-      const frame = document.createElement("iframe");
-      frame.src = "ui-demo/sketch/index.html";
-      frame.title = "Your program's window";
-      screen.replaceChildren(frame);
-      if (!dialog.open) dialog.showModal();
-    };
-    for (const b of document.querySelectorAll(".ui-run")) b.addEventListener("click", run);
+    const run = () => open(text());
+    for (const b of (code.closest(".taste") || card).querySelectorAll(".ui-run")) b.addEventListener("click", run);
     code.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
     });
@@ -288,6 +290,8 @@ if (navToggle) {
     // The colours again, once the editing is over.
     code.addEventListener("blur", () => { code.textContent = text(); highlight(code); });
     reset.addEventListener("click", () => { code.textContent = original; highlight(code); reset.hidden = true; });
+  }
+  if (dialog) {
     dialog.querySelector(".ui-close").addEventListener("click", () => dialog.close());
     dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
     dialog.addEventListener("close", () => screen.replaceChildren());
@@ -302,7 +306,7 @@ if (navToggle) {
 // (the same command with DOVY_SCRIPT_WORKER set); the others are marked
 // as needing the compiler.
 {
-  const blocks = [...document.querySelectorAll(".code-card pre code.dovy:not(.frag, #ui-code)")];
+  const blocks = [...document.querySelectorAll(".code-card pre code.dovy:not(.frag, [data-window])")];
   const fnv = (text) => {
     let h = 0xcbf29ce484222325n;
     for (const b of new TextEncoder().encode(text)) {
@@ -330,7 +334,10 @@ if (navToggle) {
     const shown = card.querySelector(".code-out");
     const out = shown || document.createElement("pre");
     out.setAttribute("aria-live", "polite");
-    bar.append(b, note);
+    // Run is in the block's title bar, beside Copy, in sight before the code.
+    const head = card.querySelector(".code-head");
+    if (head) head.append(b); else bar.append(b);
+    bar.append(note);
     if (shown) {
       pre.after(bar);
     } else {
@@ -360,6 +367,7 @@ if (navToggle) {
         const j = await r.json();
         const text = ((j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "")).replace(/\n$/, "");
         show(text || "(no output)", !j.ok);
+        out.scrollIntoView({ block: "nearest", behavior: "smooth" });
         note.textContent = j.ok ? "Ran on dovy.cc" : "Edit the code and run it again";
       } catch (e) {
         show("Could not reach the server: " + e.message, true);
@@ -391,18 +399,23 @@ if (navToggle) {
   }
 }
 
-// The home page's example picker: the code block shows the example chosen,
-// with what `dovy run` prints for it; Run runs the shown code on dovy.cc.
+// The home page's example picker. The first example draws in a window and
+// has a block of its own; the others share one, which shows the example
+// chosen with what `dovy run` prints for it, and runs it on dovy.cc.
 {
-  const pick = document.getElementById("home-example");
+  const picks = [...document.querySelectorAll(".home-example")];
   const list = window.DOVY_HOME_EXAMPLES;
-  if (pick && list && list.length) {
-    const card = pick.closest(".code-card");
+  const drawn = document.getElementById("home-window");
+  const card = document.getElementById("home-text");
+  if (picks.length === 2 && drawn && card && list && list.length) {
     const code = card.querySelector("pre code");
-    pick.textContent = "";
-    list.forEach((e, i) => pick.add(new Option(e.name, String(i))));
-    pick.addEventListener("change", () => {
-      const e = list[Number(pick.value)];
+    const first = picks[0].options[0].text;
+    const choose = (at) => {
+      for (const p of picks) p.value = String(at);
+      drawn.hidden = at >= 0;
+      card.hidden = at < 0;
+      if (at < 0) return;
+      const e = list[at];
       code.textContent = e.code + "\n";
       highlight(code);
       card.querySelector("pre").scrollTop = 0;
@@ -416,7 +429,17 @@ if (navToggle) {
       }
       const note = card.querySelector(".run-bar small");
       if (note) note.textContent = "Edit the code and run it on dovy.cc";
-    });
+    };
+    for (const p of picks) {
+      p.textContent = "";
+      p.add(new Option(first, "-1"));
+      list.forEach((e, i) => p.add(new Option(e.name, String(i))));
+      p.addEventListener("change", () => {
+        choose(Number(p.value));
+        // The menu used is now in the hidden block: keep the keyboard there.
+        (drawn.hidden ? picks[1] : picks[0]).focus({ preventScroll: true });
+      });
+    }
   }
 }
 

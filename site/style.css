@@ -140,9 +140,9 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 /* Code */
 .code-card { background: var(--code-bg); color: var(--code-ink); border-radius: 14px; overflow: hidden; box-shadow: 0 20px 50px -24px rgba(11, 26, 74, .55); }
 .code-head { display: flex; align-items: center; gap: 7px; padding: 10px 14px; background: rgba(255,255,255,.05); }
-.code-head span { width: 11px; height: 11px; border-radius: 50%; background: #ff5f57; }
-.code-head span:nth-child(2) { background: #febc2e; }
-.code-head span:nth-child(3) { background: #28c840; }
+.code-head > span { flex: none; width: 11px; height: 11px; border-radius: 50%; background: #ff5f57; }
+.code-head > span:nth-child(2) { background: #febc2e; }
+.code-head > span:nth-child(3) { background: #28c840; }
 .code-head em { margin-left: 10px; font-style: normal; font-size: .8rem; color: #8b95b8; font-family: var(--mono); }
 .code-card pre { margin: 0; padding: 18px 20px; overflow-x: auto; font: 13px/1.6 var(--mono); scrollbar-color: #3a4570 transparent; }
 .code-card code { background: none; padding: 0; font-size: inherit; color: inherit; }
@@ -585,7 +585,15 @@ details.vs-more>summary::before{content:"▶ ";font-size:.85em;color:var(--cyan-
 details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(--cyan-deep)}
 
 /* Run buttons on Dovy blocks (common.js) */
-.run-bar { display: flex; align-items: center; gap: 12px; padding: 0 20px 14px; }
+.run-bar { display: flex; align-items: center; gap: 12px; padding: 0 20px 14px; flex-wrap: wrap; }
+/* Run in the title bar, left of Copy, whose place is the 76px. */
+.code-head > .run { margin: -3px 76px -3px auto; white-space: nowrap; }
+.ex-head { padding-right: 14px; }
+.ex-head select { min-width: 0; max-width: 46%; }
+.ui-strip { display: block; width: 100%; height: 170px; padding: 0; border: 0; border-top: 1px solid rgba(255,255,255,.08); background: #fff; cursor: pointer; overflow: hidden; }
+.ui-strip img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 66%; }
+.ui-strip:focus-visible { outline: 2px solid var(--cyan, #5ee0ff); outline-offset: -4px; }
+.code-card[hidden] { display: none; }
 .run-bar small { color: #8f9bc4; font: 12px var(--font); }
 .run { font: 600 .8rem var(--font); color: #0b1a4a; background: var(--cyan, #5ee0ff); border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; }
 .run:disabled { opacity: .6; cursor: progress; }
@@ -617,7 +625,7 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .vs-table { border-collapse: collapse; width: 100%; margin: 10px 0; }
 .vs-table th, .vs-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .vs-table td:not(:first-child), .vs-table th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
-.ex-head { padding-right: 96px; flex-wrap: wrap; }
+.ex-head { flex-wrap: nowrap; }
 .ex-head select { margin-left: 8px; font: 600 12.5px var(--font); color: #dfe6ff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 3px 6px; }
 .ex-head select option { color: #141a2e; }
 .ex-note { color: #9aa6cf; font: 12px var(--font); margin-left: 6px; }
