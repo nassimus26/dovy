@@ -19,7 +19,7 @@ const INTERPRETED = new Set(["JavaScript", "PHP", "Python"]);
 const charted = () => LANGS.filter((l) => !(state.metric === "build" && INTERPRETED.has(l)));
 const SVG = "http://www.w3.org/2000/svg";
 
-const state = { metric: "seconds", view: "overall", group: "all", shown: new Set(CLOSE), data: null };
+const state = { metric: "seconds", view: "overall", read: "words", group: "all", shown: new Set(CLOSE), data: null };
 // The programs of the chosen group: whole small programs (the suite
 // `apps`), the kernels, or all.
 const programs = () => state.data.benchmarks.filter((b) =>
@@ -38,6 +38,21 @@ function el(name, attrs, parent, text) {
 const color = (lang) => `var(--s-${lang.replace("#", "Sharp")})`;
 const geomean = (xs) => Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length);
 const fmtRatio = (r) => (r < 10 ? r.toFixed(2) : r < 100 ? r.toFixed(1) : r.toFixed(0)) + "×";
+// How Dovy does beside a language that takes `r` times what it takes, in
+// plain words: 1.07 is "7% faster", 0.93 is "8% slower", 2.5 is "2.5× faster".
+function inWords(r, metric) {
+  const better = r >= 1, factor = better ? r : 1 / r;
+  const more = Math.round((factor - 1) * 100);
+  if (metric === "mib") {
+    const less = Math.round((1 - 1 / factor) * 100);
+    if (!(better ? less : more)) return "same memory";
+    return better ? (less > 99 ? "over 99" : less) + "% less memory" : factor < 2 ? more + "% more memory" : fmtRatio(factor) + " the memory";
+  }
+  if (!more) return metric === "build" ? "same build time" : "same speed";
+  return (factor < 2 ? more + "%" : fmtRatio(factor)) + (better ? " faster" : " slower");
+}
+const inPlainWords = () => state.read === "words";
+const shownAs = (r, metric) => (inPlainWords() ? inWords(r, metric) : fmtRatio(r));
 const fmtValue = (v, metric) => metric !== "mib"
   ? (v < 1 ? (v * 1000).toFixed(0) + " ms" : v.toFixed(2) + " s")
   : v.toFixed(1) + " MiB";
@@ -87,19 +102,27 @@ function frame(width, height) {
 }
 
 function drawAxis(svg, ax, top, bottom, words) {
+  // The figures under the axis, from 1× outwards, where there is room.
+  const named = new Set([1]);
+  for (const side of [ax.ticks.filter((t) => t > 1), ax.ticks.filter((t) => t < 1).reverse()]) {
+    let last = ax.scale(1);
+    for (const t of side) if (Math.abs(ax.scale(t) - last) >= 36) { named.add(t); last = ax.scale(t); }
+  }
   for (const t of ax.ticks) {
     const x = ax.scale(t);
     if (t !== 1) el("line", { x1: x, x2: x, y1: top, y2: bottom, class: "grid" }, svg);
-    el("text", { x, y: bottom + 16, "text-anchor": "middle", class: "tick" }, svg, tickText(t));
+    if (named.has(t)) el("text", { x, y: bottom + 16, "text-anchor": "middle", class: "tick" }, svg, inPlainWords() ? (t === 1 ? "same" : tickText(t < 1 ? 1 / t : t)) : tickText(t));
   }
   const one = ax.scale(1);
   el("text", { x: one - 6, y: bottom + 33, "text-anchor": "end", class: "tick" }, svg, "← " + words[0]);
   el("text", { x: one + 6, y: bottom + 33, class: "tick" }, svg, words[1] + " →");
-  el("text", { x: one, y: top - 8, "text-anchor": "middle", class: "value", "font-weight": 600 }, svg, "Dovy = 1×");
+  el("text", { x: one, y: top - 8, "text-anchor": "middle", class: "value", "font-weight": 600 }, svg, inPlainWords() ? "Dovy" : "Dovy = 1×");
   return () => el("line", { x1: one, x2: one, y1: top, y2: bottom, class: "base" }, svg);
 }
 
 function sideLabels(metric) {
+  if (inPlainWords()) return metric === "seconds" ? ["Dovy is slower", "Dovy is faster"]
+    : metric === "build" ? ["Dovy builds slower", "Dovy builds faster"] : ["Dovy uses more", "Dovy uses less"];
   return metric === "seconds" ? ["faster than Dovy", "slower than Dovy"]
     : metric === "build" ? ["builds faster", "builds slower"] : ["less memory", "more memory"];
 }
@@ -177,6 +200,8 @@ function hover(target, mark, html) {
   target.addEventListener("touchstart", (e) => showTip(e, html(), mark), { passive: true });
 }
 
+// A bar to the left of the 1× line has its figure to the right of the line,
+// away from the names.
 function drawOverall() {
   const { data, metric } = state;
   const rows = [];
@@ -187,7 +212,7 @@ function drawOverall() {
   rows.sort((a, b) => a.r - b.r);
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 104 : 220, right = 64, top = 30, rowH = 36, barH = 16;
+  const left = narrow ? 104 : 220, right = inPlainWords() ? 142 : 64, top = 30, rowH = 36, barH = 16;
   const bottom = top + rowH * rows.length;
   const svg = frame(width, bottom + 46);
   const ax = axis(rows.map((r) => r.r), left, width - right);
@@ -199,16 +224,12 @@ function drawOverall() {
     if (!narrow) el("text", { x: 92, y: cy, class: "sublabel" }, svg, version(row.lang));
     const x1 = ax.scale(1), x = ax.scale(row.r);
     const mark = bar(svg, x1, x, y, barH, row.lang);
-    el("text", { x: x >= x1 ? x + 6 : x - 6, y: cy, "text-anchor": x >= x1 ? "start" : "end", class: "value" }, svg, fmtRatio(row.r));
+    el("text", { x: Math.max(x, x1) + 6, y: cy, class: "value" }, svg, (inPlainWords() ? "Dovy " : "") + shownAs(row.r, metric));
     const hit = el("rect", { x: 0, y: top + i * rowH, width, height: rowH, class: "hit" }, svg);
     hover(hit, mark, () => {
-      const better = row.r < 1;
-      const what = metric === "seconds" ? (better ? "faster" : "slower")
-        : metric === "build" ? (better ? "faster to build" : "slower to build") : (better ? "less memory" : "more memory");
-      const factor = better ? 1 / row.r : row.r;
       return `<b>${row.lang} <span style="font-weight:400;color:var(--ink-2)">${version(row.lang)}</span></b>
         <div class="row"><span>Geometric mean vs Dovy</span><span>${fmtRatio(row.r)}</span></div>
-        <div class="row"><span>In words</span><span>${factor.toFixed(2)}× ${what}</span></div>
+        <div class="row"><span>In words</span><span>Dovy: ${inWords(row.r, metric)}</span></div>
         <div class="row"><span>Programs</span><span>${row.n}</span></div>`;
     });
   });
@@ -220,7 +241,7 @@ function drawPerBench() {
   const langs = charted().filter((l) => state.shown.has(l));
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 96 : 170, right = 60, top = 30, barH = 11, gap = 3, groupGap = 18;
+  const left = narrow ? 96 : 170, right = inPlainWords() ? 120 : 60, top = 30, barH = 11, gap = 3, groupGap = 18;
   const groupH = Math.max(langs.length, 1) * (barH + gap) - gap;
   const benches = programs();
   const bottom = top + benches.length * (groupH + groupGap) - groupGap;
@@ -245,12 +266,13 @@ function drawPerBench() {
       const y = gy + j * (barH + gap);
       const x1 = ax.scale(1), x = ax.scale(r);
       const mark = bar(svg, x1, x, y, barH, lang);
-      el("text", { x: x >= x1 ? x + 5 : x - 5, y: y + barH - 1, "text-anchor": x >= x1 ? "start" : "end", class: "value" }, svg, fmtRatio(r));
+      el("text", { x: Math.max(x, x1) + 5, y: y + barH - 1, class: "value" }, svg, shownAs(r, metric));
       const hit = el("rect", { x: left - 4, y: y - gap / 2, width: width - left + 4, height: barH + gap, class: "hit" }, svg);
       hover(hit, mark, () => `<b>${b.name}: ${lang} <span style="font-weight:400;color:var(--ink-2)">${version(lang)}</span></b>
         <div class="row"><span>${lang}</span><span>${fmtValue(by[lang][metric], metric)}</span></div>
         <div class="row"><span>Dovy</span><span>${fmtValue(by.Dovy[metric], metric)}</span></div>
-        <div class="row"><span>Relative to Dovy</span><span>${fmtRatio(r)}</span></div>`);
+        <div class="row"><span>Relative to Dovy</span><span>${fmtRatio(r)}</span></div>
+        <div class="row"><span>In words</span><span>Dovy: ${inWords(r, metric)}</span></div>`);
     });
   });
   base();
@@ -268,7 +290,7 @@ function drawTable() {
     for (const l of ["Dovy"].concat(charted())) {
       const r = by[l];
       if (!r || !r[metric]) { html += `<td>${r && r.note ? "✗" : ""}</td>`; continue; }
-      const rel = l === "Dovy" ? "" : ` <span style="color:var(--ink-2)">(${fmtRatio(ratio(b, l, metric))})</span>`;
+      const rel = l === "Dovy" ? "" : ` <span style="color:var(--ink-2)">(${shownAs(ratio(b, l, metric), metric)})</span>`;
       html += `<td>${fmtValue(r[metric], metric)}${rel}</td>`;
     }
     html += "</tr>";
@@ -284,9 +306,11 @@ function draw() {
   const what = { seconds: "Time", mib: "Peak memory", build: "Build time" }[state.metric];
   const group = { all: "all programs", apps: "the app-shaped programs", kernels: "the kernels" }[state.group];
   const titles = {
-    overall: `${what} relative to Dovy, geometric mean of ${group}`,
-    bench: `${what} relative to Dovy, per program`,
-    table: { seconds: "Wall time, best run", mib: "Peak resident memory of one run", build: "Time to build the program" }[state.metric],
+    overall: inPlainWords() ? `${{ seconds: "How fast Dovy is", mib: "How much memory Dovy uses", build: "How fast Dovy builds" }[state.metric]} beside each language, on average over ${group}`
+      : `${what} relative to Dovy, geometric mean of ${group}`,
+    bench: inPlainWords() ? `${{ seconds: "How fast Dovy is", mib: "How much memory Dovy uses", build: "How fast Dovy builds" }[state.metric]} beside each language, per program`
+      : `${what} relative to Dovy, per program`,
+    table: { seconds: `Wall time, ${state.data.figure === "median" ? "median" : "best"} run`, mib: "Peak resident memory of one run", build: "Time to build the program" }[state.metric],
   };
   document.getElementById("chart-title").textContent = titles[state.view];
   // Text of this page's own, so it can carry emphasis.
@@ -294,8 +318,8 @@ function draw() {
     ? "<strong>Dovy's figures are those of today's compiler, which is written in Rust; the compiler written in Dovy itself is meant to build faster.</strong> "
     : "";
   document.getElementById("chart-sub").innerHTML = note + (state.view === "table"
-    ? "In brackets: relative to Dovy. Above 1× took longer or used more."
-    : "");
+    ? (inPlainWords() ? "In brackets: how Dovy does beside that language." : "In brackets: relative to Dovy. Above 1× took longer or used more.")
+    : inPlainWords() && state.metric === "seconds" ? "“Dovy 7% faster”: for the same work, the other language takes 7% more time." : "");
   remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
   document.querySelectorAll("#chips .chip").forEach((b) => {
@@ -315,6 +339,7 @@ function remember() {
   const q = new URLSearchParams(location.search);
   q.set("view", state.view);
   q.set("metric", state.metric);
+  q.set("read", state.read);
   q.set("group", state.group);
   q.set("langs", LANGS.filter((l) => state.shown.has(l)).join(","));
   if (state.machine) q.set("machine", state.machine);
@@ -363,11 +388,13 @@ function setup(data) {
   const q = new URLSearchParams(location.search);
   if (["overall", "bench", "table"].includes(q.get("view"))) state.view = q.get("view");
   if (["seconds", "mib", "build"].includes(q.get("metric"))) state.metric = q.get("metric");
+  if (["words", "ratio"].includes(q.get("read"))) state.read = q.get("read");
   if (q.get("langs") !== null) state.shown = new Set(q.get("langs").split(",").filter((l) => LANGS.includes(l)));
   if (["all", "apps", "kernels"].includes(q.get("group"))) state.group = q.get("group");
   document.querySelectorAll("[data-group]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.group === state.group)));
   document.querySelectorAll("[data-view]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.view === state.view)));
   document.querySelectorAll("[data-metric]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.metric === state.metric)));
+  document.querySelectorAll("[data-read]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.read === state.read)));
   const chips = document.getElementById("chips");
   for (const lang of LANGS) {
     const b = document.createElement("button");
@@ -396,6 +423,11 @@ function setup(data) {
   document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => {
     state.view = b.dataset.view;
     document.querySelectorAll("[data-view]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+    draw();
+  }));
+  document.querySelectorAll("[data-read]").forEach((b) => b.addEventListener("click", () => {
+    state.read = b.dataset.read;
+    document.querySelectorAll("[data-read]").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
     draw();
   }));
   show(data);
