@@ -4615,6 +4615,11 @@ fn ticker(_: *mut u8) {
                 busy = true;
                 any = true;
             }
+            // A sleeper woken above may have gone to a carrier this pass had
+            // looked at. Its signal came while this thread was awake, and no
+            // one signals again: without another pass nothing would be
+            // preempted any more.
+            busy |= !TICKER_IDLE.load(Ordering::SeqCst);
             dovy_rt_preempt.store(any as u8, Ordering::Relaxed);
             if busy {
                 last_busy = now;
