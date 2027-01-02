@@ -1809,7 +1809,15 @@ impl Server {
                     Member::Module => 9,
                     Member::Variant => 20,
                 };
-                let mut v = json!({ "label": i.label, "kind": kind, "detail": i.detail });
+                // The values at hand, then what is in scope, then what an import
+                // adds. Every item says its place: an editor may put the ones
+                // that say none last.
+                let place = match (&i.import, i.kind) {
+                    (Some(_), _) => "2",
+                    (None, Member::Local | Member::Field) => "0",
+                    _ => "1",
+                };
+                let mut v = json!({ "label": i.label, "kind": kind, "detail": i.detail, "sortText": place });
                 if let Some(text) = i.insert {
                     v["insertText"] = json!(text);
                 }
@@ -1824,8 +1832,6 @@ impl Server {
                     v["documentation"] = json!({ "kind": "markdown", "value": d });
                 }
                 if let Some((file, range, text)) = i.import {
-                    // After what is in scope.
-                    v["sortText"] = json!(format!("~{}", i.label));
                     v["additionalTextEdits"] = json!([{ "range": self.range_json(a, file, range), "newText": text }]);
                 }
                 v

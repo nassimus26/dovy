@@ -64,6 +64,9 @@
                 implementationClass="org.jetbrains.plugins.textmate.language.syntax.highlighting.TextMateEditorHighlighterProvider"/>
         <braceMatcher filetype="Dovy" implementationClass="org.jetbrains.plugins.textmate.editor.TextMateBraceMatcher"/>
         <lang.commenter language="Dovy" implementationClass="dev.dovy.intellij.DovyCommenter"/>
+        <typedHandler implementation="dev.dovy.intellij.DovyTypedHandler" id="DovyTypedHandler" order="first"/>
+        <backspaceHandlerDelegate implementation="dev.dovy.intellij.DovyBackspaceHandler" order="first"/>
+        <enterHandlerDelegate implementation="dev.dovy.intellij.DovyEnterHandler" id="DovyEnterHandler" order="first"/>
         <textmate.bundleProvider implementation="dev.dovy.intellij.DovyTextMateBundleProvider"/>
 
         <platform.lsp.integrationProvider implementation="dev.dovy.intellij.DovyLspServerSupportProvider"/>

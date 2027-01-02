@@ -3,6 +3,9 @@
 
 package dev.dovy.intellij
 
+import com.intellij.codeInsight.completion.CompletionParameters
+import com.intellij.codeInsight.lookup.LookupElement
+import com.intellij.codeInsight.lookup.LookupElementDecorator
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.diagnostic.logger
@@ -12,9 +15,12 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.platform.lsp.api.LspClient
 import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
+import com.intellij.platform.lsp.api.customization.LspCompletionCustomizer
+import com.intellij.platform.lsp.api.customization.LspCompletionSupport
 import com.intellij.platform.lsp.api.customization.LspCustomization
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensCustomizer
 import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
+import org.eclipse.lsp4j.CompletionItem
 import org.jetbrains.plugins.textmate.api.TextMateBundleProvider
 
 /**
@@ -37,6 +43,7 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
 
     override val lspCustomization: LspCustomization = object : LspCustomization() {
         override val semanticTokensCustomizer: LspSemanticTokensCustomizer = DovySemanticTokens
+        override val completionCustomizer: LspCompletionCustomizer = DovyCompletion
     }
 
     override fun createCommandLine(): GeneralCommandLine =
@@ -53,6 +60,22 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
             "properties" -> "properties"
             else -> "dovy"
         }
+}
+
+/**
+ * Completion as the platform does it, but a name written in full stays in the
+ * list while choosing it still adds its import: the platform closes a list
+ * that has nothing left to write.
+ */
+object DovyCompletion : LspCompletionSupport() {
+    override fun createLookupElement(parameters: CompletionParameters, item: CompletionItem): LookupElement? {
+        val element = super.createLookupElement(parameters, item) ?: return null
+        return if (item.additionalTextEdits.isNullOrEmpty()) element else Importing(element)
+    }
+
+    class Importing(element: LookupElement) : LookupElementDecorator<LookupElement>(element) {
+        override fun isWorthShowingInAutoPopup(): Boolean = true
+    }
 }
 
 /**

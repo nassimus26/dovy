@@ -2023,7 +2023,11 @@ internal class Server(internal std: String, internal prelude: String) {
                 7    -> 9
                 else -> 20
             }
-            var v: List<(String, JsonValue)> = [("label", jstr(i.label)), ("kind", jint(kind)), ("detail", jstr(i.detail))]
+            // The values at hand, then what is in scope, then what an import
+            // adds. Every item says its place: an editor may put the ones that
+            // say none last.
+            let place = if needs != null then "2" else if i.kind == 0 or i.kind == 2 then "0" else "1"
+            var v: List<(String, JsonValue)> = [("label", jstr(i.label)), ("kind", jint(kind)), ("detail", jstr(i.detail)), ("sortText", jstr(place))]
             let ins = i.insert
             if snippets and i.snippet != "" {
                 v.add(("insertText", jstr(i.snippet)))
@@ -2038,8 +2042,6 @@ internal class Server(internal std: String, internal prelude: String) {
                 v.add(("documentation", jobj([("kind", jstr("markdown")), ("value", jstr(i.docs))])))
             }
             if needs != null {
-                // After what is in scope.
-                v.add(("sortText", jstr("~${i.label}")))
                 v.add(("additionalTextEdits", jarr([jobj([("range", rangeJson(a, needs.file, needs.start, needs.end)), ("newText", jstr(needs.text))])])))
             }
             items.add(jobj(v))
