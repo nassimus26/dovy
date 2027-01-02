@@ -15,6 +15,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiWhiteSpace
 import com.intellij.psi.util.PsiTreeUtil
+import com.intellij.util.execution.ParametersListUtil
 import dev.dovy.intellij.DovyTokens
 import dev.dovy.intellij.isDovy
 
@@ -100,7 +101,8 @@ class DovyRunConfigurationProducer : LazyRunConfigurationProducer<DovyRunConfigu
         val test = if (element.firstChild == null) testName(element) else null
         if (test != null) {
             val dir = root?.path ?: file.parent.path
-            return Plan(DovyCommand.TEST, "", test, dir, "Test $test")
+            // Quoted, since the arguments are split at their spaces.
+            return Plan(DovyCommand.TEST, "", ParametersListUtil.join(test), dir, "Test $test")
         }
         if (root != null) {
             val inTests = generateSequence(file.parent) { it.parent }.takeWhile { it != root }.any { it.name == "tests" }
