@@ -52,12 +52,25 @@ impl Binding {
     }
 }
 
-/// The file `session`: a line for each value, and for each `lazy let` with
-/// the number of the build that declared it.
+/// The file `session`: a line for each value, for each type a trait value
+/// holds and each trait type cast to, and for each `lazy let` with the
+/// number of the build that declared it.
 #[derive(Clone, Default)]
 struct Session {
     values: Vec<Binding>,
     lazy: HashMap<String, u32>,
+    traits: Vec<Carried>,
+}
+
+/// What the cells to come must know of the trait values of earlier ones;
+/// `on` unless a cell cannot write its type.
+#[derive(Clone, Debug, PartialEq)]
+struct Carried {
+    cast: bool,
+    on: bool,
+    key: String,
+    source: String,
+    packages: Vec<String>,
 }
 
 impl Session {
@@ -69,6 +82,13 @@ impl Session {
                 ["lazy", name, n] => {
                     out.lazy.insert(name.into(), n.parse().unwrap_or(0));
                 }
+                [kind @ ("held" | "cast"), on, key, source, packages] => out.traits.push(Carried {
+                    cast: kind == "cast",
+                    on: on == "on",
+                    key: key.into(),
+                    source: source.into(),
+                    packages: packages.split_whitespace().map(String::from).collect(),
+                }),
                 [kind, name, n, key, source, packages] => out.values.push(Binding {
                     kind: ["let", "var", "use"].into_iter().find(|k| *k == kind).unwrap_or("let"),
                     name: name.into(),
@@ -88,6 +108,10 @@ impl Session {
         for b in &self.values {
             let packages = b.packages.join(" ");
             out.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{packages}\n", b.kind, b.name, b.number, b.key, b.source));
+        }
+        for t in &self.traits {
+            let (kind, on) = (if t.cast { "cast" } else { "held" }, if t.on { "on" } else { "off" });
+            out.push_str(&format!("{kind}\t{on}\t{}\t{}\t{}\n", t.key, t.source, t.packages.join(" ")));
         }
         let mut lazy: Vec<_> = self.lazy.iter().collect();
         lazy.sort();
@@ -158,7 +182,7 @@ impl Check {
             let name = u.key.split('@').next().unwrap_or_default().to_string();
             if u.call == "__keep" {
                 let mut packages = Vec::new();
-                match live::type_source(hir, u.ty, "", &mut packages) {
+                match live::type_source(hir, &hir.tys, u.ty, "", &mut packages) {
                     Some(text) => self.found.push((u.key, key, text, packages)),
                     None => self.refused.push((name, "its type has no name".into())),
                 }
@@ -269,11 +293,14 @@ fn compose(
     let again: Vec<&Binding> =
         session.values.iter().filter(|b| !left.contains(&b.name) && bound.iter().any(|n| n.name == b.name)).collect();
 
+    // A type declared again is written as before, and is now the new one.
+    let mut told = BTreeSet::new();
+    let traits: Vec<(usize, &Carried)> =
+        session.traits.iter().enumerate().filter(|(_, t)| t.on && told.insert((t.cast, &t.source))).collect();
     let mut imports = vec!["import jupyter".to_string(), "import jupyter.live as __live".to_string()];
-    for b in used.iter().chain(&again) {
-        for p in &b.packages {
-            imports.push(format!("import {p} as {}", live::alias(p)));
-        }
+    let packages = used.iter().chain(&again).flat_map(|b| &b.packages);
+    for p in packages.chain(traits.iter().flat_map(|(_, t)| &t.packages)) {
+        imports.push(format!("import {p} as {}", live::alias(p)));
     }
     let mut decls: Vec<(&str, &str, bool)> = Vec::new();
     for (parts, own) in cells.iter().map(|c| (c, false)).chain([(new, true)]) {
@@ -298,6 +325,10 @@ fn compose(
             out.text.push_str(text.trim());
         }
         out.text.push_str("\n\n");
+    }
+    for (i, t) in traits {
+        let name = if t.cast { "__cast" } else { "__held" };
+        out.line(&format!("#{i}"), &format!("fun {name}{i}(x: {}) {{}}", t.source));
     }
     out.text.push_str("fun __cell(args: List<String>): Result<Unit> {\n");
     for b in used {
@@ -438,6 +469,10 @@ pub fn build(state: &Path) -> Result<ExitCode, Failure> {
             Ok(program) => break (unit, program, check, bound),
             Err(Failure::Reported) if !check.refused.is_empty() => {
                 for (name, why) in std::mem::take(&mut check.refused) {
+                    if let Some(i) = name.strip_prefix('#').and_then(|n| n.parse::<usize>().ok()) {
+                        session.traits[i].on = false;
+                        continue;
+                    }
                     // `name@number`: only the letting go of an old value.
                     match name.split_once('@') {
                         Some((_, _)) => session.values.retain(|b| b.slot() != name),
@@ -488,6 +523,23 @@ pub fn build(state: &Path) -> Result<ExitCode, Failure> {
             });
         }
     }
+    // A package the notebook does not name itself may be one it cannot.
+    let standard = crate::stdlib::modules();
+    let named = |p: &String| {
+        standard.contains(p.split('.').next().unwrap_or(p))
+            || cells.iter().chain([&new_parts]).flat_map(|c| &c.imports).any(|i| mentions(i, p))
+    };
+    for t in &program.live {
+        if !session.traits.iter().any(|s| s.cast == t.cast && s.key == t.key) && t.packages.iter().all(named) {
+            session.traits.push(Carried {
+                cast: t.cast,
+                on: true,
+                key: t.key.clone(),
+                source: t.source.clone(),
+                packages: t.packages.clone(),
+            });
+        }
+    }
     write(&state.join("session.new"), &session.text())?;
     write(&state.join("cell.new"), &new)?;
     println!("{}", lib.display());
@@ -529,12 +581,30 @@ mod tests {
         let mut s = Session { values: vec![value("use", "f")], ..Default::default() };
         s.values[0].packages = vec!["fs".into(), "net.http".into()];
         s.lazy.insert("config".into(), 3);
+        s.traits = vec![carried(true, "any Scored"), Carried { on: false, ..carried(false, "List<Int>") }];
         let dir = std::env::temp_dir().join(format!("dovy-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("session"), s.text()).unwrap();
         let back = Session::read(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((back.values, back.lazy), (s.values, s.lazy));
+        assert_eq!((back.values, back.lazy, back.traits), (s.values, s.lazy, s.traits));
+    }
+
+    fn carried(cast: bool, source: &str) -> Carried {
+        Carried { cast, on: true, key: format!("{source}#1"), source: source.into(), packages: vec!["fs".into()] }
+    }
+
+    #[test]
+    fn a_cell_declares_what_earlier_trait_values_hold_once() {
+        let off = Carried { on: false, ..carried(false, "Secret<Int>") };
+        let again = Carried { key: "Box<Int>#2".into(), ..carried(false, "Box<Int>") };
+        let traits = vec![carried(false, "Box<Int>"), off, carried(true, "any Scored"), again];
+        let new = split("1\n", 1).unwrap();
+        let (s, _) = compose(&[], &new, &Session { traits, ..Default::default() }, 2, &BTreeSet::new());
+        assert!(s.text.contains("fun __held0(x: Box<Int>) {}\nfun __cast2(x: any Scored) {}\n"), "{}", s.text);
+        assert!(s.text.contains("import fs as __t_fs") && !s.text.contains("Secret"), "{}", s.text);
+        assert_eq!(s.text.matches("Box<Int>").count(), 1);
+        assert_eq!(s.made.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["#0", "#2"]);
     }
 
     #[test]

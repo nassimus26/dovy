@@ -178,6 +178,20 @@ expect("lazy let big: Int = 8\nbig", "ok", "8\n")
 expect("open class A() {\n    pub open fun hi(): String = \"A\"\n}\nclass B : A() {\n    pub override fun hi(): String = \"B\"\n}\nlet v: A = B()", "ok", [])
 expect("let w = match v {\n    is B -> \"is B\"\n    else -> \"is not\"\n}\n\"$w ${v.hi()}\"", "ok", "is B B\n")
 
+# A trait value of one cell is tested for another trait in the next, which
+# finds a type with parameters too, one a function of the cell made, and a
+# trait value inside another.
+expect("trait Named { fun name(): String }\ntrait Scored : Named { fun score(): Int }\nclass Plain : Named { pub fun name(): String = \"plain\" }\nclass One : Scored {\n    pub fun name(): String = \"one\"\n    pub fun score(): Int = 1\n}\nclass Holder<T>(pub let held: T) : Scored {\n    pub fun name(): String = \"holder\"\n    pub fun score(): Int = 7\n}", "ok", "")
+expect("fun hide<T>(x: T): any Named = Holder([x])\nlet plain: any Named = Plain()\nlet one: any Named = One()\nlet holder: any Named = Holder(3)\nlet hidden = hide(\"a\")\nlet scored: any Scored = Holder(true)\nlet nested: any Named = scored", "ok", "")
+expect("fun score(x: any Named): Int? = (x as? any Scored)?.score()\n\"${score(plain)} ${score(one)} ${score(holder)} ${score(hidden)} ${score(nested)}\"", "ok", "null 1 7 7 7\n")
+# A function kept by an earlier cell finds the types made after it, of a
+# declaration it never saw too.
+expect("let rate = { x: any Named -> (x as? any Scored)?.score() }\nrate(holder)", "ok", "7\n")
+expect("class Two : Scored {\n    pub fun name(): String = \"two\"\n    pub fun score(): Int = 2\n}\nlet late: any Named = Two()\nlet wide: any Named = Holder([1.5])\nlet outer: any Scored = Holder(late)\nlet inner: any Named = outer\n\"${rate(late)} ${rate(wide)} ${rate(inner)} ${rate(plain)}\"", "ok", "2 7 7 null\n")
+# One declared again is another type; the cells after it compile.
+expect("class Holder<T, U>(pub let held: T, pub let other: U) : Scored {\n    pub fun name(): String = \"pair\"\n    pub fun score(): Int = 9\n}\nfun hide<T>(x: T): any Named = Holder([x], 0)\nlet pair: any Named = Holder(1, true)\n\"${rate(pair)} ${rate(late)}\"", "ok", "9 2\n")
+expect("\"${score(pair)} ${score(late)} ${score(wide)}\"", "ok", "9 2 7\n")
+
 # An interrupt stops the cell and leaves the session.
 started = time.time()
 expect("print(\"begun\")\nsleep(600s)", "error", ["interrupted"], begun=interrupt)

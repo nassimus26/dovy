@@ -29,6 +29,17 @@ pub value KeptType(
     pub packages: List<String>,
 )
 
+// A type that trait values of a cell hold, or with `cast` a trait type it
+// casts to. A later cell declares a function for each, `__held1(x: T)` or
+// `__cast1(x: T)`, and so finds what an earlier one put in a trait value,
+// and makes the method tables that the casts of an earlier one ask for.
+pub value CarriedType(
+    pub cast: Bool,
+    pub key: String,
+    pub source: String,
+    pub packages: List<String>,
+)
+
 // What compiling a cell's library needs besides its files, and finds.
 pub class LiveCell {
     // The number of the build that declared each `lazy let` last.
@@ -43,6 +54,7 @@ pub class LiveCell {
     // The values to leave out of the next attempt.
     pub var refused: List<Refused> = []
     pub var found: List<KeptType> = []
+    pub var traits: List<CarriedType> = []
 
     fun refuse(name: String, why: String) {
         for r in refused {
@@ -407,6 +419,64 @@ extend Lower {
             start.stmts.insert(i, Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.LiveType)), args), loc, null))
             i += 1
         }
+    }
+
+    // The types of the functions written for the `CarriedType`s of
+    // earlier cells: `__held`, or `__cast`.
+    internal fun carried(name: String): List<Type> {
+        var out: List<Type> = []
+        for (f, def) in hir.funcs.indexed() {
+            if def.name.startsWith(name) and def.params.count == 1 and funcFile(f) == 0 {
+                out.add(def.params[0].ty)
+            }
+        }
+        return out
+    }
+
+    // The casts of the earlier cells, whose libraries this one gives the
+    // method tables of the types it holds.
+    internal fun carriedCasts() {
+        for ty in self.carried("__cast") {
+            _ = castFn(ty)
+        }
+    }
+
+    // Tells the runtime, as a library of a live session starts, the method
+    // tables it has for the traits the session casts to, and the cells to
+    // come which types trait values hold.
+    internal fun registerCasts(cell: LiveCell) {
+        let entry = program.entry ?? return
+        let start = program.functions[entry].blocks[0]
+        let loc = program.functions[entry].loc
+        var at = 0
+        for c in casts {
+            for f in c.found {
+                if not held.contains(tkey(f.ty)) {
+                    continue
+                }
+                let table = if f.table >= 0 then Operand.Const(Const.VTable(f.table)) else intOp(NESTED, MTy.Ptr)
+                let args = [intOp(typeId(c.to), MTy.Ptr), intOp(f.id, MTy.Ptr), table]
+                start.stmts.insert(at, Statement(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.LiveCast)), args), loc, null))
+                at += 1
+            }
+        }
+        cell.traits = []
+        for c in casts {
+            self.carry(cell, true, c.to)
+        }
+        for ty in tabled {
+            // A type without parameters is looked at wherever it is
+            // declared.
+            if adtOf(ty) < 0 or tys.argsOf(ty).count > 0 {
+                self.carry(cell, false, ty)
+            }
+        }
+    }
+
+    fun carry(cell: LiveCell, cast: Bool, ty: Type) {
+        var packages: List<String> = []
+        let source = typeSource(ty, &packages) ?? return
+        cell.traits.add(CarriedType(cast, typeKey(ty), source, packages))
     }
 }
 

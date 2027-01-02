@@ -1722,7 +1722,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll | MainEnd | UseCycles | Cover
             | AtomicLoad | AtomicStore | AtomicSwap | AtomicCas | AtomicAdd | EpochEnter | EpochLeave | Stripe
             // The report of a `close()` that failed.
-            | OnceBegin | OnceDone | OnceFailed | OnceValue | CloseFailed => None,
+            | OnceBegin | OnceDone | OnceFailed | OnceValue | LiveCastOf | CloseFailed => None,
             Concat | ConcatGrow | ConcatGrow4 | Concat3 | Concat4 | FmtI64 | FmtU64 | FmtHex | FmtF64 | FmtF32
             | FmtF16 | FmtBf16 | FmtBool | FmtChar | StrSlice | StrJoin | StrFromBytes | TakeText | StrAsciiCase | ToC
             | FromC => {

@@ -115,9 +115,20 @@ extend Lower {
         return self.dynSlot(dyn, showTrait, 0)
     }
 
-    // The method table of `concrete` for the trait type `dyn`, or null
-    // with `gap` set when a member cannot be found yet.
+    // The method table of `concrete` for the trait type `dyn`, for a trait
+    // value that holds one, or null with `gap` set when a member cannot be
+    // found yet.
     internal fun vtable(concrete: Type, dyn: Type): Int? {
+        let key = tkey(concrete)
+        if not held.contains(key) {
+            held.add(key)
+            tabled.add(concrete)
+        }
+        return tableFor(concrete, dyn)
+    }
+
+    // As `vtable`, for a cast, which makes no value.
+    internal fun tableFor(concrete: Type, dyn: Type): Int? {
         let key = tkey(concrete) + ">" + tkey(dyn)
         let known = vtables[key]
         if known != null {

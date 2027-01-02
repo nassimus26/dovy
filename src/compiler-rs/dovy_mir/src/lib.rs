@@ -185,6 +185,10 @@ pub struct Program {
     /// by the numbers in [`effects::Marks::releases`].
     #[serde(skip)]
     pub let_go: Vec<Vec<FuncId>>,
+    /// In a cell of a live session, the types trait values hold and the
+    /// trait types cast to, for the cells after it.
+    #[serde(skip)]
+    pub live: Vec<dovy_hir::live::Traits>,
     /// Those of [`Program::let_go`] that run for one of several types.
     pub let_go_several: Vec<FuncId>,
     /// The order of the locks taken in calls that are written (chapter 11.6).
@@ -328,6 +332,7 @@ impl Program {
             layouts: vec![s],
             vtables: Vec::new(),
             let_go: Vec::new(),
+            live: Vec::new(),
             let_go_several: Vec::new(),
             locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
@@ -1376,6 +1381,12 @@ pub enum RuntimeFn {
     /// `(name: *u8, info)`: in a live session, the type information is
     /// the class `name`'s, as is any other registered under that name.
     LiveType,
+    /// `(trait, type, table)`: in a live session, the method table of the
+    /// type of that number for the trait type of that number.
+    LiveCast,
+    /// `(trait, type) -> table`: what another library of the session gave
+    /// `LiveCast`, or null.
+    LiveCastOf,
     /// `(failure)`: report a failure of `close()` and go on with the
     /// cleanup (chapter 10.12); takes the failure's reference.
     CloseFailed,
@@ -1616,6 +1627,8 @@ impl RuntimeFn {
             RuntimeFn::OnceValue => "dovy_rt_once_value",
             RuntimeFn::LiveGlobal => "dovy_rt_live_global",
             RuntimeFn::LiveType => "dovy_rt_live_type",
+            RuntimeFn::LiveCast => "dovy_rt_live_cast",
+            RuntimeFn::LiveCastOf => "dovy_rt_live_cast_of",
             RuntimeFn::CloseFailed => "dovy_rt_close_failed",
             RuntimeFn::Suppress => "dovy_rt_suppress",
             RuntimeFn::Poll => "dovy_rt_preempt_poll",
@@ -1777,6 +1790,8 @@ impl RuntimeFn {
             RuntimeFn::OnceFailed => (&[Ptr], Some(I8)),
             RuntimeFn::OnceFailure | RuntimeFn::OnceValue | RuntimeFn::LiveGlobal => (&[Ptr], Some(Ptr)),
             RuntimeFn::LiveType => (&[Ptr, Ptr], None),
+            RuntimeFn::LiveCast => (&[Ptr, Ptr, Ptr], None),
+            RuntimeFn::LiveCastOf => (&[Ptr, Ptr], Some(Ptr)),
         }
     }
 

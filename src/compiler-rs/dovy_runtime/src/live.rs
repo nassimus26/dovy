@@ -229,6 +229,64 @@ pub fn class_of(info: *const TypeInfo) -> *const TypeInfo {
     if pair.0 == 0 { info } else { pair.1 as *const TypeInfo }
 }
 
+/// A method table a library made for a trait its session casts to: that of
+/// the type numbered `ty` for the trait type numbered `to`. Never freed.
+struct Cast {
+    to: usize,
+    ty: usize,
+    table: *const u8,
+    next: *mut Cast,
+}
+
+/// Used with `BUSY` held.
+static mut CASTS: *mut Cast = null_mut();
+
+/// The entry of `CASTS` for the two numbers, or null.
+///
+/// # Safety
+/// `BUSY` is held.
+unsafe fn cast(to: usize, ty: usize) -> *mut Cast {
+    // SAFETY: guaranteed by the caller; entries live for the rest of the
+    // program.
+    unsafe {
+        let mut at = CASTS;
+        while !at.is_null() && ((*at).to != to || (*at).ty != ty) {
+            at = (*at).next;
+        }
+        at
+    }
+}
+
+/// `table` is the method table of the type numbered `ty` for the trait
+/// type numbered `to`, for the casts of the libraries loaded before, which
+/// do not know the type.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_live_cast(to: usize, ty: usize, table: *const u8) {
+    let _held = Guard::new();
+    // SAFETY: `BUSY` is held, and a new entry is written before it is used.
+    unsafe {
+        let known = cast(to, ty);
+        if known.is_null() {
+            let made = sys::alloc(size_of::<Cast>()).cast::<Cast>();
+            made.write(Cast { to, ty, table, next: CASTS });
+            CASTS = made;
+        } else {
+            (*known).table = table;
+        }
+    }
+}
+
+/// What `dovy_rt_live_cast` was given for the two numbers, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_live_cast_of(to: usize, ty: usize) -> *const u8 {
+    let _held = Guard::new();
+    // SAFETY: `BUSY` is held.
+    unsafe {
+        let known = cast(to, ty);
+        if known.is_null() { core::ptr::null() } else { (*known).table }
+    }
+}
+
 /// A library's list of trace tables (`dovy_trace_tables`), and the next.
 pub struct Tables {
     pub list: *const *const u8,

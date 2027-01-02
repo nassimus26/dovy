@@ -165,6 +165,9 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var lockClasses: Map<String, Int> = [:]
     // Each type put in a trait value, with that trait type.
     internal var boxed: List<(Type, Type)> = []
+    // The types trait values hold, in the order they were met.
+    internal var tabled: List<Type> = []
+    internal var held: Set<String> = Set()
     internal var adts: Map<String, AdtLayout> = [:]
     internal var nullables: Map<String, NullableLayout> = [:]
     internal var funcs: Map<String, Int> = [:]

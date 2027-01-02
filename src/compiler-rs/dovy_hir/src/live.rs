@@ -227,13 +227,32 @@ impl Key<'_> {
     }
 }
 
+/// A type that trait values of a cell hold, or with `cast` a trait type it
+/// casts to. A later cell declares a function for each, `__held1(x: T)` or
+/// `__cast1(x: T)`, and so finds what an earlier one put in a trait value,
+/// and makes the method tables that the casts of an earlier one ask for.
+#[derive(Debug)]
+pub struct Traits {
+    pub cast: bool,
+    /// [`type_key`], [`type_source`] and the packages that text names.
+    pub key: String,
+    pub source: String,
+    pub packages: Vec<String>,
+}
+
+/// The types of the functions that `compose` writes for the [`Traits`] of
+/// earlier cells: `__held`, or `__cast`.
+pub fn carried(hir: &Hir, name: &str) -> Vec<Ty> {
+    let of = |f: &&crate::FuncDef| f.span.file == 0 && f.name.starts_with(name);
+    hir.funcs.iter().filter(of).filter_map(|f| f.params.first()).map(|p| p.ty).collect()
+}
+
 /// How a cell writes `ty`: a type of a package `p` as `__t_p.Name`, for an
 /// `import p as __t_p` the caller adds for each of `packages`. `None` for
 /// a type no program can name.
-pub fn type_source(hir: &Hir, ty: Ty, own: &str, packages: &mut Vec<String>) -> Option<String> {
-    let tys = &hir.tys;
+pub fn type_source(hir: &Hir, tys: &TyTable, ty: Ty, own: &str, packages: &mut Vec<String>) -> Option<String> {
     if let Some(inner) = tys.inner(ty) {
-        let text = type_source(hir, inner, own, packages)?;
+        let text = type_source(hir, tys, inner, own, packages)?;
         let whole = tys.fn_of(inner).is_none() && !text.starts_with('@');
         return Some(if whole { format!("{text}?") } else { format!("({text})?") });
     }
@@ -249,8 +268,8 @@ pub fn type_source(hir: &Hir, ty: Ty, own: &str, packages: &mut Vec<String>) -> 
     };
     if let Some((params, ret)) = tys.fn_of(ty) {
         let marks = tys.fn_marks(ty).text();
-        let params = params.iter().map(|p| type_source(hir, *p, own, packages)).collect::<Option<Vec<_>>>()?;
-        let ret = type_source(hir, ret, own, packages)?;
+        let params = params.iter().map(|p| type_source(hir, tys, *p, own, packages)).collect::<Option<Vec<_>>>()?;
+        let ret = type_source(hir, tys, ret, own, packages)?;
         return Some(format!("{marks}({}) -> {ret}", params.join(", ")));
     }
     let (name, args) = if let Some(tr) = tys.dyn_of(ty) {
@@ -260,23 +279,23 @@ pub fn type_source(hir: &Hir, ty: Ty, own: &str, packages: &mut Vec<String>) -> 
         (format!("any {}", named(package, &def.name)), tr.args.clone())
     } else if let Some((adt, args)) = tys.adt_of(ty) {
         if Some(adt) == hir.cfn {
-            return Some(format!("@Convention(C) {}", type_source(hir, args[0], own, packages)?));
+            return Some(format!("@Convention(C) {}", type_source(hir, tys, args[0], own, packages)?));
         }
         if hir.tuples.contains(&adt) {
-            let args = args.iter().map(|a| type_source(hir, *a, own, packages)).collect::<Option<Vec<_>>>()?;
+            let args = args.iter().map(|a| type_source(hir, tys, *a, own, packages)).collect::<Option<Vec<_>>>()?;
             return Some(format!("({})", args.join(", ")));
         }
         (named(package_of(hir, adt), &hir.adt(adt).name), args.to_vec())
     } else {
         return match ty {
             Ty::Null | Ty::Error | Ty::Never | Ty::Param(_) => None,
-            _ => Some(hir.show(ty)),
+            _ => Some(hir.show_with(tys, ty)),
         };
     };
     if args.is_empty() {
         return Some(name);
     }
-    let args = args.iter().map(|a| type_source(hir, *a, own, packages)).collect::<Option<Vec<_>>>()?;
+    let args = args.iter().map(|a| type_source(hir, tys, *a, own, packages)).collect::<Option<Vec<_>>>()?;
     Some(format!("{name}<{}>", args.join(", ")))
 }
 

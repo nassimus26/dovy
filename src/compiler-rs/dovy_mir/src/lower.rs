@@ -157,6 +157,7 @@ fn lower_with(
         vtables: HashMap::new(),
         type_ids: HashMap::new(),
         tabled: Vec::new(),
+        held: HashSet::new(),
         casts: Vec::new(),
         cast_ids: HashMap::new(),
         next_func: 0,
@@ -246,6 +247,9 @@ fn lower_with(
     let raw = std::env::var_os("DOVY_MIR_RAW").is_some_and(|v| v == "1");
     let mut unoptimized = Vec::new();
     let mut made: HashMap<FuncId, hir::FuncId> = HashMap::new();
+    if session.is_some() {
+        l.carried_casts();
+    }
     while let Some(work) = l.next_work() {
         if l.program.endless.is_some() {
             break;
@@ -345,6 +349,7 @@ fn lower_with(
     }
     if session.is_some() {
         l.register_classes();
+        l.register_casts();
     }
     if !raw {
         crate::opt::components(&mut l.program);
@@ -627,8 +632,9 @@ struct Lower<'a> {
     vtables: HashMap<(Ty, Ty), VTableId>,
     /// A number for each type stored in a trait type.
     type_ids: HashMap<Ty, u64>,
-    /// The type each method table of the program is for, in their order.
+    /// The types trait values hold, in the order they were met.
     tabled: Vec<Ty>,
+    held: HashSet<Ty>,
     /// The casts to trait types (`typetest.rs`), and the place of each
     /// trait type among them.
     casts: Vec<typetest::TraitCast>,
@@ -1202,8 +1208,17 @@ impl<'a> Lower<'a> {
         self.program.functions[entry.0 as usize].blocks[0].stmts.splice(0..0, stmts);
     }
 
-    /// The method table of `concrete` for the trait type `dyn_ty`.
+    /// The method table of `concrete` for the trait type `dyn_ty`, for a
+    /// trait value that holds one.
     fn vtable(&mut self, concrete: Ty, dyn_ty: Ty) -> VTableId {
+        if self.held.insert(concrete) {
+            self.tabled.push(concrete);
+        }
+        self.table_for(concrete, dyn_ty)
+    }
+
+    /// As [`Self::vtable`], for a cast, which makes no value.
+    fn table_for(&mut self, concrete: Ty, dyn_ty: Ty) -> VTableId {
         if let Some(v) = self.vtables.get(&(concrete, dyn_ty)) {
             return *v;
         }
@@ -1269,7 +1284,6 @@ impl<'a> Lower<'a> {
         };
         self.program.vtables.push(VTable { type_id, obj_offset, funcs, dyn_key });
         self.vtables.insert((concrete, dyn_ty), id);
-        self.tabled.push(concrete);
         id
     }
 

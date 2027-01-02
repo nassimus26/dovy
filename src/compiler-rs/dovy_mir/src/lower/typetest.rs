@@ -21,7 +21,12 @@ pub(super) struct TraitCast {
     /// How many of `Lower::tabled` were looked at, and the types met.
     looked: usize,
     met: HashSet<Ty>,
-    found: Vec<(u64, Option<VTableId>)>,
+    found: Vec<(Ty, u64, Option<VTableId>)>,
+    /// Whether code of this program calls it, not only an earlier library
+    /// of its live session.
+    used: bool,
+    /// Whether the types other libraries of the session hold were looked at.
+    others: bool,
 }
 
 /// What a cast's function gives for a trait type: the value is a trait
@@ -36,8 +41,49 @@ impl Lower<'_> {
         }
         let func = self.new_func(Work::TraitCast(to));
         self.cast_ids.insert(to, self.casts.len());
-        self.casts.push(TraitCast { to, func, looked: 0, met: HashSet::new(), found: Vec::new() });
+        let cast =
+            TraitCast { to, func, looked: 0, met: HashSet::new(), found: Vec::new(), used: false, others: false };
+        self.casts.push(cast);
         func
+    }
+
+    /// The casts of the earlier cells of a live session, whose libraries
+    /// this one gives the method tables of the types it holds.
+    pub(super) fn carried_casts(&mut self) {
+        for ty in hir::live::carried(self.hir, "__cast") {
+            self.cast_fn(ty);
+        }
+    }
+
+    /// Tell the runtime, as a library of a live session starts, the method
+    /// tables it has for the traits the session casts to, and the cells to
+    /// come which types trait values hold.
+    pub(super) fn register_casts(&mut self) {
+        let Some(entry) = self.program.entry else { return };
+        let loc = self.program.functions[entry.0 as usize].loc;
+        let mut stmts = Vec::new();
+        for i in 0..self.casts.len() {
+            let (to, found) = (self.type_id(self.casts[i].to), self.casts[i].found.clone());
+            for (_, id, table) in found.into_iter().filter(|f| self.held.contains(&f.0)) {
+                let num = |n: u64| Operand::Const(Const::Int(n as i64, MTy::Ptr));
+                let table = table.map_or(num(NESTED as u64), |v| Operand::Const(Const::VTable(v)));
+                let args = vec![num(to), num(id), table];
+                let kind = Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::LiveCast), args };
+                stmts.push(Statement { kind, loc, unwind: None });
+            }
+        }
+        self.program.functions[entry.0 as usize].blocks[0].stmts.splice(0..0, stmts);
+        let mut seen = HashSet::new();
+        let casts = self.casts.iter().map(|c| (true, c.to));
+        // A type without parameters is looked at wherever it is declared.
+        let held = self.tabled.iter().filter(|t| self.tys.adt_of(**t).is_none_or(|(_, args)| !args.is_empty()));
+        for (cast, ty) in casts.chain(held.map(|t| (false, *t))).filter(|t| seen.insert(*t)) {
+            let mut packages = Vec::new();
+            if let Some(source) = hir::live::type_source(self.hir, &self.tys, ty, "", &mut packages) {
+                let key = hir::live::type_key(self.hir, &self.tys, ty);
+                self.program.live.push(hir::live::Traits { cast, key, source, packages });
+            }
+        }
     }
 
     /// Look at the types held by trait values since the last time: each
@@ -47,11 +93,15 @@ impl Lower<'_> {
         for i in 0..self.casts.len() {
             // Another library of a live session may have made the value, of
             // any type declared so far.
-            if self.session.is_some() && self.casts[i].looked == 0 {
+            if self.session.is_some() && self.casts[i].used && !self.casts[i].others {
+                self.casts[i].others = true;
                 for a in 0..self.hir.adts.len() {
                     if self.hir.adts[a].generics.is_empty() {
                         self.cast_from(i, Ty::Adt(hir::AdtId(a as u32)));
                     }
+                }
+                for ty in hir::live::carried(self.hir, "__held") {
+                    self.cast_from(i, ty);
                 }
             }
             while let Some(ty) = self.tabled.get(self.casts[i].looked).copied() {
@@ -69,12 +119,12 @@ impl Lower<'_> {
         let table = if self.tys.dyn_of(ty).is_some() {
             None
         } else if self.holds_trait(ty, to) {
-            Some(self.vtable(ty, to))
+            Some(self.table_for(ty, to))
         } else {
             return;
         };
         let id = self.type_id(ty);
-        self.casts[cast].found.push((id, table));
+        self.casts[cast].found.push((ty, id, table));
     }
 
     /// Whether `ty`, which is not a trait type, implements the trait of the
@@ -104,11 +154,12 @@ impl Lower<'_> {
     pub(super) fn cast_glue(&mut self, to: Ty, id: FuncId, package: &[&str]) -> Function {
         let (name, symbol) = self.glue_names("cast", to, id, package);
         let found = self.casts[self.cast_ids[&to]].found.clone();
+        let live = self.session.is_some().then(|| self.type_id(to));
         self.glue(name, symbol, MTy::Ptr, |f, r| {
             let held = f.new_local(MTy::Ptr);
             f.func.params = vec![held];
             let (num, site) = (f.l.ptr_num(), f.l.program.add_data(Vec::new()));
-            for (id, table) in found {
+            for (_, id, table) in found {
                 let id = f.int(id as i64, MTy::Ptr);
                 let held = Operand::Copy(Place { base: Base::Deref(held), offset: 0, ty: MTy::Ptr });
                 let same = f.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, held, id, site));
@@ -121,8 +172,20 @@ impl Lower<'_> {
                 f.assign(Place::local(r, MTy::Ptr), Rvalue::Use(given));
                 f.term_to(Terminator::Return, next);
             }
-            let none = f.int(0, MTy::Ptr);
-            f.assign(Place::local(r, MTy::Ptr), Rvalue::Use(none));
+            if let Some(to) = live {
+                // A library loaded later may hold a type this one does not
+                // know.
+                let to = f.int(to as i64, MTy::Ptr);
+                let held = Operand::Copy(Place { base: Base::Deref(held), offset: 0, ty: MTy::Ptr });
+                f.push(Stmt::Call {
+                    dest: Some(Place::local(r, MTy::Ptr)),
+                    callee: Callee::Runtime(RuntimeFn::LiveCastOf),
+                    args: vec![to, held],
+                });
+            } else {
+                let none = f.int(0, MTy::Ptr);
+                f.assign(Place::local(r, MTy::Ptr), Rvalue::Use(none));
+            }
             f.term(Terminator::Return);
         })
     }
@@ -154,6 +217,8 @@ impl FnLower<'_, '_> {
     /// for the trait type `to`, null when it does not implement the trait.
     fn to_trait(&mut self, v: Val, to: Ty) -> (Operand, Operand) {
         let find = self.l.cast_fn(to);
+        let cast = self.l.cast_ids[&to];
+        self.l.casts[cast].used = true;
         let p = self.l.program.ptr_bytes;
         let layout = self.l.dyn_layout();
         let fat = self.mem(v, MTy::Agg(layout));

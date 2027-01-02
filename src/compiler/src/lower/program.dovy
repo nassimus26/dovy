@@ -1153,6 +1153,9 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
     }
     lap("lower start", t)
     l.exportAll()
+    if session != null {
+        l.carriedCasts()
+    }
     while l.hasWork() and l.endless == null {
         let work = l.queue[l.nextWork]
         l.nextWork += 1
@@ -1253,6 +1256,7 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
         if session != null {
             l.registerClasses()
+            l.registerCasts(session)
         }
     }
     return if l.missedOne() then lowerAll(texts, cx, ck, shown, name, computed, session, true) else l

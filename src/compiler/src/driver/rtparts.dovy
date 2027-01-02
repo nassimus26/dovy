@@ -188,6 +188,8 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_live_get live",
     "dovy_rt_live_global live",
     "dovy_rt_live_type live",
+    "dovy_rt_live_cast live",
+    "dovy_rt_live_cast_of live",
     "dovy_rt_live_tables live",
     "dovy_rt_memory_release pool",
     "dovy_rt_profile_on profile",

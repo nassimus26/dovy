@@ -19,7 +19,7 @@ internal value Recast(pub data: Operand, pub table: Operand)
 
 // A type a cast's function knows: its number, and its method table, or -1
 // for a trait type.
-internal value CastFrom(pub id: Int, pub table: Int)
+internal value CastFrom(pub ty: Type, pub id: Int, pub table: Int)
 
 // A cast of trait values to another trait type. Which types they hold is
 // known only once the whole program is lowered, so a function of its own
@@ -32,6 +32,11 @@ internal class TraitCast(pub to: Type, pub func: Int) {
     pub var looked: Int = 0
     pub var met: Set<String> = Set()
     pub var found: List<CastFrom> = []
+    // Whether code of this program calls it, not only an earlier library of
+    // its live session, and whether the types other libraries of the
+    // session hold were looked at.
+    pub var used: Bool = false
+    pub var others: Bool = false
     // What could not be made.
     pub var gap: String = ""
 }
@@ -40,7 +45,7 @@ internal const WORK_TRAIT_CAST: Int = 17
 
 // What a cast's function gives for a trait type: the value is a trait
 // value in a box, and what that one holds is to be looked at.
-const NESTED: Int = 1
+internal const NESTED: Int = 1
 
 extend Lower {
     // The function that finds the method table for the trait type `to`.
@@ -76,17 +81,20 @@ extend Lower {
             let c = casts[i]
             // Another library of a live session may have made the value, of
             // any type declared so far.
-            if session != null and c.looked == 0 {
+            if session != null and c.used and not c.others {
+                c.others = true
                 for a in 0..<hir.adts.count {
                     if hir.adts[a].generics.count == 0 {
                         self.castFrom(c, adtType(a))
                     }
                 }
+                for ty in self.carried("__held") {
+                    self.castFrom(c, ty)
+                }
             }
-            while c.looked < boxed.count {
-                let (held, _) = boxed[c.looked]
+            while c.looked < tabled.count {
                 c.looked += 1
-                self.castFrom(c, held)
+                self.castFrom(c, tabled[c.looked - 1])
             }
             i += 1
         }
@@ -99,19 +107,19 @@ extend Lower {
         }
         c.met.add(key)
         if ty.kind == TypeKind.Dyn {
-            c.found.add(CastFrom(typeId(ty), -1))
+            c.found.add(CastFrom(ty, typeId(ty), -1))
             return
         }
         let tr = tys.dynOf(c.to) ?? return
         if not self.holdsTrait(ty, tr) {
             return
         }
-        let table = vtable(ty, c.to)
+        let table = tableFor(ty, c.to)
         if table == null {
             c.gap = gap
             return
         }
-        c.found.add(CastFrom(typeId(ty), table))
+        c.found.add(CastFrom(ty, typeId(ty), table))
     }
 
     // Whether `ty`, which is not a trait type, implements `tr`, written or
@@ -145,7 +153,13 @@ extend Lower {
             f.assign(localPlace(r, MTy.Ptr), Rvalue.Use(given))
             f.termTo(Terminator.Return, next)
         }
-        f.assign(localPlace(r, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+        if session != null {
+            // A library loaded later may hold a type this one does not
+            // know.
+            f.push(Stmt.Call(localPlace(r, MTy.Ptr), Callee.Runtime(runtimeSymbol(RuntimeFn.LiveCastOf)), [intOp(typeId(to), MTy.Ptr), Operand.Copy(Place(true, held, 0, MTy.Ptr))]))
+        } else {
+            f.assign(localPlace(r, MTy.Ptr), Rvalue.Use(intOp(0, MTy.Ptr)))
+        }
         f.term(Terminator.Return)
         f.finish()
         return f.func
@@ -177,6 +191,7 @@ extend FnLower {
     // for the trait type `to`, null when it does not implement the trait.
     fun toTrait(v: Val, to: Type): Recast {
         let find = l.castFn(to)
+        l.casts[l.castIds[tkey(to)] ?? 0].used = true
         let p = l.program.ptrBytes
         let layout = MTy.Agg(l.dynLayout())
         let fat = mem(v, layout)
