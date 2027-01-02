@@ -1117,6 +1117,9 @@ pub(crate) fn shift(body: &mut Body, diags: &mut [Diagnostic], delta: i64) {
             f.1 = (i64::from(f.1) + delta) as u32;
         }
     }
+    for e in &mut body.conditions.0 {
+        e.shift(delta);
+    }
     for d in diags {
         d.range = mv(d.range);
     }

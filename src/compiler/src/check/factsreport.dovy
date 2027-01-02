@@ -30,6 +30,8 @@ pub value FactEntry(
     pub limit: String = "",
     pub given: String? = null,
     internal held: KeptTest = KeptTest.Unknown,
+    // The function it is in, or -1.
+    pub func: Int = -1,
 )
 
 // Whether a test of a value says something of it later: only a place has

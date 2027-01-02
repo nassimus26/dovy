@@ -73,7 +73,7 @@ impl Left {
     /// a check that does not list the conditions of that body again.
     pub fn shift(&mut self, delta: i64) {
         for o in &mut self.open {
-            o.listed = Listed::default();
+            o.listed = Listed { body: o.listed.body, ..Listed::default() };
         }
         for c in &mut self.calls {
             c.at.range = move_range(c.at.range, delta);
@@ -111,7 +111,7 @@ pub(super) type Waiting = BTreeMap<u32, (Option<Vec<Form>>, Listed)>;
 
 /// Whether the calls of `func` can prove its checks.
 pub(super) fn asks_callers(cx: &Cx, func: FuncId) -> bool {
-    (cx.unproved_lint.is_some() || facts_report::of_checks())
+    (cx.unproved_lint.is_some() || facts_report::of_checks() || facts_report::keeps_known())
         && super::inferred::is_private(cx, func)
         && !has_clause(&cx.hir, func, false)
 }
@@ -213,6 +213,11 @@ pub(in crate::check) fn settle_callers(cx: &mut Cx) {
         }
         if let Some(at) = o.listed.report {
             facts_report::proved_by_calls(at, calls.iter().map(|(_, c)| (c.at.file, c.at.range.start().into())));
+        }
+        if let Some(at) = o.listed.body
+            && let Some(e) = cx.hir.funcs[func.0 as usize].body.as_mut().and_then(|b| b.conditions.0.get_mut(at))
+        {
+            facts_report::by_calls(e, calls.iter().map(|(_, c)| (c.at.file, c.at.range.start().into())));
         }
     }
 }

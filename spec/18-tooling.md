@@ -120,6 +120,7 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 |---|---|
 | Completion | Members, imports, named arguments, `match` arms, annotation arguments |
 | Navigation | Definition, implementations of a trait, references, call hierarchy, type hierarchy |
+| Proofs | On hover of a call, an index, a division, an operator or a value, whether its condition ([32](32-facts.md)) is proved or checked when the program runs, with the facts and their lines; on a clause or a `where`, where it is proved and where it is checked. Inline, only the conditions someone wrote (`requires`, `ensures`, the type of a value) that stay checked: `checked: n > 0`. "Test it first with `require`" on a call, an index or a division that is not proved. The clauses of a function in its hover and its signature help, and their words in completion |
 | Information | Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file |
 | Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
 | Diagnostics | Errors and lints as you type, with quick fixes; the tests of a file whose answer is known, removed together ([32.13](32-facts.md#3213-messages)) |

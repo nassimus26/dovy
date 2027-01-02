@@ -68,7 +68,7 @@ impl Analysis {
 
     /// The condition that the token ending at `offset` is part of: a clause
     /// of a function, or the `where` of a type.
-    fn condition_around(&self, file: usize, offset: usize) -> Option<(SyntaxToken, SyntaxNode)> {
+    pub(super) fn condition_around(&self, file: usize, offset: usize) -> Option<(SyntaxToken, SyntaxNode)> {
         let root = self.files[file].parse.syntax();
         let token = root.token_at_offset(TextSize::from(offset as u32)).left_biased()?;
         let is = |n: &SyntaxNode| {
@@ -96,6 +96,12 @@ impl Analysis {
             Scope { file, func: None, it: self.aliased(&types, file, &decl, 0), types: &types }
         };
         self.type_in(&scope, &named)
+    }
+
+    /// Whether what begins at `start` is part of a condition.
+    pub fn in_condition(&self, file: usize, start: usize) -> bool {
+        let before = self.files[file].text[..start].trim_end_matches([' ', '\t']);
+        self.condition_around(file, before.len()).is_some()
     }
 
     /// The name that only the condition around `offset` has, with its type:
@@ -225,7 +231,7 @@ impl Analysis {
     }
 
     /// The function whose name is declared at `range`.
-    fn func_named_at(&self, file: usize, range: TextRange) -> Option<FuncId> {
+    pub(super) fn func_named_at(&self, file: usize, range: TextRange) -> Option<FuncId> {
         let at = self.hir.funcs.iter().position(|f| f.span.file == file && f.span.range == range)?;
         Some(FuncId(at as u32))
     }

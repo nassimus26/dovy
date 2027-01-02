@@ -641,7 +641,7 @@ extend BodyCk {
     // Whether `dovy check --facts` lists this function.
     internal fun isListed(): Bool {
         let asked = ck.cx.factsOf
-        return asked != null and listsFunction(asked, def.name)
+        return keepsKnown() or (asked != null and listsFunction(asked, def.name))
     }
 
     // Whether what is proved and what is not is listed, or what is not is
@@ -681,7 +681,7 @@ extend BodyCk {
         if made {
             return Listed()
         }
-        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit, held = held)
+        let entry = FactEntry(file, def.name, start, end, name, needs, proved, facts, label, kind, limit, held = held, func = func)
         var at = Listed()
         if isListed() {
             at.report = ck.factsListed.count

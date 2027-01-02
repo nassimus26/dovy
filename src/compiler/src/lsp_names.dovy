@@ -64,7 +64,7 @@ internal fun typesByName(a: Analysis): Map<String, List<Sym>> {
 
 // The condition that the token `t` is part of, or -1: a clause of a
 // function, or the `where` of a type.
-fun conditionAround(tree: Tree, t: Int): Int {
+internal fun conditionAround(tree: Tree, t: Int): Int {
     var n = if t >= 0 then tree.parents[t] else -1
     while n >= 0 and tree.parents[n] >= 0 {
         if tree.kinds[n] == Kind.CONTRACT or tree.kinds[n] == Kind.WHERE_CLAUSE and tree.kinds[tree.parents[n]] == Kind.TYPE_ALIAS {
@@ -73,6 +73,13 @@ fun conditionAround(tree: Tree, t: Int): Int {
         n = tree.parents[n]
     }
     return -1
+}
+
+// Whether what begins at `start` is part of a condition.
+internal fun inCondition(a: Analysis, file: Int, start: Int): Bool {
+    let tree = a.files[file].tree
+    let before = trimSpacesEnd(tree.text.__slice(0, start))
+    return conditionAround(tree, tokenAt(tree, before.byteCount, true)) >= 0
 }
 
 // The type of what ends at `offset` in a condition: `it`, `result`, a
@@ -239,7 +246,7 @@ internal fun byPlace(
 }
 
 // The function whose name is declared at `s..e`, or -1.
-fun funcNamedAt(a: Analysis, file: Int, s: Int, e: Int): Int {
+internal fun funcNamedAt(a: Analysis, file: Int, s: Int, e: Int): Int {
     var f = 0
     while f < a.program.funcs.count {
         if a.funcFile[f] == file and a.funcStart[f] == s and a.funcEnd[f] == e {

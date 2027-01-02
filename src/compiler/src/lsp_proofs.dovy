@@ -1,0 +1,392 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The conditions of chapter 32 in an editor: which are proved, which are
+// checked when the program runs, and why, as
+// src/compiler-rs/dovy_cli/src/lsp/proofs.rs gives them. Inline, only those
+// someone wrote (a clause, the `where` of a type) and that stay checked are
+// shown: every index and every `+` would be noise, so these are told on
+// hover.
+
+import check.{FactEntry, factsFound, withFullSources, E_CALL}
+import syntax.Kind
+
+// How many places that still check a clause its hover names.
+const MOST_NAMED: Int = 5
+
+// The conditions of the program that `wanted` picks, their texts whole.
+fun keptConditions(a: Analysis, wanted: (FactEntry) -> Bool): List<FactEntry> {
+    let found = a.ck.factsListed.filter(wanted)
+    if found.isEmpty {
+        return []
+    }
+    return factsFound(found, a.files.map { f -> f.display }, a.files.map { f -> f.text }).map { e ->
+        let source = a.files[e.file].text
+        e.copy(
+            needs = withFullSources(e.needs, source),
+            facts = e.facts.map { f -> (withFullSources(f.0, source), f.1) },
+        )
+    }
+}
+
+// Those of `file` that stand in `s..e`, or touch it.
+fun conditionsIn(a: Analysis, file: Int, s: Int, e: Int): List<FactEntry> =
+    keptConditions(a, { c -> c.file == file and c.start <= e and s <= c.end })
+
+const APART: List<Kind> =
+    [Kind.BLOCK, Kind.LAMBDA, Kind.MATCH_ARM, Kind.CALL_EXPR, Kind.INDEX_EXPR, Kind.FUN_DECL]
+
+// The conditions of what is written at `offset`: of the innermost value,
+// call, index or operation there that has some. An arithmetic operation
+// tells its own only on its operator.
+internal fun proofsAt(a: Analysis, file: Int, offset: Int): List<FactEntry> {
+    let tree = a.files[file].tree
+    let token = tokenAt(tree, offset, false)
+    if token < 0 {
+        return []
+    }
+    let all = conditionsIn(a, file, tree.starts[token], tree.ends[token])
+    if all.isEmpty {
+        return all
+    }
+    var n = tree.parents[token]
+    let operation = if n >= 0 and tree.kinds[n] == Kind.BIN_EXPR then n else -1
+    while n >= 0 {
+        let here = n
+        let found = all.filter { c ->
+            c.start == tree.starts[here] and c.end == tree.ends[here] and (
+                c.kind != "overflow" or (
+                    operation >= 0 and c.start == tree.starts[
+                        operation
+                    ] and c.end == tree.ends[operation]
+                )
+            )
+        }
+        if not found.isEmpty or APART.contains(tree.kinds[n]) {
+            return found
+        }
+        n = tree.parents[n]
+    }
+    return []
+}
+
+// Whether `text` is code, and not what the compiler says in words.
+fun isCode(text: String): Bool =
+    not ["a ", "an ", "the call", "given by "].any({ w -> text.startsWith(w) })
+
+fun quoted(text: String): String = if isCode(text) then "`$text`" else text
+
+// What `text` has before the first `mark`, or all of it.
+fun before(text: String, mark: String): String {
+    let at = text.__find(mark, 0)
+    return if at < 0 then text else text.__slice(0, at)
+}
+
+// What `c` needs, as its hover says it.
+fun needed(c: FactEntry): String {
+    if c.kind == "overflow" {
+        return "a result that fits its type"
+    }
+    if c.kind == "type" {
+        return "a `${c.name}`, which meets `${c.needs}`"
+    }
+    if c.kind == "requires" or c.kind == "ensures" {
+        return "`${c.kind} ${c.needs}`"
+    }
+    if c.kind != "division" {
+        return quoted(c.needs)
+    }
+    // The one quotient that does not fit has a part of its own.
+    let divisor = before(c.needs, " != 0")
+    if divisor != c.needs and not divisor.contains(" or ") {
+        return quoted("$divisor != 0")
+    }
+    return if isCode(c.needs) then "a quotient that fits its type" else c.needs
+}
+
+// Whether `c` is proved, and the facts that decide it with their lines,
+// unless all of them are `shown` already.
+internal fun proofSaid(a: Analysis, c: FactEntry, shown: List<String>): String {
+    let needs = needed(c)
+    let all = c.facts.map { f -> "${quoted(f.0)} (line ${lineOf(a, c.file, f.1)})" }
+    let again = not all.isEmpty and all.all({ f -> shown.contains(f) })
+    let facts = all.join(", ")
+    if c.proved {
+        if again {
+            return "Proved by it, so not checked when the program runs: $needs."
+        }
+        let given = c.given
+        let why = match {
+            not all.isEmpty -> if given != null then facts else "from $facts"
+            given == null   -> "known while compiling"
+            given == ""     -> "given by the root package"
+            else            -> "given by package ${given ?? ""}"
+        }
+        return "Proved, so not checked when the program runs: $needs, $why."
+    }
+    let known = match {
+        again       -> ""
+        all.isEmpty -> " Nothing is known of it here."
+        else        -> " Known here: $facts."
+    }
+    let limit =
+        if c.limit == "" then "" else " The proof stopped at its limit of ${c.limit} (`dovy check --facts`)."
+    return "Checked when the program runs: $needs.$known$limit"
+}
+
+fun lineOf(a: Analysis, file: Int, at: Int): Int {
+    let text = a.files[file].text
+    return text.__slice(0, min(at, text.byteCount)).split("\n").count
+}
+
+// A condition shown inline: where, the text, and why.
+internal value ProofHint(internal at: Int, internal label: String, internal why: String)
+
+// The conditions of `s..e` that someone wrote and that are checked when the
+// program runs.
+internal fun proofHints(a: Analysis, file: Int, s: Int, e: Int): List<ProofHint> {
+    var out: List<ProofHint> = []
+    for c in conditionsIn(a, file, s, e) {
+        if c.proved or c.start < s or c.end > e {
+            continue
+        }
+        let what = match c.kind {
+            "requires" -> c.needs
+            "ensures"  -> "ensures ${c.needs}"
+            "type"     -> c.name
+            else       -> continue
+        }
+        let why = proofSaid(a, c, [])
+        var k = 0
+        while k < out.count and out[k].at != c.end {
+            k += 1
+        }
+        if k < out.count {
+            out[k] = ProofHint(c.end, "${out[k].label}, $what", "${out[k].why}\n\n$why")
+        } else {
+            out.add(ProofHint(c.end, "checked: $what", why))
+        }
+    }
+    return out
+}
+
+fun oneLine(text: String): String =
+    text.replace("\n", " ").replace("\t", " ").split(" ").filter({ w -> not w.trim().isEmpty }).map({ w -> w.trim() }).join(" ")
+
+// What `f` asks of its callers and promises them (32.2, 32.6), a line each:
+// its clauses, then the types of its parameters and of its result that have
+// a condition.
+internal fun contractOf(a: Analysis, f: Int): List<String> {
+    let program = a.program
+    var out: List<String> = []
+    for c in program.contracts[f] ?? [] {
+        out.add("${if c.ensures then "ensures" else "requires"} ${oneLine(c.text)}")
+    }
+    var conds: List<Int> = []
+    for i in 0..<program.funcs[f].params.count {
+        let c = program.paramConds[f * 4096 + i]
+        if c != null {
+            conds.add(c)
+        }
+    }
+    let given = program.retConds[f]
+    if given != null {
+        conds.add(given)
+    }
+    for i in conds {
+        let c = program.conds[i]
+        let line = "type ${c.name} = ${a.show(c.ty)} where ${oneLine(c.text)}"
+        if not out.contains(line) {
+            out.add(line)
+        }
+    }
+    return out
+}
+
+// How `t` is shown on hover: a function with what it asks of its callers
+// and promises them.
+internal fun describedWith(a: Analysis, t: Sym): String {
+    var out = a.describe(t)
+    var f = if t.kind == T_FUNC then t.a else -1
+    if t.kind == T_ADT and a.isCtorOf(a.program.adts[t.a].ctor, t.a) {
+        f = a.program.adts[t.a].ctor
+    }
+    if f < 0 {
+        return out
+    }
+    for l in contractOf(a, f) {
+        out = "$out\n${if l.startsWith("type ") then "" else "    "}$l"
+    }
+    return out
+}
+
+// A clause as its hover shows it: where it is written, its text, and where
+// the program proves it and checks it.
+internal value ClauseHover(internal start: Int, internal end: Int, internal text: String, internal met: String)
+
+// The clause of a function or the `where` of a type that is written at
+// `offset`.
+internal fun clauseAt(a: Analysis, file: Int, offset: Int): ClauseHover? {
+    let tree = a.files[file].tree
+    let node = conditionAround(tree, tokenAt(tree, min(offset + 1, tree.text.byteCount), true))
+    if node < 0 {
+        return null
+    }
+    let text = oneLine(tree.textOf(node))
+    let cut = text.__find(" ", 0)
+    if cut < 0 {
+        return null
+    }
+    let word = text.__slice(0, cut)
+    let needs = text.__slice(cut + 1, text.byteCount)
+    let name = tree.child(tree.parents[node], Kind.NAME)
+    if name < 0 {
+        return null
+    }
+    let what = if word == "where" then "value" else if word == "ensures" then "end" else "call"
+    var all: List<FactEntry> = []
+    if word == "where" {
+        let named = tree.textOf(name)
+        all = keptConditions(a, { c -> c.kind == "type" and c.name == named and c.needs == needs })
+    } else {
+        let func = funcNamedAt(a, file, tree.starts[name], tree.ends[name])
+        if func < 0 {
+            return null
+        }
+        all = keptConditions(a, { c ->
+            c.kind == word and c.needs == needs and (if word == "ensures" then sameFunc(a, c.func, func) else callsFunc(a, c, func))
+        })
+    }
+    let count = { n: Int -> "$n $what${if n == 1 then "" else "s"}" }
+    let checked = all.filter { c -> not c.proved }
+    let met = match {
+        all.isEmpty     -> "No $what of the program is held to it."
+        checked.isEmpty -> "Proved for ${count(all.count)}: never checked when the program runs."
+        else            -> {
+            var places = checked.take(MOST_NAMED).map { c ->
+                let at = lineOf(a, c.file, c.start)
+                if c.file == file then "line $at" else "${a.files[c.file].display}:$at"
+            }
+            if checked.count > MOST_NAMED {
+                places.add("...")
+            }
+            let proved = all.count - checked.count
+            let first = if proved == 0 then "" else "Proved for ${count(proved)}. "
+            "${first}Checked when the program runs for ${count(checked.count)}: ${places.join(", ")}."
+        }
+    }
+    return ClauseHover(tree.starts[node], tree.ends[node], text, met)
+}
+
+// Whether both are declared at the same place: the body of a function that
+// an annotation wraps is a function of its own.
+fun sameFunc(a: Analysis, f: Int, g: Int): Bool =
+    f == g or (f >= 0 and a.funcFile[f] == a.funcFile[g] and a.funcStart[f] == a.funcStart[g] and a.funcEnd[f] == a.funcEnd[g])
+
+// Whether the condition `c` is that of a call of `func`.
+fun callsFunc(a: Analysis, c: FactEntry, func: Int): Bool {
+    let b = a.body(c.func) ?? return false
+    return b.exprs.any { x -> x.kind == E_CALL and x.start == c.start and x.end == c.end and sameFunc(a, x.a, func) }
+}
+
+// The test to write before `c` for it to be proved, when what it needs is
+// said of names and numbers.
+internal fun testOfProof(a: Analysis, c: FactEntry): String? {
+    if c.kind == "requires" {
+        return askedByCall(a, c)
+    }
+    if c.kind == "index" and isCode(c.needs) and not c.needs.contains(" or ") {
+        // Each part says it of names, but those that are so of any.
+        let all = c.needs.split(" and ").filter { p -> p.chars().toList().any({ x -> x.isLetter }) }
+        return if all.isEmpty then null else all.join(" and ")
+    }
+    if c.kind == "division" {
+        let first = before(c.needs, " and ")
+        return if first.endsWith(" != 0") then first else null
+    }
+    return null
+}
+
+const CONDITION_KEPT: List<String> = ["and", "or", "not", "in", "is", "true", "false", "null"]
+
+// The clause `c` with the arguments of its call in place of the parameters.
+fun askedByCall(a: Analysis, c: FactEntry): String? {
+    let func = a.callee(c.file, c.start, c.end, -1, -1)
+    if func < 0 {
+        return null
+    }
+    let params = a.program.funcs[func].params.filter { p -> p.name != "self" }
+    let tree = a.files[c.file].tree
+    let call = nodeIn(a, c.file, c.start, c.end)
+    let list = if call < 0 then -1 else tree.child(call, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    var receiver: String? = null
+    let called = tree.nodes(call)
+    if not called.isEmpty and tree.kinds[called[0]] == Kind.FIELD_EXPR {
+        receiver = tree.textOf(tree.nodes(called[0])[0]).trim()
+    }
+    var args: Map<String, String> = [:]
+    var i = 0
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG {
+            continue
+        }
+        let named = tree.child(arg, Kind.NAME)
+        let parts = tree.nodes(arg)
+        if parts.isEmpty or (named < 0 and (i >= params.count or params[i].variadic)) {
+            return null
+        }
+        args[if named >= 0 then tree.textOf(named).trim() else params[i].name] = tree.textOf(parts[parts.count - 1]).trim()
+        i += 1
+    }
+    let text = c.needs
+    var out = StringBuilder()
+    var at = 0
+    var last = ""
+    while at < text.byteCount {
+        let x = text.__byte(at)
+        if x == 34 {
+            return null
+        }
+        if not namePart(x) {
+            out.append(text.__slice(at, at + 1))
+            at += 1
+            if x != 32 {
+                last = text.__slice(at - 1, at)
+            }
+            continue
+        }
+        var end = at
+        while end < text.byteCount and namePart(text.__byte(end)) {
+            end += 1
+        }
+        let word = text.__slice(at, end)
+        let isCalled = end < text.byteCount and text.__byte(end) == 40
+        let isKept =
+            (x >= 48 and x <= 57) or last == "." or last == "is" or CONDITION_KEPT.contains(word) or (isCalled and word != "old")
+        let isParam = last != "." and params.any({ p -> p.name == word })
+        if word == "self" or isParam {
+            let given = (if isParam then args[word] else receiver) ?? return null
+            if not isPlain(given) {
+                return null
+            }
+            out.append(given)
+        } else if isKept {
+            out.append(word)
+        } else {
+            return null
+        }
+        last = word
+        at = end
+    }
+    return out.build()
+}
+
+// Whether `text` is a name, `a.b`, or a number: what a test of it says is
+// known after it.
+fun isPlain(text: String): Bool {
+    let whole = if text.startsWith("-") then text.__slice(1, text.byteCount) else text
+    return whole.split(".").all { w -> not w.isEmpty and w.chars().toList().all({ c -> c.isLetter or c.isDigit or c == '_' }) }
+}
