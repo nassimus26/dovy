@@ -853,8 +853,12 @@ struct BodyCk<'a> {
     /// parameters, before a wrapped function's site, are those a
     /// component takes without declaring them (30.2).
     view_tail: usize,
-    /// The `@CallSite` arguments filled in this body so far.
-    call_sites: u64,
+    /// The `@CallSite` arguments filled in this body so far, per function
+    /// called.
+    call_sites: std::collections::HashMap<FuncId, u64>,
+    /// The variable each call in `decl` starts the value of, by where the
+    /// call starts.
+    binding_names: Option<std::collections::HashMap<u32, String>>,
     /// The function's declaration, read for the sites of its calls of
     /// wrapped components.
     decl: Option<SyntaxNode>,
@@ -972,7 +976,8 @@ impl<'a> BodyCk<'a> {
             c_varargs: false,
             arg_modes: Vec::new(),
             late_args: Vec::new(),
-            call_sites: 0,
+            call_sites: std::collections::HashMap::new(),
+            binding_names: None,
             decl: None,
             site_counts: None,
             loop_calls: None,
@@ -9893,8 +9898,9 @@ impl<'a> BodyCk<'a> {
     /// A `@CallSite` parameter left out of a call gets the call's site
     /// (13.2): a number that tells this call apart from every other call
     /// in the same function, the same each time the program is built.
-    /// It hashes the calling function's name with the count of such calls
-    /// before it in the body.
+    /// It hashes the calling function's name and the called one's with the
+    /// count of such calls before it in the body, so a call of another
+    /// function added before it does not move it (30.8).
     fn fill_call_sites(
         &mut self,
         func: FuncId,
@@ -9924,6 +9930,29 @@ impl<'a> BodyCk<'a> {
                     _ => String::new(),
                 };
                 let e = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+                written.push((i, e));
+                continue;
+            }
+            if !written.iter().any(|(k, _)| *k == i)
+                && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "BindingName")
+            {
+                if self.binding_names.is_none() {
+                    let mut out = std::collections::HashMap::new();
+                    for d in self.decl.iter().flat_map(|d| d.descendants()).filter(|d| d.kind() == LOCAL_DECL) {
+                        if let (Some(pat), Some(init)) = (d.first_child(), d.last_child())
+                            && pat.kind() == BIND_PAT
+                            && init.kind() == CALL_EXPR
+                            && let Some(name) =
+                                pat.descendants_with_tokens().filter_map(|t| t.into_token()).find(|t| t.kind() == IDENT)
+                        {
+                            out.insert(u32::from(init.text_range().start()), name.text().to_string());
+                        }
+                    }
+                    self.binding_names = Some(out);
+                }
+                let at = u32::from(range.start());
+                let name = self.binding_names.as_ref().and_then(|m| m.get(&at).cloned()).unwrap_or_default();
+                let e = self.alloc(ExprKind::Lit(Lit::Str(name)), Ty::Str, range);
                 written.push((i, e));
                 continue;
             }
@@ -9962,8 +9991,12 @@ impl<'a> BodyCk<'a> {
             for b in self.cx.hir.funcs[self.func.0 as usize].name.bytes() {
                 h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
             }
-            h = (h ^ self.call_sites).wrapping_mul(0x100_0000_01b3);
-            self.call_sites += 1;
+            for b in self.cx.hir.funcs[func.0 as usize].name.bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+            let k = self.call_sites.entry(func).or_default();
+            h = (h ^ *k).wrapping_mul(0x100_0000_01b3);
+            *k += 1;
             let e = self.alloc(ExprKind::Lit(Lit::Int(i128::from(h as i64))), Ty::INT, range);
             written.push((i, e));
         }

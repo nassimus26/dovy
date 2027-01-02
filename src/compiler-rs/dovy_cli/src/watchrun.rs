@@ -6,8 +6,9 @@
 //!
 //! - What is watched: every source file of the unit (the project's, its
 //!   dependencies' and the standard library's), `dovy.toml`, and the
-//!   files under `config/` and `migrations/`, read again four times a
-//!   second.
+//!   files under `config/` and `migrations/`. Their dates and those of
+//!   their folders are looked at twenty times a second, and all is read
+//!   again when one changed, and every few seconds in any case.
 //! - A change is built first. Only when the build succeeds is the running
 //!   program asked to end (`SIGTERM`, which `os.awaitShutdown` hears,
 //!   17.12), ended by force if it has not left after `GRACE`, and the new
@@ -22,9 +23,9 @@
 //!   (live reload, 30.8): `DOVY_UI_STATE` names a file beside the build
 //!   that the program saves its state to after each change and reads on
 //!   its first frame; it is emptied when the watch starts.
-//! - A change that only touches the bodies of functions is loaded into
-//!   the running program instead (30.8, [`crate::hot`]): a patch holding
-//!   the changed functions is built, and the program, told by the file
+//! - A change that the running program can take is loaded into it
+//!   instead (30.8, [`crate::hot`]): a patch holding what changed is
+//!   built, and not the program, and the program, told by the file
 //!   `DOVY_UI_HOT` names, loads it and answers. A program that does not
 //!   answer within `PATCHED` is restarted as above.
 //! - Ctrl-C reaches the program and `dovy` alike, through the terminal.
@@ -35,8 +36,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode};
 use std::time::{Duration, Instant};
 
-/// How often the files are read again.
-const EVERY: Duration = Duration::from_millis(250);
+/// How often the files are looked at.
+const EVERY: Duration = Duration::from_millis(50);
+
+/// How often they are read again although none looks changed.
+const ANYWAY: Duration = Duration::from_secs(5);
 
 /// How long a program asked to end has before it is ended by force.
 const GRACE: Duration = Duration::from_secs(5);
@@ -64,6 +68,7 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
     let mut running: Option<(Child, PathBuf)> = None;
     let mut ended = true;
     let mut round = 0usize;
+    let mut dates = Dates::default();
     loop {
         if let Some(signal) = asked::heard() {
             if let Some((child, live)) = &mut running {
@@ -73,14 +78,27 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
             let _ = std::fs::remove_dir_all(run_dir());
             return Ok(ExitCode::from(128 + signal as u8));
         }
-        let now = seen(one.path.as_deref(), &deps_options());
-        if last.as_ref() != Some(&now) {
+        let now = if last.is_none() || dates.changed() {
+            // What is being written is read once it is whole.
+            while dates.moved() {
+                dates.look();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let since = std::time::SystemTime::now();
+            let now = seen(one.path.as_deref(), &deps_options());
+            dates = Dates::of(&now, one.path.as_deref(), since);
+            Some(now).filter(|now| last.as_ref() != Some(now))
+        } else {
+            None
+        };
+        if let Some(now) = now {
             if let Ok((n, _)) = &now {
                 name.clone_from(n);
             }
             if last.is_some() {
                 eprintln!("[{name}] change seen, building");
             }
+            crate::hot::runs(running.is_some() && !ended);
             let built = match &now {
                 Ok(_) => build(&one, true),
                 Err(message) => Err(Failure::Message(message.clone())),
@@ -89,14 +107,14 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
             let built = match built {
                 Ok(outputs) if !ended && running.is_some() => match crate::hot::outcome() {
                     Some(crate::hot::Outcome::Nothing) => {
-                        crate::hot::settled(true);
+                        crate::hot::settled();
                         eprintln!("[{name}] nothing that runs changed");
                         last = Some(now);
                         continue;
                     }
                     Some(crate::hot::Outcome::Patch { lib, n, pairs }) => match patch(&outputs[0], &lib, n, &pairs) {
                         Ok(()) => {
-                            crate::hot::settled(true);
+                            crate::hot::settled();
                             let what = if pairs.len() == 1 { "function" } else { "functions" };
                             eprintln!("[{name}] reloaded: {} {what} replaced in the running program", pairs.len());
                             last = Some(now);
@@ -104,7 +122,9 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
                         }
                         Err(why) => {
                             eprintln!("[{name}] not reloaded ({why}); restarting");
-                            Ok(outputs)
+                            // Only the patch was built.
+                            crate::hot::runs(false);
+                            build(&one, true)
                         }
                     },
                     Some(crate::hot::Outcome::Restart(why)) => {
@@ -117,7 +137,7 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
             };
             match built {
                 Ok(outputs) => {
-                    crate::hot::settled(false);
+                    crate::hot::settled();
                     if let Some((child, live)) = &mut running {
                         stop(child);
                         let _ = std::fs::remove_file(live);
@@ -164,6 +184,64 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
     }
 }
 
+/// When each watched file, and each folder that holds one, was last
+/// written, and its size.
+struct Dates {
+    of: Vec<(PathBuf, Option<(std::time::SystemTime, u64)>)>,
+    read: Instant,
+    /// Whether one was written while they were read.
+    late: bool,
+}
+
+impl Default for Dates {
+    fn default() -> Dates {
+        Dates { of: Vec::new(), read: Instant::now(), late: false }
+    }
+}
+
+fn date(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    // A folder's date says what came to it or left.
+    Some((meta.modified().ok()?, if meta.is_dir() { 0 } else { meta.len() }))
+}
+
+impl Dates {
+    fn of(seen: &Seen, path: Option<&Path>, since: std::time::SystemTime) -> Dates {
+        let mut paths = std::collections::BTreeSet::new();
+        // A unit that did not load is read again at each turn.
+        let files = seen.as_ref().map(|(_, files)| files.as_slice()).unwrap_or_default();
+        for (file, _) in files {
+            paths.insert(file.clone());
+            paths.extend(file.parent().map(Path::to_path_buf));
+        }
+        let root = path.unwrap_or(Path::new("."));
+        paths.extend(["config", "migrations", "src", "dovy.toml"].map(|n| root.join(n)));
+        let of: Vec<_> = if files.is_empty() {
+            Vec::new()
+        } else {
+            paths.into_iter().map(|p| (date(&p), p)).map(|(d, p)| (p, d)).collect()
+        };
+        let now = std::time::SystemTime::now();
+        let late = of.iter().any(|(_, d)| d.is_some_and(|(t, _)| t >= since && t <= now));
+        Dates { of, read: Instant::now(), late }
+    }
+
+    fn changed(&self) -> bool {
+        self.of.is_empty() || self.late || self.read.elapsed() > ANYWAY || self.moved()
+    }
+
+    fn moved(&self) -> bool {
+        self.of.iter().any(|(p, d)| date(p) != *d)
+    }
+
+    fn look(&mut self) {
+        for (p, d) in &mut self.of {
+            *d = date(p);
+        }
+        self.read = Instant::now();
+    }
+}
+
 /// The unit's name and what it is made of, as it is on disk now.
 pub(crate) fn seen(path: Option<&Path>, deps: &project::DepOptions) -> Seen {
     let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), deps)?;
@@ -177,7 +255,9 @@ pub(crate) fn seen(path: Option<&Path>, deps: &project::DepOptions) -> Seen {
             read_under(&root.join(dir), &mut files);
         }
     }
-    Ok((unit.name, files))
+    let name = unit.name.clone();
+    crate::hot::keep(unit);
+    Ok((name, files))
 }
 
 /// Every file under `dir`, in order, with its contents.

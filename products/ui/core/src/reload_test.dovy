@@ -120,3 +120,75 @@ test "with DOVY_UI_STATE a window saves after each change and the next one start
     expect(second.find(byText("count 2"))).toFindOne()
     let _ = fs.remove(path)
 }
+
+// Code changed in place: a state added before and between the others, one
+// that changes its type, one taken away, and effects.
+shared class EditStep() {
+    var step: Int = 0
+    var appeared: Int = 0
+}
+
+lazy let edit = EditStep()
+
+@View
+fun InPlace() {
+    if edit.step == 1 {
+        let first = state("new")
+        onAppear { edit.appeared += 100 }
+        Text("first ${first.value}")
+    }
+    let count = state(0)
+    onAppear { edit.appeared += 1 }
+    if edit.step == 1 {
+        let extra = state(7)
+        Text("extra ${extra.value}")
+    }
+    let name = state("a")
+    Button("count ${count.value}", onClick = { count.value += 1 })
+    Button("name ${name.value}", onClick = { name.value += "b" })
+    key(3) {
+        if edit.step == 1 {
+            let inner = state(5)
+            Text("inner ${inner.value}")
+        }
+        let kept = state(0)
+        Button("kept ${kept.value}", onClick = { kept.value += 1 })
+    }
+    if edit.step == 0 {
+        let mode = state(1)
+        Button("mode ${mode.value}", onClick = { mode.value += 1 })
+    } else {
+        let mode = state("dark")
+        Text("mode ${mode.value}")
+    }
+}
+
+@Serial
+test "code changed in place finds its states by their names" {
+    edit.step = 0
+    edit.appeared = 0
+    let screen = render(width = 300, height = 400) { InPlace() }
+    screen.find(byText("count 0")).click()
+    screen.find(byText("count 1")).click()
+    screen.find(byText("name a")).click()
+    screen.find(byText("kept 0")).click()
+    screen.find(byText("mode 1")).click()
+    assert(edit.appeared == 1)
+    edit.step = 1
+    screen.window.hotPatched = 1
+    screen.window.runNewCode()
+    screen.window.frame()
+    expect(screen.find(byText("first new"))).toFindOne()
+    expect(screen.find(byText("extra 7"))).toFindOne()
+    expect(screen.find(byText("count 2"))).toFindOne()
+    expect(screen.find(byText("name ab"))).toFindOne()
+    expect(screen.find(byText("inner 5"))).toFindOne()
+    expect(screen.find(byText("kept 1"))).toFindOne()
+    expect(screen.find(byText("mode dark"))).toFindOne()
+    assert(screen.window.resetOnReload.count == 1)
+    // And it goes on as any component does.
+    screen.find(byText("count 2")).click()
+    expect(screen.find(byText("count 3"))).toFindOne()
+    expect(screen.find(byText("extra 7"))).toFindOne()
+    edit.step = 0
+}

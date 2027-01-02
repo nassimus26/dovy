@@ -8081,6 +8081,13 @@ pub annotation FunctionName on Parameter
 /// list or a block, which say nothing their value does not (13.2).
 pub annotation ArgumentText on Parameter
 
+/// A `String` parameter, with a default, that a call leaving it out fills
+/// with the name of the variable the call starts the value of:
+/// `let count = state(0)` gives `count`, and a call written anywhere else
+/// nothing (13.2). User interfaces find a state again by it when the
+/// program is changed while it runs (30.8).
+pub annotation BindingName on Parameter
+
 /// An annotation named in a call of `disabling` or `replacing`, as in
 /// `disabling(Timed) { ... }`: only the compiler makes one (13.6).
 pub value AnnotationName(internal name: String)

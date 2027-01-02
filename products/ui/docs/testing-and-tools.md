@@ -68,7 +68,11 @@ What Dovy-UI takes from Flutter's test APIs (`WidgetTester`, finders, matchers, 
 
 ## Live reload
 
-`dovy run --watch` builds the program again after each change and starts the new build in place of the old one. A Dovy-UI window keeps its state across that restart: each `state(...)` holding a number, a `Bool` or a `String` is saved under its identity (the path of call sites and keys of 30.2) after every change, and the new build takes the values back on its first frame, so adding a line or a component above a state does not move it. A state whose type changed starts again, and the window says which one, on standard error and in `window.resetOnReload`. `window.saveState()` and `window.restoreState(text)` do the same by hand, in tests for instance. The design's final form reloads only the changed functions into the running program, through the compiler's per-function machine-code reuse; until then the program restarts with its state.
+`dovy run --watch` puts each change into the running program when a file is saved. Changed and new functions, components, states, types and closures are loaded into it between two frames, and every component runs again with its state as it is: a counter keeps its count while the code around it changes. A state is found again by its component and by the name of the variable it is given to, `let count = state(0)`, so adding, moving or removing other states does not disturb it. One whose type changed starts again, and the window says which, on standard error and in `window.resetOnReload`.
+
+The program starts again when a change cannot be put into it: a type it already uses got other fields, or `main` itself changed, which has run already. The watch says why, and the window takes back each state that holds a number, a `Bool` or a `String`. `window.saveState()` and `window.restoreState(text)` do the same by hand, in tests for instance. A build with errors shows them and leaves the running program as it is.
+
+Linux, macOS and Windows load changes this way, except a program Microsoft's linker links on Windows, which starts again after each change.
 
 ## Previews
 

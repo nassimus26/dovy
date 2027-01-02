@@ -366,10 +366,19 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong>Live reload.</strong> <code>dovy run --watch</code> loads changed functions into the running application, keeping state, instead of restarting it.<details class="more"><summary>Read more</summary>
-<p>Each build is compared with the program that runs: when the types, method tables, type descriptors, globals and the signatures of the functions both have are the same, the functions whose bodies changed, and the new ones, are compiled alone, by the per-function code generation of 21.3, into a patch, a shared library the window loads between two frames; each old function is called through a slot of its own, which it reads first, and the patch's code is put in it, so a call site, a closure and a method table all reach the new code, and no code is written, which signed or read-only code pages (macOS, Windows) allow, and every component runs again with its state as it is.</p>
-<p>A function is matched across builds by its name, generated functions without the numbers that tell them apart, and its body by what it does, so a change elsewhere in its file does not patch it.</p>
-<p>Any other change restarts the program with its state saved and taken back by identity (30.2).</p>
+<li><strong>Live reload.</strong> <code>dovy run --watch</code> loads changed functions into the running application, keeping state, instead of restarting it. Each build is compared with the program that runs.<details class="more"><summary>Read more</summary>
+<p>The functions whose bodies changed, and the functions, types, method tables and globals that are new, are compiled alone, by the per-function code generation of 21.3, into a patch, a shared library the window loads between two frames; the program itself is not built again.</p>
+<p>Each old function is called through a slot of its own, which it reads first, and the patch's code is put in it, so a call site, a closure and a method table all reach the new code, and no code is written, which signed or read-only code pages (macOS, Windows) allow.</p>
+<p>Every component then runs again with its state as it is: a state is found by its component and the name of the variable it is given to (<code>@BindingName</code>, 13.2), so states may be added, moved and removed around it, and one whose type changed starts again and is named. Two builds number nothing alike, so each thing is matched by what it is:</p>
+<ul>
+<li>a function by its name and signature;</li>
+<li>a function the compiler made, such as a closure or the release of a type, by what it does;</li>
+<li>a type descriptor and a method table by what they hold;</li>
+<li>a <code>lazy let</code> by its name and its initializer, so one whose initializer changed is computed again.</li>
+</ul>
+<p>A closure that lives on is replaced when it captures the same variables. A change elsewhere in a function's file does not patch it.</p>
+<p>The program restarts, with its state saved and taken back by the same names, when a type it uses has other fields, other methods in its table or other cases, and when what runs once at its start changed, <code>main</code> itself for one.</p>
+<p>A watch's builds check again only the bodies a change touched (21.3).</p>
 <p>Patches are loaded on Linux, on macOS and on Windows, where the program exports its symbols and each patch, a DLL, imports them from it by the name the program runs under: its code reaches the program's data by MinGW's relocations (<code>windows-*-gnu</code>), or through the import pointers MSVC's linker makes (<code>windows-x64</code>, <code>windows-arm64</code>).</p>
 <p>A program that Microsoft's own linker links, on Windows, is started again after each change instead: that linker does not yet read all the names a patch needs.</p>
 <p><code>dovy run --watch --target T</code> runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.</p>

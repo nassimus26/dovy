@@ -164,12 +164,14 @@ dovy test --record                        # use the application and get the test
 <p>What Dovy-UI takes from Flutter's test APIs (<code>WidgetTester</code>, finders, matchers, <code>integration_test</code>, golden files, the accessibility guidelines and Patrol) is listed in <a href="../spec/30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12 of the specification</a>.</p>
 <p>, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</p>
 <h2 id="live-reload">Live reload</h2>
-<p><code>dovy run --watch</code> builds the program again after each change and starts the new build in place of the old one.</p>
+<p><code>dovy run --watch</code> puts each change into the running program when a file is saved.</p>
 <details class="more"><summary>Read more</summary>
-<p>A Dovy-UI window keeps its state across that restart: each <code>state(...)</code> holding a number, a <code>Bool</code> or a <code>String</code> is saved under its identity (the path of call sites and keys of 30.2) after every change, and the new build takes the values back on its first frame, so adding a line or a component above a state does not move it.</p>
-<p>A state whose type changed starts again, and the window says which one, on standard error and in <code>window.resetOnReload</code>. <code>window.saveState()</code> and <code>window.restoreState(text)</code> do the same by hand, in tests for instance.</p>
-<p>The design's final form reloads only the changed functions into the running program, through the compiler's per-function machine-code reuse; until then the program restarts with its state.</p>
+<p>Changed and new functions, components, states, types and closures are loaded into it between two frames, and every component runs again with its state as it is: a counter keeps its count while the code around it changes.</p>
+<p>A state is found again by its component and by the name of the variable it is given to, <code>let count = state(0)</code>, so adding, moving or removing other states does not disturb it.</p>
+<p>One whose type changed starts again, and the window says which, on standard error and in <code>window.resetOnReload</code>.</p>
 </details>
+<p>The program starts again when a change cannot be put into it: a type it already uses got other fields, or <code>main</code> itself changed, which has run already. The watch says why, and the window takes back each state that holds a number, a <code>Bool</code> or a <code>String</code>. <code>window.saveState()</code> and <code>window.restoreState(text)</code> do the same by hand, in tests for instance. A build with errors shows them and leaves the running program as it is.</p>
+<p>Linux, macOS and Windows load changes this way, except a program Microsoft's linker links on Windows, which starts again after each change.</p>
 <h2 id="previews">Previews</h2>
 <p>A function marked <code>@Preview</code> shows a component at a size, in a theme, under touch, at a text size or right to left: <code>@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)</code>.</p>
 <details class="more"><summary>Read more</summary>

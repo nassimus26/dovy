@@ -110,7 +110,7 @@ extend Window {
         }
         let path = hotPath ?? return false
         let now = Instant.now()
-        if now - hotLookedAt < 200ms {
+        if now - hotLookedAt < 40ms {
             return false
         }
         hotLookedAt = now
@@ -133,11 +133,7 @@ extend Window {
         match loadPatch(self, head[1], n, pairs) {
             Ok(_) -> {
                 hotPatched += pairs.count
-                for (i, s) in scopes.indexed() {
-                    if s != null and s.alive {
-                        markDirty(u32(i))
-                    }
-                }
+                self.runNewCode()
                 let _ = fs.writeText(done, "$n ok\n")
                 return true
             }

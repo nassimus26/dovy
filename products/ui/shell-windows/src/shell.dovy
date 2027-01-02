@@ -332,7 +332,7 @@ pub class AppWindow(internal var ui: Window) {
         }
         unsafe {
             // A watched window looks for patches while it waits.
-            let most = if ui.hotWatched and d > 200ms then 200ms else d
+            let most = if ui.hotWatched and d > 50ms then 50ms else d
             MsgWaitForMultipleObjects(0, null, 0, u32((most.nanos + 999999) / 1000000), QS_ALLINPUT)
         }
     }

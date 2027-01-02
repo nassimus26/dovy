@@ -726,6 +726,7 @@ dependencies = [
  "flate2",
  "libc",
  "object",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",

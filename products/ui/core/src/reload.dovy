@@ -3,8 +3,9 @@
 
 // Live reload (30.8): the state of a window kept across a rebuild of the
 // program. Each `state(...)` of a plain value (a number, a `Bool`, a
-// `String`) is saved under its identity, the path of call sites and keys
-// that 30.2 gives it, so adding a line or a component above it does not
+// `String`) is saved under its component's identity, the path of call
+// sites and keys that 30.2 gives it, and the name of the variable it is
+// given to, so adding a line, a state or a component above it does not
 // move it. The program built again takes the saved values back: at once
 // for the components already shown, and when one appears for the others.
 // A state whose type changed starts again, and is named in
@@ -15,7 +16,61 @@
 import fs
 import os
 
+extend Scope {
+    // What the state in slot `i` is saved under: its name, with its count
+    // among those of that name when it is not the first.
+    internal fun savedName(i: Int): String {
+        let label = labels[i]
+        var n = 0
+        for k in 0..<i {
+            if labels[k] == label {
+                n += 1
+            }
+        }
+        return if n == 0 then "$identity:$label" else "$identity:$label#$n"
+    }
+}
+
 extend Window {
+    // The program's code changed in place (hotpatch.dovy): every component
+    // runs again, and finds its slots by their names.
+    internal fun runNewCode() {
+        for (i, sc) in scopes.indexed() {
+            if sc == null or not sc.alive {
+                continue
+            }
+            sc.before.addAll(sc.slots)
+            sc.beforeLabels.addAll(sc.labels)
+            sc.slots = []
+            sc.labels = []
+            sc.reloading = true
+            markDirty(u32(i))
+        }
+    }
+
+    // The component has run with its new code: the slots it did not take
+    // back are gone. A state whose type changed is named, as it starts
+    // again.
+    internal fun endReload(sc: Scope) {
+        for (i, slot) in sc.before.indexed() {
+            let label = sc.beforeLabels[i]
+            if label == "" or not slot.isState() {
+                continue
+            }
+            for (k, now) in sc.slots.indexed() {
+                if sc.labels[k] == label and now.isState() and now.reloadType() != slot.reloadType() {
+                    let note = "the state `$label` of `${sc.name}` held `${slot.reloadType()}` and now holds `${now.reloadType()}`, so it starts again"
+                    resetOnReload.add(note)
+                    printError("live reload: $note")
+                    break
+                }
+            }
+        }
+        sc.reloading = false
+        sc.before = []
+        sc.beforeLabels = []
+    }
+
     /// The window's state as text, one line per state of a plain value:
     /// its identity, its type, its value as JSON and the component's name.
     pub fun saveState(): String {
@@ -31,7 +86,7 @@ extend Window {
             for (i, slot) in sc.slots.indexed() {
                 let saved = slot.reloadText()
                 if saved != null {
-                    out.append("${sc.identity}:$i\t${saved.0}\t${saved.1}\t${sc.name}\n")
+                    out.append("${sc.savedName(i)}\t${saved.0}\t${saved.1}\t${sc.name}\n")
                 }
             }
             for (k, slot) in sc.keyed {
@@ -64,7 +119,7 @@ extend Window {
                 continue
             }
             for (i, slot) in sc.slots.indexed() {
-                self.reloadSlot("${sc.identity}:$i", slot, sc.name)
+                self.reloadSlot(sc.savedName(i), slot, sc.name)
             }
             for (k, slot) in sc.keyed {
                 self.reloadSlot("${sc.identity}:k$k", slot, sc.name)
@@ -78,7 +133,7 @@ extend Window {
             return
         }
         let sc = scopeAt(at.scope)
-        let key = if at.index >= 0 then "${sc.identity}:${at.index}" else "${sc.identity}:k${at.key}"
+        let key = if at.index >= 0 then sc.savedName(at.index) else "${sc.identity}:k${at.key}"
         self.reloadSlot(key, slot, sc.name)
     }
 
