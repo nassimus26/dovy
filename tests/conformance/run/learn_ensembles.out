@@ -1,0 +1,40 @@
+tree, importances ok
+tree by entropy ok
+tree by entropy, importances ok
+tree, balanced ok
+regression tree, importances ok
+GradientBoostingRegressor ok
+GradientBoostingRegressor, importances ok
+GradientBoostingRegressor, Huber ok
+GradientBoostingRegressor, absolute error ok
+GradientBoostingRegressor, quantile ok
+GradientBoostingClassifier ok
+GradientBoostingClassifier, two classes ok
+HistGradientBoostingRegressor ok
+HistGradientBoostingRegressor, missing values ok
+HistGradientBoostingClassifier ok
+HistGradientBoostingClassifier, two classes ok
+HistGradientBoostingRegressor, more than 255 values ok
+stopped early: true true
+AdaBoostClassifier ok
+AdaBoostClassifier, weights ok
+AdaBoostClassifier, probabilities ok
+AdaBoostClassifier, two classes ok
+AdaBoostClassifier, two classes, probabilities ok
+AdaBoostRegressor true
+ExtraTreesClassifier true 4
+ExtraTreesRegressor true
+RandomForestRegressor true
+BaggingClassifier true
+BaggingRegressor true
+IsolationForest true [-1]
+VotingClassifier true
+VotingClassifier, soft ok
+VotingRegressor ok
+StackingClassifier ok
+StackingClassifier, two classes ok
+StackingRegressor ok
+OneVsRestClassifier ok
+true
+OneVsOneClassifier ok
+true
