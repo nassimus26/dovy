@@ -336,7 +336,8 @@ impl Server {
             return self.handle(message);
         }
         let now = match method {
-            "initialize" | "shutdown" | "textDocument/documentSymbol" | "textDocument/formatting" => true,
+            "initialize" | "shutdown" | "textDocument/documentSymbol" => true,
+            "textDocument/formatting" | "textDocument/rangeFormatting" => true,
             "textDocument/foldingRange" | "textDocument/selectionRange" => true,
             "textDocument/completion" => match self.completion_meanwhile(params) {
                 Some(result) => {
@@ -632,6 +633,7 @@ impl Server {
                         "workspaceSymbolProvider": true,
                         "renameProvider": { "prepareProvider": true },
                         "documentFormattingProvider": true,
+                        "documentRangeFormattingProvider": true,
                         "completionProvider": { "triggerCharacters": [".", "@"] },
                         "foldingRangeProvider": true,
                         "selectionRangeProvider": true,
@@ -674,7 +676,7 @@ impl Server {
             "workspace/symbol" => self.workspace_symbols(params),
             "textDocument/prepareRename" => self.prepare_rename(params),
             "textDocument/rename" => self.rename(params),
-            "textDocument/formatting" => self.format(params),
+            "textDocument/formatting" | "textDocument/rangeFormatting" => self.format(params),
             "textDocument/completion" => self.completion(params),
             "textDocument/foldingRange" => Ok(self.folding_ranges(params)),
             "textDocument/selectionRange" => Ok(self.selection_ranges(params)),
@@ -1695,11 +1697,27 @@ impl Server {
         if out == doc.text {
             return Ok(json!([]));
         }
+        // Of a selection, the lines it touches.
+        let (start, end, text) = match params.get("range") {
+            Some(r) => {
+                let at = |which: &str, part: &str| r[which][part].as_u64().unwrap_or(0) as usize;
+                let (first, mut last) = (at("start", "line"), at("end", "line"));
+                if last > first && at("end", "character") == 0 {
+                    last -= 1;
+                }
+                match ranges::formatted(&doc.text, &out, first, last) {
+                    Some(found) if doc.text[found.0..found.1] != found.2 => found,
+                    _ => return Ok(json!([])),
+                }
+            }
+            None => (0, doc.text.len(), out),
+        };
         let ix = LineIndex::new(&doc.text);
-        let (el, ec) = ix.position(&doc.text, doc.text.len(), self.enc);
+        let (sl, sc) = ix.position(&doc.text, start, self.enc);
+        let (el, ec) = ix.position(&doc.text, end, self.enc);
         Ok(json!([{
-            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": el, "character": ec } },
-            "newText": out,
+            "range": { "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } },
+            "newText": text,
         }]))
     }
 

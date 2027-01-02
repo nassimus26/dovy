@@ -371,7 +371,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 send(jobj([("jsonrpc", jstr("2.0")), ("id", id), ("result", result)]))
                 return -1
             }
-        } else if ["initialize", "shutdown", "textDocument/documentSymbol", "textDocument/formatting", "textDocument/foldingRange", "textDocument/selectionRange"].contains(method) {
+        } else if ["initialize", "shutdown", "textDocument/documentSymbol", "textDocument/formatting", "textDocument/rangeFormatting", "textDocument/foldingRange", "textDocument/selectionRange"].contains(method) {
             return handle(message)
         }
         waiting.add(message)
@@ -609,6 +609,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 ("workspaceSymbolProvider", jbool(true)),
                 ("renameProvider", jobj([("prepareProvider", jbool(true))])),
                 ("documentFormattingProvider", jbool(true)),
+                ("documentRangeFormattingProvider", jbool(true)),
                 ("completionProvider", jobj([("triggerCharacters", jstrs([".", "@"]))])),
                 ("foldingRangeProvider", jbool(true)),
                 ("selectionRangeProvider", jbool(true)),
@@ -643,6 +644,7 @@ internal class Server(internal std: String, internal prelude: String) {
             "textDocument/prepareRename"        -> prepareRename(params)
             "textDocument/rename"               -> rename(params)
             "textDocument/formatting"           -> formatting(params)
+            "textDocument/rangeFormatting"      -> formatting(params)
             "textDocument/completion"           -> completion(params)
             "textDocument/foldingRange"         -> foldingRanges(params)
             "textDocument/selectionRange"       -> selectionRanges(params)
@@ -1893,10 +1895,31 @@ internal class Server(internal std: String, internal prelude: String) {
         if out == doc.text {
             return replied(jarr([]))
         }
+        // Of a selection, the lines it touches.
+        var start = 0
+        var end = doc.text.byteCount
+        var text = out
+        let selected = params.get("range")
+        if selected != null {
+            let first = asInt(jget(selected.get("start"), "line")) ?? 0
+            let to = selected.get("end")
+            var last = asInt(jget(to, "line")) ?? 0
+            if last > first and (asInt(jget(to, "character")) ?? 0) == 0 {
+                last -= 1
+            }
+            let found = formattedLines(doc.text, out, first, last) ?? return replied(jarr([]))
+            if doc.text.__slice(found.0, found.1) == found.2 {
+                return replied(jarr([]))
+            }
+            start = found.0
+            end = found.1
+            text = found.2
+        }
         let ix = lineIndex(doc.text)
-        let end = ix.position(doc.text.byteCount, utf8)
-        let range = jobj([("start", jobj([("line", jint(0)), ("character", jint(0))])), ("end", jobj([("line", jint(end.0)), ("character", jint(end.1))]))])
-        return replied(jarr([jobj([("range", range), ("newText", jstr(out))])]))
+        let s = ix.position(start, utf8)
+        let e = ix.position(end, utf8)
+        let range = jobj([("start", jobj([("line", jint(s.0)), ("character", jint(s.1))])), ("end", jobj([("line", jint(e.0)), ("character", jint(e.1))]))])
+        return replied(jarr([jobj([("range", range), ("newText", jstr(text))])]))
     }
 
     internal fun documentSymbols(params: JsonValue): Reply {
