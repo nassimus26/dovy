@@ -1,0 +1,142 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The program's diagnostics over the network (chapter 20.6): what `dovy
+// monitor` and `dovy profile` read on the same machine, for
+// `dovy monitor --remote https://host:9370` on another. Off unless the
+// program calls `serve`, and never open to all: a client shows a token or a
+// certificate, and only this machine is answered without TLS.
+
+import crypto
+import http.{HttpError, HttpErrorKind, Listening, Request, Response, Router, Server}
+import net.tls.{TlsServerConfig}
+import time.{Instant}
+
+// The fewest bytes of a token.
+const SHORTEST: Int = 16
+// How long a recording goes on that no tool asks about any more.
+const LEFT_ALONE: Duration = 30s
+
+// What the endpoint was asked last, to end what a tool that is gone left.
+shared class Recordings() {
+    var running: List<String> = []
+    var asked = Instant.now()
+
+    internal fun heard(words: List<String>) {
+        asked = Instant.now()
+        if words.count > 1 {
+            running = running.filter { it != words[0] }
+            if words[1] == "start" {
+                running.add(words[0])
+            }
+        }
+    }
+
+    // Those to end, each given once.
+    internal fun abandoned(): List<String> {
+        if running.isEmpty or Instant.now() - asked < LEFT_ALONE {
+            return []
+        }
+        let out = running
+        running = []
+        return out
+    }
+}
+
+// The endpoint, listening: `serve` answers until the program ends or
+// `close`.
+pub shared class Endpoint(
+    listening: Listening,
+    router: Router,
+    recordings: Recordings,
+) : Closeable {
+    pub get port: Int = listening.port
+
+    pub fun serve(): Result<Unit, HttpError> {
+        let (all, l, r) = (recordings, listening, router)
+        let scope = TaskScope()
+        scope.every(5s) {
+            for what in all.abandoned() {
+                _ = ask("$what stop")
+            }
+        }
+        let done = l.serve(r)
+        scope.close()
+        return done
+    }
+
+    pub fun close() {
+        listening.close()
+    }
+}
+
+// Listens on `host` and `port`, 0 for a free one. `token` is what a tool
+// sends, 16 bytes or more; `tls` the certificate of this program and, with
+// `clients`, who signs those of the tools. One of the two must say who may
+// ask, and without `tls` only this machine is listened to.
+pub fun bind(
+    port: Int = 9370,
+    host: String = "0.0.0.0",
+    token: String? = null,
+    tls: TlsServerConfig? = null,
+): Result<Endpoint, HttpError> {
+    if token != null and token.byteCount < SHORTEST {
+        return Err(
+            HttpError(
+                HttpErrorKind.Unsupported,
+                "the token of the diagnostics endpoint has fewer than $SHORTEST bytes",
+            ),
+        )
+    }
+    if token == null and tls?.clients == null {
+        return Err(
+            HttpError(
+                HttpErrorKind.Unsupported,
+                "the diagnostics endpoint needs a `token`, or `tls` with `clients`",
+            ),
+        )
+    }
+    if tls == null and host != "127.0.0.1" and host != "localhost" and host != "::1" {
+        return Err(
+            HttpError(
+                HttpErrorKind.Unsupported,
+                "the diagnostics endpoint needs `tls` to listen on $host: without it, only 127.0.0.1",
+            ),
+        )
+    }
+    let recordings = Recordings()
+    let router = Router().post("/ask") { r -> answer(r, token, recordings) }
+    let listening = Server(host = host, port = port, workers = 4, maxBody = 1024, tls = tls).bind()?
+    return Ok(Endpoint(listening, router, recordings))
+}
+
+// `bind`, then answers until the program ends: for a task of its own.
+pub fun serve(port: Int = 9370, host: String = "0.0.0.0", token: String? = null, tls: TlsServerConfig? = null): Result<Unit, HttpError> {
+    let endpoint = bind(port, host, token, tls)?
+    return endpoint.serve()
+}
+
+fun answer(r: Request, token: String?, recordings: Recordings): Response {
+    if token != null {
+        let sent = r.headers.get("Authorization") ?? ""
+        // Compared as digests: neither the time nor the length tells how
+        // near a guess is.
+        if not crypto.equal(crypto.sha256(sent.bytes()), crypto.sha256("Bearer $token".bytes())) {
+            return Response.text("the token is missing or wrong", status = 401)
+        }
+    }
+    let request = (r.bodyText().ok() ?? "").trim()
+    if request.contains("\n") {
+        return Response.text("one request at a time", status = 400)
+    }
+    let words = request.split(" ").filter { not it.isEmpty }
+    let text = ask(request)
+    // One that was refused belongs to somebody else.
+    if words.count < 2 or not text.startsWith("!") {
+        recordings.heard(words)
+    }
+    return Response.text(text)
+}
+
+// What the runtime answers to a tool.
+fun ask(request: String): String = __fs(83, request, "")

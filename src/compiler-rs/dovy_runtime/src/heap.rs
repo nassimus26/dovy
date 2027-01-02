@@ -88,7 +88,7 @@ impl<T: Copy> List<T> {
         if self.ptr.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(self.ptr, self.len) } }
     }
 
-    fn all_mut(&mut self) -> &mut [T] {
+    pub(crate) fn all_mut(&mut self) -> &mut [T] {
         // SAFETY: as above.
         if self.ptr.is_null() { &mut [] } else { unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) } }
     }

@@ -4,6 +4,8 @@
 // The running Dovy programs, and the connection to one.
 
 import fs
+import http.{Client, Headers}
+import net.tls.{TlsConfig, TlsIdentity, TrustStore}
 import net.{TcpStream, StreamReader}
 import os
 
@@ -129,39 +131,134 @@ fun has(bytes: Bytes, part: Bytes): Bool {
     return false
 }
 
-// A connection to the runtime of a program.
-pub class Attached(pub pid: Int, stream: TcpStream) {
-    let reader: StreamReader = stream.reader()
+// A program that serves its diagnostics over the network (`diagnostics` of
+// the standard library): its address, and who this tool is to it.
+pub value Remote(pub url: String, token: String, tls: TlsConfig) {
+    pub fun client(): Client = Client(tls)
 
-    // Sends a request and gives its answer.
-    pub fun ask(request: String): Result<String, any Error> {
-        stream.writeLine(request)?
-        let head = reader.readLine()? ?? return Err(ToolError("process $pid has ended"))
+    // A request, and its answer.
+    pub fun send(client: Client, request: String): Result<String, any Error> {
+        let headers =
+            if token.isEmpty { Headers() } else { Headers().with("Authorization", "Bearer $token") }
+        let r = client.send(
+            "POST",
+            "${if url.endsWith("/") { url.dropLast(1) } else { url }}/ask",
+            request.bytes(),
+            headers,
+        )?
+        let text = r.bodyText()?
+        return if r.status == 200 { Ok(text) } else if r.status == 401 {
+            Err(ToolError("$url refuses the token"))
+        } else {
+            Err(ToolError("$url answers ${r.status}: ${text.trim()}"))
+        }
+    }
+}
+
+// The program a command is about: a process of this machine, or a remote one.
+pub value Target(pub pid: Int, pub remote: Remote?) {
+    pub get name: String {
+        let r = remote
+        return if r == null { "process $pid" } else { r.url }
+    }
+
+    // Its name in that of a file.
+    pub get short: String {
+        let r = remote ?? return "$pid"
+        let host = r.url.split("://").last ?? ""
+        return (host.split("/").first ?? "").replace(":", "-").replace("[", "").replace("]", "")
+    }
+
+    pub fun open(): Result<Attached, any Error> {
+        let r = remote
+        return if r == null { attach(pid) } else { Ok(Attached(name, null, r)) }
+    }
+}
+
+// The program at `url`, with what the command line says of it.
+pub fun remoteOf(
+    url: String,
+    token: String,
+    roots: String?,
+    certificate: String?,
+    key: String?,
+): Result<Remote, any Error> {
+    if not (url.startsWith("https://") or url.startsWith("http://")) {
+        return Err(ToolError("--remote takes an address such as https://host:9370, not `$url`"))
+    }
+    if url.startsWith("http://") {
+        let host = url.drop(7)
+        if not (
+            host.startsWith("127.0.0.1") or host.startsWith("localhost") or host.startsWith("[::1]")
+        ) {
+            return Err(
+                ToolError(
+                    "--remote takes http:// for this machine only, where the token does not cross a network: use https://",
+                ),
+            )
+        }
+    }
+    var tls = TlsConfig(roots = if roots == null { null } else { TrustStore.fromPem(fs.readText(roots)?) })
+    if certificate != null or key != null {
+        if certificate == null or key == null {
+            return Err(ToolError("--cert and --key go together"))
+        }
+        tls = match TlsIdentity.fromPem(fs.readText(certificate)?, fs.readText(key)?) {
+            Ok(i)  -> tls.copy(certificate = i)
+            Err(e) -> return Err(ToolError("$certificate: $e"))
+        }
+    }
+    return Ok(Remote(url, token, tls))
+}
+
+// A connection to the runtime of a program.
+pub class Attached(pub name: String, stream: TcpStream?, remote: Remote? = null) {
+    let reader: StreamReader? = stream?.reader()
+    let client: Client? = remote?.client()
+
+    // What the program answers to `request`.
+    fun exchange(request: String): Result<String, any Error> {
+        let (far, over) = (remote, client)
+        if far != null and over != null {
+            return far.send(over, request)
+        }
+        let (near, lines) = (stream, reader)
+        if near == null or lines == null {
+            return Err(ToolError("$name is not connected"))
+        }
+        near.writeLine(request)?
+        let head = lines.readLine()? ?? return Err(ToolError("$name has ended"))
         let count = head.trim().toInt() ?? return Err(
-            ToolError("process $pid gave an answer this version does not know"),
+            ToolError("$name gave an answer this version does not know"),
         )
         let body = ByteBuffer()
         while body.count < count {
-            let part = reader.read(count - body.count)?
+            let part = lines.read(count - body.count)?
             if part.isEmpty {
-                return Err(ToolError("process $pid has ended"))
+                return Err(ToolError("$name has ended"))
             }
             body.addBytes(part)
         }
-        let text = __string(body.toBytes().toList())
+        return Ok(__string(body.toBytes().toList()))
+    }
+
+    // Sends a request and gives its answer.
+    pub fun ask(request: String): Result<String, any Error> {
+        let text = exchange(request)?
         if text == "?" {
             return Err(
-                ToolError("process $pid was built with a Dovy that does not know `$request`"),
+                ToolError("$name was built with a Dovy that does not know `$request`"),
             )
         }
         if text.startsWith("!") {
-            return Err(ToolError("process $pid: ${text.drop(1).trim()}"))
+            return Err(ToolError("$name: ${text.drop(1).trim()}"))
         }
         return Ok(text)
     }
 
     pub fun close() {
-        stream.close()
+        stream?.close()
+        client?.close()
     }
 }
 
@@ -184,7 +281,7 @@ fun sweep(dir: String) {
 // The program `pid`, if it listens already.
 pub fun listening(pid: Int): Attached? {
     let stream = TcpStream.connectUnix(socketOf(pid)).ok() ?? return null
-    return Attached(pid, stream)
+    return Attached("process $pid", stream)
 }
 
 // Attaches to the program `pid`: leaves word that a tool wants its socket,
@@ -217,7 +314,7 @@ pub fun attach(pid: Int): Result<Attached, any Error> {
         }
         let stream = TcpStream.connectUnix(socket).ok()
         if stream != null {
-            return Ok(Attached(pid, stream))
+            return Ok(Attached("process $pid", stream))
         }
     }
     let _ = fs.remove("$dir/$pid.attach")

@@ -128,6 +128,11 @@ fn a_running_program_is_watched_and_profiled() {
     ok(&["monitor"], &[&pid, "watched"]);
     ok(&["monitor", &pid, "--once"], &["Processor", "3 live", "3 carriers"]);
     ok(&["monitor", &pid, "--stacks"], &["main (", "(sleeping)", "watched.dovy:"]);
+    // Each fiber under the one that started it, and nothing else.
+    let text =
+        ok(&["monitor", &pid, "--tasks"], &["4 fibers", "main (running)", "\n  fiber ", "(sleeping)  main.<lambda:"]);
+    assert!(text.contains(" hot (watched.dovy:") || text.contains(" build (watched.dovy:"), "{text}");
+    ok(&["monitor", &pid, "--memory"], &["Item", "List<Item>"]);
     let recording = tmp.join("watched.dovyrec");
     let recording = recording.to_str().unwrap();
     let text = ok(&["profile", "cpu", &pid, "--for", "1s", "-o", recording], &["hot", "Box.slow", "samples"]);
@@ -135,6 +140,10 @@ fn a_running_program_is_watched_and_profiled() {
     assert!(first.iter().any(|l| l.ends_with(" hot")), "`hot` is not among the first two: {text}");
     assert!(first.iter().any(|l| l.ends_with(" Box.slow")), "`Box.slow` is not among the first two: {text}");
     ok(&["profile", "show", recording], &["hot"]);
+    ok(
+        &["profile", "show", recording, "--source", tmp.to_str().unwrap()],
+        &["watched.dovy: ", "  for i in 0..<3000000 {", "1103515245"],
+    );
     let folded = tmp.join("watched.folded");
     ok(&["profile", "export", recording, "--format", "folded", "-o", folded.to_str().unwrap()], &[]);
     assert!(std::fs::read_to_string(folded).unwrap().contains("main;hot "));
@@ -179,6 +188,108 @@ fn a_running_program_is_watched_and_profiled() {
     let (done, text) = run(&["monitor", &pid, "--once"]);
     assert!(!done && text.contains("does not answer"), "{text}");
     assert!(closed.0.try_wait().unwrap().is_none(), "attaching ended the program");
+}
+
+/// A program that serves its diagnostics over the network.
+const SERVES: &str = r#"import diagnostics
+import fs
+import net.tls.{TlsServerConfig, TrustStore}
+
+fun hot(n: Int): Int {
+    var x = n
+    for i in 0..<3000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun main(args: List<String>) {
+    let token = "0123456789abcdef"
+    print(diagnostics.bind(host = "127.0.0.1", token = "short").err()?.message ?? "open")
+    print(diagnostics.bind(host = "127.0.0.1").err()?.message ?? "open")
+    print(diagnostics.bind(token = token).err()?.message ?? "open")
+    let plain = diagnostics.bind(port = 0, host = "127.0.0.1", token = token).ok() ?? fail("not made")
+    let pem = { name: String -> fs.readText("${args[0]}/$name.pem").ok() ?? fail("not made") }
+    let tls = TlsServerConfig.fromPem(pem("server"), pem("server-key")).ok() ?? fail("not made")
+    let secure = diagnostics.bind(port = 0, tls = tls.copy(clients = TrustStore.fromPem(pem("ca")))).ok() ?? fail("not made")
+    async { _ = plain.serve() }
+    async { _ = secure.serve() }
+    print("${plain.port} ${secure.port}")
+    var s = 0
+    while s >= 0 {
+        s = hot(s % 7)
+        sleep(1ms)
+    }
+}
+"#;
+
+fn openssl(dir: &Path, args: &str) {
+    let out = Command::new("openssl").current_dir(dir).args(args.split(' ')).output().unwrap();
+    assert!(out.status.success(), "openssl {args}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A certificate `NAME.pem` with its key, signed by `ca.pem` unless it is it.
+fn certificate(dir: &Path, name: &str, extensions: &str) {
+    openssl(dir, &format!("ecparam -name prime256v1 -genkey -noout -out {name}-ec.pem"));
+    openssl(dir, &format!("pkcs8 -topk8 -nocrypt -in {name}-ec.pem -out {name}-key.pem"));
+    std::fs::write(
+        dir.join("req.cnf"),
+        "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=dovy-test\n".replace("dovy-test", &format!("dovy-{name}")),
+    )
+    .unwrap();
+    std::fs::write(dir.join("ext.cnf"), extensions).unwrap();
+    openssl(dir, &format!("req -new -config req.cnf -key {name}-key.pem -out {name}.csr"));
+    let signer = if name == "ca" { "-signkey ca-key.pem" } else { "-CA ca.pem -CAkey ca-key.pem -set_serial 7" };
+    openssl(dir, &format!("x509 -req -in {name}.csr {signer} -days 30 -sha256 -extfile ext.cnf -out {name}.pem"));
+}
+
+#[test]
+fn a_program_of_another_machine_is_read_with_a_token_or_a_certificate() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("remote");
+    std::fs::create_dir_all(&tmp).unwrap();
+    certificate(&tmp, "ca", "basicConstraints=critical,CA:TRUE\n");
+    certificate(&tmp, "server", "basicConstraints=CA:FALSE\nsubjectAltName=DNS:localhost\n");
+    certificate(&tmp, "client", "basicConstraints=CA:FALSE\n");
+    let source = tmp.join("serves.dovy");
+    std::fs::write(&source, SERVES).unwrap();
+    let program = build(&source, "serves");
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "dovy-monitor-remote");
+    let child = Command::new(&program).arg(&tmp).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let mut served = Running(child);
+    let mut lines = std::io::BufReader::new(served.0.stdout.take().unwrap()).lines().map(Result::unwrap);
+    for refused in ["fewer than 16 bytes", "needs a `token`", "needs `tls` to listen on 0.0.0.0"] {
+        let line = lines.next().unwrap();
+        assert!(line.contains(refused), "{line}");
+    }
+    let ports = lines.next().unwrap();
+    let (plain, secure) = ports.split_once(' ').unwrap();
+    let plain = format!("http://127.0.0.1:{plain}");
+    let secure = format!("https://localhost:{secure}");
+    let run = |token: &str, args: &[&str]| {
+        let mut c = dovy();
+        c.args(args).env("DOVY_MONITOR", &tool).env("DOVY_MONITOR_TOKEN", token);
+        let out = c.output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let token = "0123456789abcdef";
+    let (done, text) = run(token, &["monitor", "--remote", &plain, "--tasks"]);
+    assert!(done && text.contains("main (") && text.contains("serves.dovy:"), "{text}");
+    let recording = tmp.join("remote.dovyrec");
+    let recording = recording.to_str().unwrap();
+    let (done, text) = run(token, &["profile", "cpu", "--remote", &plain, "--for", "1s", "-o", recording]);
+    assert!(done && text.contains(" hot") && text.contains("samples"), "{text}");
+    let (done, text) = run("0123456789abcdeX", &["monitor", "--remote", &plain, "--once"]);
+    assert!(!done && text.contains("refuses the token"), "{text}");
+    let (done, text) = run(token, &["monitor", "--remote", "http://192.0.2.1:9370", "--once"]);
+    assert!(!done && text.contains("use https://"), "{text}");
+
+    let file = |name: &str| tmp.join(name).to_str().unwrap().to_string();
+    let (ca, cert, key) = (file("ca.pem"), file("client.pem"), file("client-key.pem"));
+    let known = ["monitor", "--remote", &secure, "--once", "--ca", &ca, "--cert", &cert, "--key", &key];
+    let (done, text) = run("", &known);
+    assert!(done && text.contains("Processor"), "{text}");
+    let (done, text) = run("", &known[..6]);
+    assert!(!done, "a tool without a certificate was answered: {text}");
 }
 
 #[cfg(unix)]

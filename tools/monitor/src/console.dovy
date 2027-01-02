@@ -1,0 +1,380 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The live console of `dovy monitor` (chapter 20.10): the figures of one
+// program, its memory by type, its tasks and the profilers, in the terminal
+// or as a page of this machine.
+
+import http.{Server, Router, Response, Request}
+import runtime
+import term
+import time.{Instant}
+
+// The fibers by state, then the tree of them.
+internal fun tasks(text: String, top: Int): String {
+    let (count, all) = parseTasks(text)
+    let states =
+        grouped(all.map { Event(it.state, 1, 1, []) }, { it.what }).map { "${it.1} ${it.0}" }
+    var out = ["$count fibers: ${states.join(", ")}", ""]
+    let tree = treeOf(all)
+    for (depth, n, t) in tree.take(top) {
+        let started =
+            if depth == 0 and t.id != 0 and t.parent != 0 { ", started by fiber ${t.parent}, which ended" } else { "" }
+        let many = if n > 1 { "$n fibers, such as ${t.name}" } else { t.name }
+        out.add("${"  ".repeat(depth)}$many (${t.state})  ${t.site}$started")
+    }
+    if tree.count > top {
+        out.add("... ${tree.count - top} more")
+    }
+    if count > all.count {
+        out.add("${count - all.count} more fibers were not looked at")
+    }
+    return out.join("\n")
+}
+
+// What one person at a console has asked of a program so far: the last two
+// snapshots of its heap, and the recording that runs.
+class Session(target: Target) {
+    var open: Attached? = null
+    var build: String? = null
+    // What is recorded now, or was last.
+    pub var plan: Plan? = null
+    pub var runs = false
+    // The text of the recording that has ended.
+    var ended = ""
+    pub var heap: String? = null
+    pub var before: String? = null
+
+    fun program(): Result<Attached, any Error> {
+        let known = open
+        if known != null {
+            return Ok(known)
+        }
+        let fresh = target.open()?
+        open = fresh
+        return Ok(fresh)
+    }
+
+    // An answer of the program, which is attached to again after a failure.
+    pub fun ask(request: String): Result<String, any Error> {
+        let answer = (program()?).ask(request)
+        if answer.err() != null and build == null {
+            open = null
+        }
+        return answer
+    }
+
+    pub fun builtAs(): Result<String, any Error> {
+        let known = build
+        if known != null {
+            return Ok(known)
+        }
+        let b = buildOf(program()?)?
+        build = b
+        return Ok(b)
+    }
+
+    // Takes a snapshot of the heap; the one before stays to compare with.
+    pub fun snapshot(): Result<String, any Error> {
+        let text = headed(planOf("heap", Args([], Map()))?, ask("heap")?, builtAs()?)
+        before = heap
+        heap = text
+        return Ok(text)
+    }
+
+    pub fun start(kind: String): Result<Unit, any Error> {
+        stop()?
+        let p = planOf(kind, Args([], if kind == "memory" { ["--all": ""] } else { Map() }))?
+        begin(p, program()?)?
+        plan = p
+        runs = true
+        return Ok(Unit)
+    }
+
+    pub fun stop(): Result<Unit, any Error> {
+        let p = plan
+        if p != null and runs {
+            runs = false
+            ended = collect(p, program()?, builtAs()?)?
+        }
+        return Ok(Unit)
+    }
+
+    // What was recorded up to now.
+    pub fun recorded(): Result<String, any Error> {
+        let p = plan ?? return Err(ToolError("nothing is recorded"))
+        if not runs {
+            return Ok(ended)
+        }
+        return Ok(headed(p, ask("${p.topic} read")?, builtAs()?))
+    }
+
+    // Writes the recording and its page down, and gives their paths.
+    pub fun save(): Result<String, any Error> {
+        let p = plan ?? return Err(ToolError("nothing is recorded"))
+        return saved(p, recorded()?, target.short)
+    }
+
+    pub fun close() {
+        let _ = stop()
+        open?.close()
+    }
+}
+
+const KEYS: String = "o overview   m memory by type   t tasks   s stacks\nprofile: c processor   w every fiber   l locks   a allocations      r save the recording   q quit\n(a letter, then Enter)"
+
+const PROFILES: Map<String, String> = ["c": "cpu", "w": "wall", "l": "locks", "a": "memory"]
+
+// The console in the terminal, until `q` or Ctrl-C.
+internal fun live(target: Target): Result<Unit, any Error> {
+    let s = Session(target)
+    var last = runtime.parseStats(s.ask("stats")?)
+    let typed = Channel<String>(16)
+    // It ends with `q` too: nothing else ends a wait for a line.
+    async {
+        while true {
+            let line = (readLine() ?? "q").trim()
+            typed.send(line)
+            if line == "q" {
+                break
+            }
+        }
+    }
+    var at = Instant.now()
+    var view = "o"
+    var said = ""
+    sleep(200ms)
+    while true {
+        let now = match s.ask("stats") {
+            Ok(text) -> runtime.parseStats(text)
+            Err(e)   -> {
+                // The fiber that waits for a line ends with the last one.
+                printError("error: ${e.message}; Enter q to leave")
+                while typed.receive() != "q" {}
+                return Ok(Unit)
+            }
+        }
+        let moment = Instant.now()
+        // From the top of a clear screen.
+        print("\u{1b}[H\u{1b}[2J${overview(target.name, last, now, moment - at)}")
+        (last, at) = (now, moment)
+        let rows = max((term.size()?.rows ?? 40) - 20, 8)
+        match shown(s, view, rows) {
+            Ok(_)  -> {}
+            Err(e) -> print("error: ${e.message}")
+        }
+        print("\n$KEYS${if said.isEmpty { "" } else { "\n$said" }}")
+        said = ""
+        let key = (timeout(1s) { typed.receive() } ?? continue)
+        let word = key?.trim() ?? ""
+        let done: Result<String, any Error> = match word {
+            "q"                                              -> break
+            "m"                                              -> s.snapshot().map { _ -> "" }
+            "r"                                              -> s.save()
+            _ if PROFILES.containsKey(word) and word != view -> s.start(PROFILES.get(word) ?? "cpu").map { _ -> "" }
+            _                                                -> Ok("")
+        }
+        match done {
+            Ok(text) -> { said = text }
+            Err(e)   -> { said = "error: ${e.message}" }
+        }
+        if ["o", "m", "t", "s"].contains(word) or PROFILES.containsKey(word) {
+            if not PROFILES.containsKey(word) {
+                let _ = s.stop()
+            }
+            view = word
+        }
+    }
+    s.close()
+    return Ok(Unit)
+}
+
+// Prints what the view `view` shows below the figures.
+fun shown(s: Session, view: String, rows: Int): Result<Unit, any Error> {
+    match view {
+        "m" -> {
+            let text = s.heap ?? s.snapshot()?
+            let held = parseHeap(text).held
+            let other = s.before
+            if other == null {
+                print("live memory by type (m again takes another snapshot and compares)")
+                events(held, "type", { it.what }, rows) { n -> size(n) }
+            } else {
+                print("live memory by type, and the change since the snapshot before")
+                changes(parseHeap(other).held, held, "type", { it.what }, rows) { n -> size(n) }
+            }
+        }
+        "t" -> print(tasks(s.ask("tasks")?, rows))
+        "s" -> print((s.ask("stacks")?).split("\n").take(rows).join("\n"))
+        "o" -> {}
+        _   -> tables(s.recorded()?, "", max(rows / 3, 5))?
+    }
+    return Ok(Unit)
+}
+
+// A request of the page, and where its answer goes: whether it went well,
+// and the text.
+value Wanted(pub what: String, pub answer: Channel<(Bool, String)>)
+
+// The page's requests, one after another: they share the recording.
+fun serveSession(target: Target, wanted: Channel<Wanted>) {
+    let s = Session(target)
+    while true {
+        let w = wanted.receive() ?? break
+        match done(s, w.what) {
+            Ok(text) -> w.answer.send((true, text))
+            Err(e)   -> w.answer.send((false, e.message))
+        }
+    }
+    s.close()
+}
+
+fun done(s: Session, what: String): Result<String, any Error> {
+    let words = what.split(" ")
+    return match words[0] {
+        "stats" | "stacks" -> s.ask(what)
+        "tasks"            -> Ok(tasks(s.ask("tasks")?, 2000))
+        // The types, one on a line: bytes, blocks, bytes in the snapshot
+        // before or -1, and the name.
+        "heap"             -> {
+            s.snapshot()?
+            let other = s.before
+            var held: Map<String, Int> = Map()
+            if other != null {
+                for (name, _, bytes) in grouped(parseHeap(other).held, { it.what }) {
+                    held[name] = bytes
+                }
+            }
+            var lines: List<String> = []
+            for (name, blocks, bytes) in grouped(parseHeap(s.heap ?? "").held, { it.what }) {
+                lines.add("$bytes\t$blocks\t${if other == null { -1 } else { held.get(name) ?? 0 }}\t$name")
+            }
+            Ok(lines.join("\n"))
+        }
+        "heap-page"        -> {
+            let all = graphsOf(s.heap ?? return Err(ToolError("no snapshot was taken")), "")?
+            let other = s.before
+            let old = if other == null { null } else { graphsOf(other, "")? }
+            Ok(webPage(viewOf(all, old, "the snapshot before"), "What holds the live memory"))
+        }
+        "start"            -> if words.count == 2 and isKind(words[1]) and words[1] != "heap" {
+            s.start(words[1]).map { _ -> "" }
+        } else {
+            Err(ToolError("no such profiler"))
+        }
+        "stop"             -> s.stop().map { _ -> "" }
+        "recorded-page"    -> Ok(webPage(viewOf(graphsOf(s.recorded()?, "")?, null, ""), if s.runs { "Recording" } else { "Recorded" }))
+        "save"             -> s.save()
+        else               -> Err(ToolError("no such request"))
+    }
+}
+
+// `--web`: a page on this machine.
+internal fun web(target: Target, port: Int): Result<Unit, any Error> {
+    let program = target.open()?
+    program.close()
+    let wanted = Channel<Wanted>(16)
+    let name = target.name.replace("&", "&amp;").replace("<", "&lt;")
+    let router = Router()
+        .get("/") { _ -> Response.html(WEB.replace("@NAME@", name)) }
+        .post("/ask") { r -> asked(wanted, r) }
+    let server = Server(host = "127.0.0.1", port = port).bind()?
+    print("http://127.0.0.1:${server.port}")
+    async { serveSession(target, wanted) }
+    server.serve(router)?
+    wanted.close()
+    return Ok(Unit)
+}
+
+// Only the page this server gave may ask. A site open in the same browser
+// could name this address as its own (DNS rebinding), which `Host` tells, or
+// send a request without reading the answer, which cannot carry a header of
+// its own unless the server allows it.
+fun asked(wanted: Channel<Wanted>, r: Request): Response {
+    let host = r.headers.get("Host") ?? ""
+    if not (host.startsWith("127.0.0.1:") or host.startsWith("localhost:")) or r.headers.get("X-Dovy-Monitor") == null {
+        return Response.text("not from here", status = 403)
+    }
+    let what = r.bodyText().ok() ?? ""
+    let answer = Channel<(Bool, String)>(1)
+    wanted.send(Wanted(what, answer))
+    let (good, text) = answer.receive() ?? (false, "the program has ended")
+    return Response.text(text, status = if good { 200 } else { 502 })
+}
+
+const WEB: String = r"""
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>@NAME@</title>
+<style>
+:root{color-scheme:light dark;--bg:#fcfcfb;--ink:#1c1c1a;--dim:#6b6a65;--line:#2a78d6;--rule:#e4e3dd;--field:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1a19;--ink:#f1f0ec;--dim:#a3a29b;--line:#3987e5;--rule:#383835;--field:#262624}}
+body{margin:24px;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+h1{font-size:18px}#charts{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px}
+h2{font-size:13px;color:var(--dim);font-weight:500;margin:0}.v{font-size:22px;margin:2px 0 6px}
+svg{width:100%;height:80px;border-bottom:1px solid var(--rule)}pre{overflow:auto;font-size:12px}
+nav{display:flex;gap:4px;border-bottom:1px solid var(--rule);margin-bottom:16px}
+nav button{background:none;border:0;border-bottom:2px solid transparent;padding:6px 12px}
+nav button[aria-selected=true]{border-color:var(--line)}
+button,select{font:inherit;color:var(--ink);cursor:pointer}
+p button,select{background:var(--field);border:1px solid var(--rule);border-radius:4px;padding:4px 10px}
+button:disabled{opacity:.5;cursor:default}
+table{border-collapse:collapse;min-width:50%}th{text-align:left;font-weight:600}th,td{padding:2px 12px 2px 0;border-bottom:1px solid var(--rule)}
+.n{text-align:right;font-variant-numeric:tabular-nums}
+iframe{width:100%;height:70vh;border:1px solid var(--rule);margin-top:16px}#say{color:var(--dim);min-height:1.4em}
+</style></head><body><h1>@NAME@</h1><nav role="tablist" id="nav"></nav><div id="say" role="status"></div>
+<section id="overview"><div id="charts"></div></section>
+<section id="memory" hidden><p><button id="snap">Take a snapshot</button></p><table id="types"></table><iframe id="held" title="What holds the live memory" hidden></iframe></section>
+<section id="tasks" hidden><p><button id="now">Look again</button> <button id="stacks">Stack of every fiber</button></p><pre id="tree"></pre></section>
+<section id="profiler" hidden><p><select id="kind" aria-label="What to record"><option value="cpu">Processor time</option><option value="wall">Every fiber, waiting ones too</option><option value="locks">Locks and waits</option><option value="memory">Allocations</option></select>
+<button id="start">Start</button> <button id="stop" disabled>Stop</button> <button id="save" disabled>Save</button></p><iframe id="flame" title="The recording" hidden></iframe></section>
+<script>
+const $=id=>document.getElementById(id),say=t=>{$('say').textContent=t};
+async function ask(what){const r=await fetch('/ask',{method:'POST',headers:{'X-Dovy-Monitor':'1'},body:what});const t=await r.text();if(!r.ok)throw Error(t);return t}
+// What a button does, with its failure shown.
+const does=(id,f)=>{$(id).onclick=async()=>{say('');$(id).disabled=true;try{await f()}catch(e){say(e.message)}finally{if(id!=='start'&&id!=='stop')$(id).disabled=false}}};
+const size=v=>{const s=v<0?'−':'';v=Math.abs(v);if(v<1024)return s+v+' B';let i=-1;do{v/=1024;i++}while(v>=1024&&i<3);return s+v.toFixed(1)+' '+['KiB','MiB','GiB','TiB'][i]};
+const views=['overview','memory','tasks','profiler'];
+function show(id){for(const v of views)$(v).hidden=v!==id;for(const b of $('nav').children)b.setAttribute('aria-selected',String(b.dataset.v===id));if(id==='tasks')$('now').click()}
+for(const v of views){const b=document.createElement('button');b.textContent=v[0].toUpperCase()+v.slice(1);b.dataset.v=v;b.setAttribute('role','tab');b.onclick=()=>show(v);$('nav').append(b)}
+show('overview');
+const n=v=>Math.round(v).toLocaleString(),pc=v=>(v*100).toFixed(1)+'%';
+const charts=[
+['Processor (1 = one core)',(a,b,t)=>(b['process.userNanos']+b['process.systemNanos']-a['process.userNanos']-a['process.systemNanos'])/t/1e9,pc],
+['Resident memory',(a,b)=>b['process.residentBytes'],size],
+['Live memory',(a,b)=>b['memory.allocatedBytes']-b['memory.freedBytes'],size],
+['Allocations per second',(a,b,t)=>(b['memory.allocatedBlocks']-a['memory.allocatedBlocks'])/t,n],
+['Live fibers',(a,b)=>b['fibers.started']-b['fibers.finished'],n],
+['Fibers ready to run',(a,b)=>b['scheduler.ready'],n],
+['Switches per second',(a,b,t)=>(b['scheduler.switches']-a['scheduler.switches'])/t,n],
+['Time waiting for locks, per second',(a,b,t)=>(b['locks.waitNanos']-a['locks.waitNanos'])/t/1e9,v=>v.toFixed(3)+' s'],
+['Bytes read per second',(a,b,t)=>(b['io.bytesRead']-a['io.bytesRead'])/t,size],
+].map(([t,f,show])=>{const d=document.createElement('div');d.innerHTML='<h2></h2><div class="v">…</div><svg viewBox="0 0 300 80" preserveAspectRatio="none"><path fill="none" stroke="var(--line)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>';
+d.querySelector('h2').textContent=t;$('charts').append(d);return{f,show,d,p:[]}});
+let last=null,when=0;
+async function look(){
+ try{const s={};for(const l of (await ask('stats')).split('\n')){const w=l.split(' ');if(w.length==2)s[w[0]]=+w[1]}
+  const now=performance.now();
+  if(last)for(const c of charts){const v=c.f(last,s,(now-when)/1000);c.p.push(v);if(c.p.length>120)c.p.shift();
+   const m=Math.max(...c.p,1e-9);c.d.querySelector('.v').textContent=c.show(Number.isInteger(v)?v:+v.toFixed(3));
+   c.d.querySelector('path').setAttribute('d',c.p.map((y,i)=>(i?'L':'M')+(300-(c.p.length-1-i)*2.5)+' '+(78-74*y/m)).join(''))}
+  last=s;when=now;setTimeout(look,1000)}
+ catch(e){say(e.message)}
+}
+look();
+async function frame(id,what){const at=$(id);at.srcdoc=await ask(what);at.hidden=false}
+does('snap',async()=>{
+ const rows=(await ask('heap')).split('\n').filter(Boolean).map(l=>l.split('\t')),compared=rows.some(r=>r[2]!=='-1');
+ const line=(tag,cells)=>{const r=document.createElement('tr');cells.forEach((c,i)=>{const e=document.createElement(tag);e.textContent=c;if(i)e.className='n';r.append(e)});return r};
+ $('types').replaceChildren(line('th',['Type','Live','Blocks',...(compared?['Change']:[])]),...rows.slice(0,200).map(([b,k,was,name])=>line('td',[name,size(+b),n(+k),...(compared?[(+b>+was?'+':'')+size(b-was)]:[])])));
+ $('snap').textContent='Take another and compare';await frame('held','heap-page')});
+does('now',async()=>{$('tree').textContent=await ask('tasks')});
+does('stacks',async()=>{$('tree').textContent=await ask('stacks')});
+let runs=false;
+const buttons=()=>{$('start').disabled=runs;$('stop').disabled=!runs;$('save').disabled=$('flame').hidden};
+// The graph as it fills, left alone while somebody points at it.
+async function fills(){if(!runs)return;try{if(!$('flame').matches(':hover'))await frame('flame','recorded-page');buttons()}catch(e){say(e.message)}setTimeout(fills,2000)}
+does('start',async()=>{try{await ask('start '+$('kind').value);runs=true;say('Recording');setTimeout(fills,1000)}finally{buttons()}});
+does('stop',async()=>{try{runs=false;await ask('stop');await frame('flame','recorded-page')}finally{buttons()}});
+does('save',async()=>{say(await ask('save'))});
+</script></body></html>
+"""

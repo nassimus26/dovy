@@ -261,8 +261,10 @@ pub fun weighed(events: List<Event>): Recording {
 // flight recorder. The first line is `dovyrec 1 HZ`, then since 0.5.8 the kind
 // (`cpu` or `wall`) and the build, `PROFILE/BACKEND/VERSION`; the rest is the
 // runtime's text.
-pub fun load(path: String): Result<Recording, any Error> {
-    let text = fs.readText(path)?
+pub fun load(path: String): Result<Recording, any Error> = recordingIn(fs.readText(path)?, path)
+
+// The same of a text that was read, or that a program gave.
+pub fun recordingIn(text: String, path: String): Result<Recording, any Error> {
     if isFlight(text) {
         let kept = parseFlight(text)?
         return Ok(kept.cpu)
@@ -332,7 +334,7 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
         ]
         return Ok(Graphs("flight", "", f.span, f.cpu.samples, 0, f.cpu.hz, graphs))
     }
-    let r = load(path)?
+    let r = recordingIn(text, path)?
     let wall = word(3) == "wall"
     return Ok(
         Graphs(
@@ -617,6 +619,98 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
     let every = if head.count > 3 { head[3].toInt() ?? 0 } else { 0 }
     let cpu = Recording(span, samples, 0, if every > 0 { 1000000000 / every } else { 20 }, stacks)
     return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, memory, figures))
+}
+
+// A fiber that has not ended: its number, 0 for `main`, that of the fiber that
+// started it, what it waits for or `running`, and its stack.
+pub value Task(pub id: Int, pub parent: Int, pub state: String, pub frames: List<Frame>) {
+    pub get name: String = if id == 0 { "main" } else { "fiber $id" }
+
+    // Its first function of the project, or else the innermost one.
+    pub get site: String {
+        let own = frames.find { not it.place.isEmpty and not it.place.startsWith("<") } ?? frames.first
+        return if own == null { "" } else if own.place.isEmpty { own.name } else { "${own.name} (${own.place})" }
+    }
+}
+
+// The answer to `tasks`: how many fibers there are, and those whose stacks
+// were read.
+pub fun parseTasks(text: String): (Int, List<Task>) {
+    let lines = text.split("\n")
+    let count = lines[0].split(" ").last?.toInt() ?? 0
+    var out: List<Task> = []
+    for line in lines.drop(1) {
+        let parts = line.split("\t")
+        let ids = parts[0].split(" ")
+        if parts.count > 1 and ids.count == 2 {
+            out.add(Task(ids[0].toInt() ?? 0, ids[1].toInt() ?? 0, parts[1], framesOf(parts.drop(1))))
+        }
+    }
+    return (max(count, out.count), out)
+}
+
+// The fibers as a tree, each under the one that started it: how deep it is,
+// how many there are of its kind, and one of them. Those that one fiber
+// started, that do the same and started none themselves, are one line.
+pub fun treeOf(all: List<Task>): List<(Int, Int, Task)> {
+    var known: Map<Int, Bool> = Map()
+    for t in all {
+        known[t.id] = true
+    }
+    var under: Map<Int, List<Task>> = Map()
+    var roots: List<Task> = []
+    let inOrder = all.sortedBy { it.id }
+    for t in inOrder {
+        if t.parent != t.id and known.containsKey(t.parent) {
+            var list = under.get(t.parent) ?? []
+            list.add(t)
+            under[t.parent] = list
+        } else {
+            roots.add(t)
+        }
+    }
+    var out: List<(Int, Int, Task)> = []
+    var left: List<(Int, Int, Task)> = []
+    for entry in alike(roots, under).reversed() {
+        left.add((0, entry.0, entry.1))
+    }
+    while not left.isEmpty {
+        let (depth, count, t) = left.removeAt(left.count - 1)
+        out.add((depth, count, t))
+        for entry in alike(under.get(t.id) ?? [], under).reversed() {
+            left.add((depth + 1, entry.0, entry.1))
+        }
+    }
+    return out
+}
+
+fun alike(list: List<Task>, under: Map<Int, List<Task>>): List<(Int, Task)> {
+    var at: Map<String, Int> = Map()
+    var out: List<(Int, Task)> = []
+    for t in list {
+        let key = if under.containsKey(t.id) { "${t.id}" } else { "${t.state} ${t.site}" }
+        let i = at.get(key)
+        if i != null {
+            out[i] = (out[i].0 + 1, out[i].1)
+        } else {
+            at[key] = out.count
+            out.add((1, t))
+        }
+    }
+    return out
+}
+
+test "tasks are a tree, and those that do the same are one line" {
+    let text = "tasks 9\n0 0\trunning\tmain src/main.dovy:9\n2 0\tsleeping\tsleep\twork src/main.dovy:4\n3 0\tsleeping\tsleep\twork src/main.dovy:4\n4 0\tawait\tgroup src/main.dovy:6\n5 4\tchannel\tread src/main.dovy:7\n7 6\tchannel\tread src/main.dovy:7\n"
+    let (count, all) = parseTasks(text)
+    assert count == 9 and all.count == 6
+    assert treeOf(all).map { "${it.0} ${it.1} ${it.2.name}: ${it.2.state}, ${it.2.site}" } == [
+        "0 1 main: running, main (src/main.dovy:9)",
+        "1 2 fiber 2: sleeping, work (src/main.dovy:4)",
+        "1 1 fiber 4: await, group (src/main.dovy:6)",
+        "2 1 fiber 5: channel, read (src/main.dovy:7)",
+        "0 1 fiber 7: channel, read (src/main.dovy:7)",
+    ]
 }
 
 test "a snapshot names what holds each block" {

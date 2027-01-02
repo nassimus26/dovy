@@ -30,6 +30,40 @@ pub(crate) unsafe fn walk(
     unsafe { walk_records((low, end), sp, fp, high, out, None, from) }
 }
 
+/// Whether the code at `a`, above `low`, where Dovy's begins, comes after a
+/// call. A pointer to a function, which a closure holds, may lie on a stack
+/// where a search finds it, and does not.
+///
+/// # Safety
+/// The code from `low` to `a` can be read.
+unsafe fn after_call(low: usize, a: usize) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if !a.is_multiple_of(4) || a - low < 4 {
+            return false;
+        }
+        // SAFETY: guaranteed by the caller.
+        let code = unsafe { ((a - 4) as *const u32).read_volatile() };
+        // `bl`, or `blr` with or without a signed pointer.
+        code >> 26 == 0b10_0101 || code & 0xfeff_f000 == 0xd63f_0000
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: guaranteed by the caller.
+        let byte = |back: usize| unsafe { ((a - back) as *const u8).read_volatile() };
+        if a - low < 8 {
+            return false;
+        }
+        // `call rel32`, or `call` through a register or memory: `ff /2`.
+        byte(5) == 0xe8 || [2, 3, 4, 6, 7].iter().any(|n| byte(*n) == 0xff && byte(*n - 1) >> 3 & 7 == 2)
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        let _ = (low, a);
+        true
+    }
+}
+
 /// The same, and into `records` where the frame record of each is, which
 /// lies between what that function called had on the stack and what the
 /// function itself has.
@@ -69,7 +103,10 @@ pub(crate) unsafe fn walk_records(
                     return n;
                 }
                 let next = word(a);
-                if dovy(word(a + 8)) && (next == 0 || (next > a && next < high && next.is_multiple_of(8))) {
+                if dovy(word(a + 8))
+                    && after_call(low, word(a + 8))
+                    && (next == 0 || (next > a && next < high && next.is_multiple_of(8)))
+                {
                     break;
                 }
                 a += 8;

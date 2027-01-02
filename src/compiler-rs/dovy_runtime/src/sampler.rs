@@ -513,6 +513,7 @@ fn request(line: &[u8], out: &mut Text) {
     match (words.next().unwrap_or(b""), words.next().unwrap_or(b"")) {
         (b"stats", _) => crate::fs::stats_text(&mut |b| out.push(b)),
         (b"stacks", _) => stacks(out),
+        (b"tasks", _) => tasks(out),
         (b"program", _) => {
             let mut path = [0; 4096];
             let n = sys::exe_path(&mut path);
@@ -666,7 +667,7 @@ const PATIENCE: u64 = 5_000_000_000;
 
 /// The stack of every fiber, as a failure prints one.
 pub(crate) fn stacks(out: &mut Text) {
-    let mut write = |id: usize, state: &[u8], stack: &[usize]| {
+    let more = each_fiber(&mut |id, state, stack| {
         if id == 0 {
             out.push(b"main");
         } else {
@@ -687,7 +688,44 @@ pub(crate) fn stacks(out: &mut Text) {
                 }
             });
         }
-    };
+    });
+    if more > 0 {
+        out.push(b"... ");
+        out.int(more as u64);
+        out.push(b" more fibers\n");
+    }
+}
+
+/// A line `tasks FIBERS`, all there are, then one for each whose stack was
+/// read: its number, that of the fiber that started it, its state after a
+/// tab, and its frames as in a recording.
+fn tasks(out: &mut Text) {
+    let mut parents: crate::heap::List<(u64, usize)> = crate::heap::List::new();
+    fiber::each_parent(&mut |id, parent| _ = parents.push((id, parent)));
+    parents.all_mut().sort_unstable_by_key(|p| p.0);
+    let mut text = Text::new();
+    let mut shown = 0;
+    each_fiber(&mut |id, state, stack| {
+        shown += 1;
+        text.int(id as u64);
+        text.push(b" ");
+        let all = parents.all();
+        let parent = all.binary_search_by_key(&(id as u64), |p| p.0).map_or(0, |i| all[i].1);
+        text.int(parent as u64);
+        text.push(b"\t");
+        text.push(state);
+        frames_of(stack, &mut text);
+        text.push(b"\n");
+    });
+    out.push(b"tasks ");
+    out.int((parents.len + 1).max(shown) as u64);
+    out.push(b"\n");
+    out.push(text.bytes());
+}
+
+/// Call `f` with the number, the state and the stack of every fiber, the
+/// running ones first; how many more there are.
+fn each_fiber(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
     if sys::handle_profile(fiber::on_profile) {
         // A look taken before, by the flight recorder, is in the way. The
         // profiler, when it runs, loses the samples read here.
@@ -696,21 +734,19 @@ pub(crate) fn stacks(out: &mut Text) {
         });
         let mut left = fiber::interrupt_carriers(true);
         let until = sys::now() + PATIENCE;
-        while left > 0 && sys::now() < until {
-            sys::pause(100_000);
+        while left > 0 {
             fiber::each_sample(|s| {
                 let mut stack = [0; DEPTH];
                 if let Some((n, id)) = s.read_with_fiber(&mut stack) {
                     left = left.saturating_sub(1);
-                    write(id, b"running", &stack[..n]);
+                    f(id, b"running", &stack[..n]);
                 }
             });
+            if left == 0 || sys::now() > until {
+                break;
+            }
+            sys::pause(100_000);
         }
     }
-    let more = fiber::each_parked(&mut |id, state, stack, _| write(id, state, stack));
-    if more > 0 {
-        out.push(b"... ");
-        out.int(more as u64);
-        out.push(b" more fibers\n");
-    }
+    fiber::each_parked(&mut |id, state, stack, _| f(id, state, stack))
 }

@@ -63,7 +63,7 @@ pub class Exporter(
     pub fun exportProfiles(after: Int = 0): Result<Int, OtlpError> {
         let text = __fs(82, "$after", "")
         if text.isEmpty {
-            return Err(OtlpError("profiles", NO_RECORDER))
+            return Err(OtlpError("profiles", "the flight recorder is off"))
         }
         let kept = recorded(text, resource(), __clockWallNanos())
         let document = kept.document
@@ -216,10 +216,6 @@ pub shared class Pipeline(
     }
 }
 
-// Why there is nothing to export.
-const NO_RECORDER: String =
-    if Target.os() == "windows" then "a program on Windows has no flight recorder yet" else "the flight recorder is off"
-
 // Exports to the collector at `endpoint` from now on: every finished
 // span, the program's metrics and, with `logs = true`, every log record
 // (which then go to the collector instead of the standard error) and, with
@@ -241,7 +237,7 @@ pub fun install(
     // Said once: it stays off for as long as the program runs.
     let recorder = profiles and not __fs(82, "0", "").isEmpty
     if profiles and not recorder {
-        log.logger("otel").warn("no profiles are exported: $NO_RECORDER")
+        log.logger("otel").warn("no profiles are exported: the flight recorder is off")
     }
     let p = Pipeline(endpoint, serviceName, attributes, headers, exportMetrics, limit, recorder)
     trace.addExporter { s -> p.span(s) }

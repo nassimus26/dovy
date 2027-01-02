@@ -437,7 +437,8 @@ fn stacks_trim(most: usize) {
 }
 
 pub struct Fiber {
-    /// The stack pointer saved when the fiber last stopped.
+    /// The stack pointer saved when the fiber last stopped; of one that has
+    /// not run yet, the number of the fiber that started it.
     sp: *mut u8,
     /// The stack, null for a thread's own.
     stack: *mut u8,
@@ -558,6 +559,9 @@ pub struct Fiber {
 /// It is apart so that a task that waits to run, or that has ended and waits
 /// to be awaited, takes less memory: a program may have a million of these.
 struct Rest {
+    /// The number of the fiber that started this one, for the tree of
+    /// tasks; 0 for `main` and a thread.
+    parent: usize,
     /// When a sleeping fiber wakes, on `sys::now`'s clock; its place
     /// among its worker's sleepers, and the order it went to sleep in.
     wake_at: u64,
@@ -1302,6 +1306,7 @@ const fn thread_fiber() -> Fiber {
 
 const fn no_rest() -> Rest {
     Rest {
+        parent: 0,
         wake_at: 0,
         wake_slot: 0,
         asked_next: null_mut(),
@@ -4219,8 +4224,11 @@ unsafe fn first_run(f: *mut Fiber) {
     // lay out.
     unsafe {
         (*f).stack = stack;
-        (*f).rest = rest_new();
-        (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
+        let rest = rest_new();
+        (*rest).parent = (*f).sp.addr();
+        // Before `sp` goes: `each_parent` may look now.
+        AtomicPtr::from_ptr(&raw mut (*f).rest).store(rest, Ordering::Release);
+        AtomicPtr::from_ptr(&raw mut (*f).sp).store(initial_frame(stack, stack.add(STACK_SIZE), f), Ordering::Release);
         valgrind_stack(stack, stack.add(STACK_SIZE));
         (*f).fresh = false;
     }
@@ -4867,6 +4875,7 @@ pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u
             fresh: true,
             context,
             group: if me.is_null() { null_mut() } else { (*me).group },
+            sp: core::ptr::without_provenance_mut(if me.is_null() { 0 } else { (*me).id as usize }),
             number,
             ..thread_fiber()
         });
@@ -7888,6 +7897,39 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
     // SAFETY: from `sys::alloc`, and no longer used.
     unsafe { sys::dealloc(seen.cast()) };
     more
+}
+
+/// Call `f` with the numbers of each fiber that has not ended and of the one
+/// that started it. It is called under a lock that fibers start and end
+/// under.
+pub(crate) fn each_parent(f: &mut dyn FnMut(u64, usize)) {
+    if INIT.load(Ordering::Acquire) != 2 {
+        return;
+    }
+    short_lock(&LISTED_BUSY);
+    // SAFETY: the list's lock is held.
+    unsafe {
+        let mut p = dovy_debug_fibers.head;
+        while !p.is_null() {
+            // A fiber leaves the list before its `Rest` goes, and may take
+            // its first stack now ([`first_run`]).
+            let rest = AtomicPtr::from_ptr(&raw mut (*p).rest);
+            let sp = AtomicPtr::from_ptr(&raw mut (*p).sp).load(Ordering::Acquire).addr();
+            let r = rest.load(Ordering::Acquire);
+            f(
+                (*p).id,
+                if !r.is_null() {
+                    (*r).parent
+                } else if (*p).fresh {
+                    sp
+                } else {
+                    0
+                },
+            );
+            p = (*p).listed_next;
+        }
+    }
+    LISTED_BUSY.store(false, Ordering::Release);
 }
 
 /// Call `f` with the stack of every fiber, as `mem` has them, and what else
