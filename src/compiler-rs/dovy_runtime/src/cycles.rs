@@ -442,21 +442,71 @@ fn collect(closes: bool) {
     }
 }
 
-/// Subtract the references from within the graph reachable from `root`:
-/// how many blocks of it no earlier root reached.
-fn mark_gray(root: *mut u8, stack: &mut Blocks) -> usize {
-    let mut marked = 0;
-    stack.push(root);
-    while let Some(b) = stack.pop() {
-        if color(b) == GRAY {
-            continue;
+/// The next blocks of a walk, some steps before their turn: the processor
+/// fetches them meanwhile. The blocks of a large graph lie anywhere, and a
+/// walk that takes one after the other waits for memory at each.
+struct Ahead {
+    next: [*mut u8; Ahead::STEPS],
+    at: usize,
+    len: usize,
+}
+
+impl Ahead {
+    const STEPS: usize = 8;
+
+    fn new() -> Self {
+        Ahead { next: [core::ptr::null_mut(); Ahead::STEPS], at: 0, len: 0 }
+    }
+
+    /// The next block of the walk whose others are in `stack`.
+    fn take(&mut self, stack: &mut Blocks) -> Option<*mut u8> {
+        while self.len < Ahead::STEPS
+            && let Some(b) = stack.pop()
+        {
+            soon(b);
+            self.next[(self.at + self.len) % Ahead::STEPS] = b;
+            self.len += 1;
         }
-        set_color(b, GRAY);
-        marked += 1;
-        let start = stack.len;
-        children(b, stack);
-        for i in start..stack.len {
-            adjust(stack.get(i), -1);
+        if self.len == 0 {
+            return None;
+        }
+        let b = self.next[self.at];
+        self.at = (self.at + 1) % Ahead::STEPS;
+        self.len -= 1;
+        Some(b)
+    }
+}
+
+/// Ask the processor for the block `b`, which is read soon.
+#[inline(always)]
+fn soon(b: *mut u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch reads nothing and never fails, whatever the address.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(b.cast())
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = b;
+}
+
+/// Subtract the references from within the graph reachable from `root`:
+/// how many blocks of it no earlier root reached. A block on the stack
+/// stands for one reference to it, subtracted at its turn: no count is read
+/// before all are.
+fn mark_gray(root: *mut u8, stack: &mut Blocks) -> usize {
+    if color(root) == GRAY {
+        return 0;
+    }
+    let mut marked = 1;
+    set_color(root, GRAY);
+    children(root, stack);
+    let mut ahead = Ahead::new();
+    while let Some(b) = ahead.take(stack) {
+        adjust(b, -1);
+        if color(b) != GRAY {
+            set_color(b, GRAY);
+            marked += 1;
+            children(b, stack);
         }
     }
     marked
@@ -465,7 +515,8 @@ fn mark_gray(root: *mut u8, stack: &mut Blocks) -> usize {
 /// Restore what is referenced from outside; mark the rest white.
 fn scan(root: *mut u8, stack: &mut Blocks) {
     stack.push(root);
-    while let Some(b) = stack.pop() {
+    let mut ahead = Ahead::new();
+    while let Some(b) = ahead.take(stack) {
         if color(b) != GRAY {
             continue;
         }
@@ -483,16 +534,13 @@ fn scan(root: *mut u8, stack: &mut Blocks) {
 fn scan_black(root: *mut u8) {
     let mut stack = Blocks::new();
     set_color(root, BLACK);
-    stack.push(root);
-    let mut kids = Blocks::new();
-    while let Some(b) = stack.pop() {
-        children(b, &mut kids);
-        while let Some(c) = kids.pop() {
-            adjust(c, 1);
-            if color(c) != BLACK {
-                set_color(c, BLACK);
-                stack.push(c);
-            }
+    children(root, &mut stack);
+    let mut ahead = Ahead::new();
+    while let Some(b) = ahead.take(&mut stack) {
+        adjust(b, 1);
+        if color(b) != BLACK {
+            set_color(b, BLACK);
+            children(b, &mut stack);
         }
     }
 }

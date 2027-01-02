@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Cycles whose objects refer to each other many times over, some of them
+// held from outside (chapter 10.5): the collector subtracts each reference
+// once, gives back those of what is still held, and frees the rest, closing
+// each object once.
+
+class Tally {
+    pub var closed = 0
+    pub var twice = 0
+}
+
+class Node(tally: Tally, pub let id: Int) : Closeable {
+    pub var a: Node? = null
+    pub var b: Node? = null
+    pub var c: Node? = null
+    var ended = false
+
+    pub fun close() {
+        if ended {
+            tally.twice += 1
+        }
+        ended = true
+        tally.closed += 1
+    }
+}
+
+// A ring of `n` whose every node refers twice to the next and once to the
+// one across the ring.
+fun ring(tally: Tally, n: Int, from: Int): List<Node> {
+    var nodes: List<Node> = []
+    for i in 0..<n {
+        nodes.add(Node(tally, from + i))
+    }
+    for i in 0..<n {
+        nodes[i].a = nodes[(i + 1) % n]
+        nodes[i].b = nodes[(i + 1) % n]
+        nodes[i].c = nodes[(i + n / 2) % n]
+    }
+    return nodes
+}
+
+// What can be reached from `start` in `steps` steps to the next, added up.
+fun walk(start: Node, steps: Int): Int {
+    var at = start
+    var sum = 0
+    for i in 0..<steps {
+        sum += at.id
+        at = (if i % 3 == 0 then at.b else at.a) ?? break
+    }
+    return sum
+}
+
+fun main() {
+    let tally = Tally()
+    var kept: List<Node> = []
+    var made = 0
+    // Enough candidates for many collections; one ring in ten is held by
+    // one of its nodes.
+    for r in 0..<1500 {
+        let n = 1 + r % 23
+        let nodes = ring(tally, n, made)
+        made += n
+        if r % 10 == 3 {
+            kept.add(nodes[n / 2])
+        }
+    }
+    var sum = 0
+    for k in kept {
+        sum += walk(k, 50)
+    }
+    print("made $made, held rings ${kept.count}, sum $sum, closed twice ${tally.twice}")
+    kept.clear()
+
+    // A large graph that lives, whose links change all the time.
+    let big = ring(tally, 20000, 0)
+    var x = 1
+    for _ in 0..<60000 {
+        x = x * 48271 % 2147483647
+        let i = x % 20000
+        big[i].c = big[x / 7 % 20000]
+    }
+    var ids = 0
+    for node in big {
+        ids += (node.c ?? node).id % 2 + walk(node, 2) - walk(node, 2)
+    }
+    print("${big.count} ${ids > 0} ${walk(big[0], 20000)}")
+}
