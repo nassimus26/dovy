@@ -241,3 +241,247 @@ internal fun largest(g: List<f64>): f64 {
     }
     return m
 }
+
+// The eigenvalues of a symmetric `a` (`n` by `n`), largest first, and
+// their unit vectors as the rows of an `n` by `n` matrix. Householder's
+// reduction to three diagonals, then QL with implicit shifts.
+internal fun symmetricEigen(a: List<f64>, n: Int): (List<f64>, List<f64>) {
+    if n == 0 {
+        return ([], [])
+    }
+    var z = a
+    var d = repeatedF(0.0, n)
+    var e = repeatedF(0.0, n)
+    var i = n - 1
+    while i > 0 {
+        let l = i - 1
+        var h = 0.0
+        var scale = 0.0
+        if l > 0 {
+            for k in 0..l {
+                scale += z[i * n + k].abs()
+            }
+            if scale == 0.0 {
+                e[i] = z[i * n + l]
+            } else {
+                for k in 0..l {
+                    z[i * n + k] = z[i * n + k] / scale
+                    h += z[i * n + k] * z[i * n + k]
+                }
+                var f = z[i * n + l]
+                let g = if f >= 0.0 { -h.sqrt() } else { h.sqrt() }
+                e[i] = scale * g
+                h -= f * g
+                z[i * n + l] = f - g
+                f = 0.0
+                for j in 0..l {
+                    z[j * n + i] = z[i * n + j] / h
+                    var s = 0.0
+                    for k in 0..j {
+                        s += z[j * n + k] * z[i * n + k]
+                    }
+                    for k in j + 1..<i {
+                        s += z[k * n + j] * z[i * n + k]
+                    }
+                    e[j] = s / h
+                    f += e[j] * z[i * n + j]
+                }
+                let hh = f / (h + h)
+                for j in 0..l {
+                    let fj = z[i * n + j]
+                    let gj = e[j] - hh * fj
+                    e[j] = gj
+                    for k in 0..j {
+                        z[j * n + k] = z[j * n + k] - (fj * e[k] + gj * z[i * n + k])
+                    }
+                }
+            }
+        } else {
+            e[i] = z[i * n + l]
+        }
+        d[i] = h
+        i -= 1
+    }
+    d[0] = 0.0
+    e[0] = 0.0
+    for r in 0..<n {
+        if d[r] != 0.0 {
+            for j in 0..<r {
+                var g = 0.0
+                for k in 0..<r {
+                    g += z[r * n + k] * z[k * n + j]
+                }
+                for k in 0..<r {
+                    z[k * n + j] = z[k * n + j] - g * z[k * n + r]
+                }
+            }
+        }
+        d[r] = z[r * n + r]
+        z[r * n + r] = 1.0
+        for j in 0..<r {
+            z[j * n + r] = 0.0
+            z[r * n + j] = 0.0
+        }
+    }
+    // Rows are quicker to turn than columns: work on the transpose.
+    var t = transposedList(z, n, n)
+    for r in 1..<n {
+        e[r - 1] = e[r]
+    }
+    e[n - 1] = 0.0
+    for l in 0..<n {
+        var rounds = 0
+        while true {
+            var m = l
+            while m < n - 1 {
+                let size = d[m].abs() + d[m + 1].abs()
+                if e[m].abs() <= 2.220446049250313e-16 * size {
+                    break
+                }
+                m += 1
+            }
+            if m == l {
+                break
+            }
+            rounds += 1
+            if rounds > 200 {
+                fail("the eigenvalues of a ${n} by ${n} matrix do not settle: does it hold a NaN or an infinity?")
+            }
+            var g = (d[l + 1] - d[l]) / (2.0 * e[l])
+            var r = (g * g + 1.0).sqrt()
+            g = d[m] - d[l] + e[l] / (g + (if g >= 0.0 { r } else { -r }))
+            var s = 1.0
+            var c = 1.0
+            var p = 0.0
+            var q = m - 1
+            var early = false
+            while q >= l {
+                let f = s * e[q]
+                let b = c * e[q]
+                r = (f * f + g * g).sqrt()
+                e[q + 1] = r
+                if r == 0.0 {
+                    d[q + 1] = d[q + 1] - p
+                    e[m] = 0.0
+                    early = true
+                    break
+                }
+                s = f / r
+                c = g / r
+                g = d[q + 1] - p
+                r = (d[q] - g) * s + 2.0 * c * b
+                p = s * r
+                d[q + 1] = g + p
+                g = c * r - b
+                for k in 0..<n {
+                    let w = t[(q + 1) * n + k]
+                    let u = t[q * n + k]
+                    t[(q + 1) * n + k] = s * u + c * w
+                    t[q * n + k] = c * u - s * w
+                }
+                q -= 1
+            }
+            if early {
+                continue
+            }
+            d[l] = d[l] - p
+            e[l] = g
+            e[m] = 0.0
+        }
+    }
+    var order: List<Int> = []
+    for k in 0..<n {
+        order.add(k)
+    }
+    order = order.sortedBy { -d[it] }
+    var values: List<f64> = []
+    var vectors: List<f64> = []
+    for k in order {
+        values.add(d[k])
+        vectors.addAll(t.slice(k * n, k * n + n))
+    }
+    return (values, vectors)
+}
+
+// The `n` by `d` matrix `a` with rows and columns exchanged.
+internal fun transposedList(a: List<f64>, n: Int, d: Int): List<f64> {
+    var out: List<f64> = []
+    out.reserve(n * d)
+    for j in 0..<d {
+        for i in 0..<n {
+            out.add(a[i * d + j])
+        }
+    }
+    return out
+}
+
+// `a b` for `a` of `n` rows and `m` columns and `b` of `m` rows and `k`
+// columns.
+internal fun product(a: List<f64>, n: Int, m: Int, b: List<f64>, k: Int): List<f64> {
+    var out = repeatedF(0.0, n * k)
+    for i in 0..<n {
+        for p in 0..<m {
+            let v = a[i * m + p]
+            if v == 0.0 {
+                continue
+            }
+            for j in 0..<k {
+                out[i * k + j] = out[i * k + j] + v * b[p * k + j]
+            }
+        }
+    }
+    return out
+}
+
+// Whether the Gram matrix `g` (`d` by `d`) is that of independent
+// columns: no pivot of its Cholesky factor is lost to rounding.
+internal fun independent(g: List<f64>, d: Int): Bool {
+    var l = g
+    for j in 0..<d {
+        var p = l[j * d + j]
+        for q in 0..<j {
+            p -= l[j * d + q] * l[j * d + q]
+        }
+        if not (p > 1e-11 * g[j * d + j]) {
+            return false
+        }
+        let root = p.sqrt()
+        l[j * d + j] = root
+        for i in j + 1..<d {
+            var s = l[i * d + j]
+            for q in 0..<j {
+                s -= l[i * d + q] * l[j * d + q]
+            }
+            l[i * d + j] = s / root
+        }
+    }
+    return true
+}
+
+// The shortest `w` among those that best solve `g w = b`, for a
+// symmetric `g` (`d` by `d`) that has no inverse.
+internal fun shortestSolution(g: List<f64>, d: Int, b: List<f64>): List<f64> {
+    let (values, vectors) = symmetricEigen(g, d)
+    var w = repeatedF(0.0, d)
+    for k in 0..<d {
+        if not (values[k] > values[0] * 1e-11) {
+            continue
+        }
+        var s = 0.0
+        for j in 0..<d {
+            s += vectors[k * d + j] * b[j]
+        }
+        s = s / values[k]
+        for j in 0..<d {
+            w[j] = w[j] + s * vectors[k * d + j]
+        }
+    }
+    return w
+}
+
+internal fun larger(a: f64, b: f64): f64 = if a > b { a } else { b }
+
+internal fun smaller(a: f64, b: f64): f64 = if a < b { a } else { b }
+
+// `v`, or the nearer end of `low..high` when it is outside.
+internal fun within(v: f64, low: f64, high: f64): f64 = if v < low { low } else if v > high { high } else { v }

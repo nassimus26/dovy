@@ -9,7 +9,8 @@ import tensor.{Tensor, tensor}
 
 // Ordinary least squares: `y ≈ x · coef + intercept`, minimizing the sum
 // of squared errors. Solved from the normal equations of the centered
-// data, which needs the columns of `x` to be independent.
+// data. When columns of `x` depend on each other, the solution with the
+// smallest coefficients is taken, as scikit-learn.
 pub class LinearRegression(pub fitIntercept: Bool = true) : Estimator {
     pub var coef: Tensor<f64> = tensor([], [0])
     pub var intercept: f64 = 0.0
@@ -42,7 +43,7 @@ pub class Ridge(pub alpha: Penalty = 1.0, pub fitIntercept: Bool = true) : Estim
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
 }
 
-fun fitRidge(x: Tensor<f64>, y: Tensor<f64>, alpha: f64, intercept: Bool, what: String): (Tensor<f64>, f64) {
+internal fun fitRidge(x: Tensor<f64>, y: Tensor<f64>, alpha: f64, intercept: Bool, what: String): (Tensor<f64>, f64) {
     let (v, n, d) = matrix(x, what)
     let t = targets(y, n, what)
     let means = if intercept { columnMeans(v, n, d) } else { repeatedF(0.0, d) }
@@ -63,7 +64,7 @@ fun fitRidge(x: Tensor<f64>, y: Tensor<f64>, alpha: f64, intercept: Bool, what: 
         g[i * d + i] = g[i * d + i] + alpha
     }
     let rhs = crossProduct(xc, n, d, yc, 1)
-    let w = choleskySolve(g, d, rhs, 1) ?? fail("${what}: the features are linearly dependent; use Ridge with alpha > 0")
+    let w = if independent(g, d) { choleskySolve(g, d, rhs, 1) ?? shortestSolution(g, d, rhs) } else { shortestSolution(g, d, rhs) }
     var b = ty
     for j in 0..<d {
         b -= means[j] * w[j]
@@ -71,7 +72,7 @@ fun fitRidge(x: Tensor<f64>, y: Tensor<f64>, alpha: f64, intercept: Bool, what: 
     return (tensor(w, [d]), if intercept { b } else { 0.0 })
 }
 
-fun linearPredict(x: Tensor<f64>, coef: Tensor<f64>, intercept: f64, what: String): Tensor<f64> {
+internal fun linearPredict(x: Tensor<f64>, coef: Tensor<f64>, intercept: f64, what: String): Tensor<f64> {
     let (v, n, d) = matrix(x, what)
     if coef.count != d {
         fail("${what}: fitted on ${coef.count} features, given ${d}; call fit first")
@@ -102,7 +103,7 @@ internal fun repeatedF(value: f64, n: Int): List<f64> {
 // for more, minimized by L-BFGS as scikit-learn's default solver does.
 // The intercepts are not penalized; with several classes they are only
 // fixed up to a constant, and are given with mean 0.
-pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub tolerance: f64 = 1e-4) : Estimator {
+pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub tolerance: f64 = 1e-4) : Probabilistic {
     pub var classes: List<Int> = []
     // `[classes, features]`, or `[1, features]` for two classes.
     pub var coef: Tensor<f64> = tensor([], [0, 0])
@@ -216,10 +217,10 @@ pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub t
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
 }
 
-fun sigmoid(z: f64): f64 = if z >= 0.0 { 1.0 / (1.0 + (-z).exp()) } else { z.exp() / (1.0 + z.exp()) }
+internal fun sigmoid(z: f64): f64 = if z >= 0.0 { 1.0 / (1.0 + (-z).exp()) } else { z.exp() / (1.0 + z.exp()) }
 
 // log(1 + e^z), without overflow.
-fun softplus(z: f64): f64 = if z > 0.0 { z + (-z).exp().log1p() } else { z.exp().log1p() }
+internal fun softplus(z: f64): f64 = if z > 0.0 { z + (-z).exp().log1p() } else { z.exp().log1p() }
 
 // The penalized loss of two classes and its gradient: `p` is the weights,
 // then the intercept.
@@ -294,4 +295,385 @@ fun softmaxLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, k: Int, ys: List<Int
         g[i] = g[i] + penalty * p[i]
     }
     return (loss, g)
+}
+
+// --- Penalties that set coefficients to zero ---
+
+// Least squares with an L1 penalty: minimizes
+// `|y - x w|² / (2 n) + alpha |w|₁`. Coefficients that do not help end at
+// exactly 0. Solved one coefficient at a time, until the duality gap is
+// below `tolerance` times `|y|²`, as scikit-learn.
+pub class Lasso(pub alpha: Penalty = 1.0, pub fitIntercept: Bool = true, pub maxIter: Int = 1000, pub tolerance: f64 = 1e-4) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let fitted = fitElastic(x, y, alpha, 1.0, fitIntercept, maxIter, tolerance, "Lasso")
+        coef = tensor(fitted.coef, [fitted.coef.count])
+        intercept = fitted.intercept
+        iterations = fitted.iterations
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "Lasso")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// A share from 0 to 1.
+pub type Share = f64 where it >= 0.0 and it <= 1.0
+
+// Least squares with both penalties: `l1Ratio` of `alpha` goes to
+// `|w|₁`, the rest to `|w|² / 2`.
+pub class ElasticNet(pub alpha: Penalty = 1.0, pub l1Ratio: Share = 0.5, pub fitIntercept: Bool = true, pub maxIter: Int = 1000, pub tolerance: f64 = 1e-4) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let fitted = fitElastic(x, y, alpha, l1Ratio, fitIntercept, maxIter, tolerance, "ElasticNet")
+        coef = tensor(fitted.coef, [fitted.coef.count])
+        intercept = fitted.intercept
+        iterations = fitted.iterations
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "ElasticNet")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+internal value LinearFit(internal coef: List<f64>, internal intercept: f64, internal iterations: Int)
+
+// Samples ready for a linear fit: the columns of `x` one after the other
+// and `y`, both with their means taken off when there is an intercept.
+internal value Centered(internal columns: List<f64>, internal y: List<f64>, internal means: List<f64>, internal yMean: f64, internal n: Int, internal d: Int) {
+    internal fun interceptFor(w: List<f64>): f64 = yMean - dot(means, w)
+}
+
+internal fun centeredColumns(v: List<f64>, t: List<f64>, n: Int, d: Int, intercept: Bool): Centered {
+    let means = if intercept { columnMeans(v, n, d) } else { repeatedF(0.0, d) }
+    var mean = 0.0
+    if intercept {
+        for value in t {
+            mean += value
+        }
+        mean = mean / f64(n)
+    }
+    let m = mean
+    return Centered(transposedList(centered(v, n, d, means), n, d), t.map { it - m }, means, m, n, d)
+}
+
+internal fun fitElastic(x: Tensor<f64>, y: Tensor<f64>, alpha: f64, ratio: f64, intercept: Bool, maxIter: Int, tolerance: f64, what: String): LinearFit {
+    let (v, n, d) = matrix(x, what)
+    let data = centeredColumns(v, targets(y, n, what), n, d, intercept)
+    let (w, its) = coordinateDescent(data, repeatedF(0.0, d), alpha, ratio, maxIter, tolerance)
+    return LinearFit(w, data.interceptFor(w), its)
+}
+
+// Minimizes `|y - x w|² / 2 + l1 |w|₁ + l2 |w|² / 2` from `start`, where
+// `l1 = alpha ratio n` and `l2 = alpha (1 - ratio) n`.
+internal fun coordinateDescent(data: Centered, start: List<f64>, alpha: f64, ratio: f64, maxIter: Int, tolerance: f64): (List<f64>, Int) {
+    let n = data.n
+    let d = data.d
+    let c = data.columns
+    let y = data.y
+    let l1 = alpha * ratio * f64(n)
+    let l2 = alpha * (1.0 - ratio) * f64(n)
+    var norms = repeatedF(0.0, d)
+    for j in 0..<d {
+        var s = 0.0
+        for i in 0..<n {
+            s += c[j * n + i] * c[j * n + i]
+        }
+        norms[j] = s
+    }
+    var w = start
+    // The errors, y - x w.
+    var r = y
+    for j in 0..<d {
+        if w[j] != 0.0 {
+            for i in 0..<n {
+                r[i] = r[i] - w[j] * c[j * n + i]
+            }
+        }
+    }
+    let goal = tolerance * dot(y, y)
+    var iter = 0
+    while iter < maxIter {
+        iter += 1
+        var most = 0.0
+        var moved = 0.0
+        for j in 0..<d {
+            if norms[j] == 0.0 {
+                continue
+            }
+            let old = w[j]
+            var s = 0.0
+            for i in 0..<n {
+                s += c[j * n + i] * r[i]
+            }
+            s += old * norms[j]
+            let size = s.abs() - l1
+            let next = if size > 0.0 { (if s > 0.0 { size } else { -size }) / (norms[j] + l2) } else { 0.0 }
+            if next != old {
+                for i in 0..<n {
+                    r[i] = r[i] + (old - next) * c[j * n + i]
+                }
+                w[j] = next
+            }
+            if (next - old).abs() > moved {
+                moved = (next - old).abs()
+            }
+            if next.abs() > most {
+                most = next.abs()
+            }
+        }
+        if most == 0.0 or moved / most <= tolerance or iter == maxIter {
+            if elasticGap(data, w, r, l1, l2) <= goal {
+                break
+            }
+        }
+    }
+    return (w, iter)
+}
+
+// How far `w` may be from the minimum: the duality gap.
+internal fun elasticGap(data: Centered, w: List<f64>, r: List<f64>, l1: f64, l2: f64): f64 {
+    let n = data.n
+    var dual = 0.0
+    for j in 0..<data.d {
+        var s = -l2 * w[j]
+        for i in 0..<n {
+            s += data.columns[j * n + i] * r[i]
+        }
+        if s.abs() > dual {
+            dual = s.abs()
+        }
+    }
+    let r2 = dot(r, r)
+    let w2 = dot(w, w)
+    var norm1 = 0.0
+    for v in w {
+        norm1 += v.abs()
+    }
+    let k = if dual > l1 { l1 / dual } else { 1.0 }
+    let base = if dual > l1 { 0.5 * r2 * (1.0 + k * k) } else { r2 }
+    return base + l1 * norm1 - k * dot(r, data.y) + 0.5 * l2 * (1.0 + k * k) * w2
+}
+
+// --- Penalties chosen by cross-validation ---
+
+// Ridge regression with the penalty of `alphas` whose leave-one-out
+// errors are the smallest.
+pub class RidgeCV(pub alphas: List<f64> = [0.1, 1.0, 10.0], pub fitIntercept: Bool = true) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    // The penalty chosen.
+    pub var alpha: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "RidgeCV")
+        let t = targets(y, n, "RidgeCV")
+        let data = centeredColumns(v, t, n, d, fitIntercept)
+        let rowsOfX = transposedList(data.columns, d, n)
+        let (values, vectors) = symmetricEigen(gram(rowsOfX, n, d), d)
+        // The samples along the eigenvectors: one error per sample and
+        // penalty comes from these without fitting again.
+        let along = product(rowsOfX, n, d, transposedList(vectors, d, d), d)
+        let heights = crossProduct(along, n, d, data.y, 1)
+        var best = -1.0
+        for a in alphas {
+            if not (a > 0.0) {
+                fail("RidgeCV: penalties are above 0, not ${a}")
+            }
+            var total = 0.0
+            for i in 0..<n {
+                var fitted = 0.0
+                var leverage = if fitIntercept { 1.0 / f64(n) } else { 0.0 }
+                for k in 0..<d {
+                    let shrink = 1.0 / (larger(values[k], 0.0) + a)
+                    fitted += along[i * d + k] * heights[k] * shrink
+                    leverage += along[i * d + k] * along[i * d + k] * shrink
+                }
+                let e = (data.y[i] - fitted) / (1.0 - leverage)
+                total += e * e
+            }
+            if best < 0.0 or total < best {
+                best = total
+                alpha = a
+            }
+        }
+        let (c, b) = fitRidge(x, y, alpha, fitIntercept, "RidgeCV")
+        coef = c
+        intercept = b
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "RidgeCV")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The elastic net with the penalty chosen by cross-validation among
+// `alphas`, or among `count` penalties from the smallest that sets every
+// coefficient to 0 down to a thousandth of it.
+pub class ElasticNetCV(pub l1Ratio: Share = 0.5, pub alphas: List<f64> = [], pub count: AtLeastOne = 100, pub folds: KFold = KFold(), pub fitIntercept: Bool = true, pub maxIter: Int = 1000, pub tolerance: f64 = 1e-4) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    // The penalty chosen.
+    pub var alpha: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "ElasticNetCV")
+        let t = targets(y, n, "ElasticNetCV")
+        if l1Ratio == 0.0 and alphas.count == 0 {
+            fail("ElasticNetCV: with l1Ratio = 0 there is no largest penalty to start from; give `alphas`")
+        }
+        let whole = centeredColumns(v, t, n, d, fitIntercept)
+        var grid = alphas.sortedBy { -it }
+        if grid.count == 0 {
+            var top = 0.0
+            for j in 0..<d {
+                var s = 0.0
+                for i in 0..<n {
+                    s += whole.columns[j * n + i] * whole.y[i]
+                }
+                top = larger(top, s.abs())
+            }
+            top = top / (f64(n) * l1Ratio)
+            for i in 0..<count {
+                let along = if count == 1 { 0.0 } else { f64(i) / f64(count - 1) }
+                grid.add(top * (-3.0 * along * 10.0.log()).exp())
+            }
+        }
+        var errors = repeatedF(0.0, grid.count)
+        for (train, test) in folds.split(n) {
+            var tv: List<f64> = []
+            var tt: List<f64> = []
+            for r in train {
+                tv.addAll(v.slice(r * d, r * d + d))
+                tt.add(t[r])
+            }
+            let part = centeredColumns(tv, tt, train.count, d, fitIntercept)
+            var w = repeatedF(0.0, d)
+            for (g, a) in grid.indexed() {
+                w = coordinateDescent(part, w, a, l1Ratio, maxIter, tolerance).0
+                let b = part.interceptFor(w)
+                var s = 0.0
+                for r in test {
+                    var e = t[r] - b
+                    for j in 0..<d {
+                        e -= v[r * d + j] * w[j]
+                    }
+                    s += e * e
+                }
+                errors[g] = errors[g] + s / f64(test.count)
+            }
+        }
+        var best = 0
+        for g in 1..<grid.count {
+            if errors[g] < errors[best] {
+                best = g
+            }
+        }
+        alpha = grid[best]
+        let (w, _) = coordinateDescent(whole, repeatedF(0.0, d), alpha, l1Ratio, maxIter, tolerance)
+        coef = tensor(w, [d])
+        intercept = whole.interceptFor(w)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "ElasticNetCV")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The lasso with its penalty chosen by cross-validation, as
+// `ElasticNetCV`.
+pub class LassoCV(pub alphas: List<f64> = [], pub count: AtLeastOne = 100, pub folds: KFold = KFold(), pub fitIntercept: Bool = true, pub maxIter: Int = 1000, pub tolerance: f64 = 1e-4) : Estimator {
+    let inner = ElasticNetCV(1.0, alphas, count, folds, fitIntercept, maxIter, tolerance)
+    pub get coef: Tensor<f64> = inner.coef
+    pub get intercept: f64 = inner.intercept
+    pub get alpha: f64 = inner.alpha
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { inner.fit(x, y) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = inner.predict(x)
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = inner.score(x, y)
+}
+
+// --- Linear classifiers ---
+
+// Ridge regression on targets of -1 and 1, one fit per class when there
+// are more than two; the class of the highest score wins.
+pub class RidgeClassifier(pub alpha: Penalty = 1.0, pub fitIntercept: Bool = true) : Scored {
+    pub var classes: List<Int> = []
+    // `[classes, features]`, or `[1, features]` for two classes.
+    pub var coef: Tensor<f64> = tensor([], [0, 0])
+    pub var intercept: Tensor<f64> = tensor([], [0])
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (_, n, d) = matrix(x, "RidgeClassifier")
+        let labels = labelsOf(y, n, "RidgeClassifier")
+        classes = severalClasses(labels, "RidgeClassifier")
+        var w: List<f64> = []
+        var b: List<f64> = []
+        for cl in againstTheRest(classes) {
+            let signs = labels.map { if it == cl { 1.0 } else { -1.0 } }
+            let (c, i) = fitRidge(x, tensor(signs, [n]), alpha, fitIntercept, "RidgeClassifier")
+            w.addAll(c.toList())
+            b.add(i)
+        }
+        coef = tensor(w, [b.count, d])
+        intercept = tensor(b, [b.count])
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef, intercept, "RidgeClassifier")
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
+
+// The classes of `labels`, two or more.
+internal fun severalClasses(labels: List<Int>, what: String): List<Int> {
+    let classes = classesOf(labels)
+    if classes.count < 2 {
+        fail("${what} needs at least two classes, and the targets have ${classes.count}")
+    }
+    return classes
+}
+
+// The classes that each get a fit against all others: every one, or only
+// the second of two.
+internal fun againstTheRest(classes: List<Int>): List<Int> = if classes.count == 2 { [classes[1]] } else { classes }
+
+// `x coefᵀ + intercept`: one column per row of `coef`, or one value per
+// sample when `coef` has one row.
+internal fun linearScores(x: Tensor<f64>, coef: Tensor<f64>, intercept: Tensor<f64>, what: String): Tensor<f64> {
+    let (v, n, d) = matrix(x, what)
+    let k = coef.shape[0]
+    if k == 0 or coef.shape[1] != d {
+        fail("${what}: fitted on ${coef.shape[1]} features, given ${d}; call fit first")
+    }
+    let w = coef.toList()
+    let b = intercept.toList()
+    var out: List<f64> = []
+    out.reserve(n * k)
+    for r in 0..<n {
+        for c in 0..<k {
+            var s = b[c]
+            for j in 0..<d {
+                s += v[r * d + j] * w[c * d + j]
+            }
+            out.add(s)
+        }
+    }
+    return if k == 1 { tensor(out, [n]) } else { tensor(out, [n, k]) }
+}
+
+// The class of each row's highest score; with one score per row, the
+// second class where it is above 0.
+internal fun highestScore(scores: Tensor<f64>, classes: List<Int>): Tensor<f64> {
+    if scores.rank == 2 {
+        return mostLikely(scores, classes)
+    }
+    return tensor(scores.toList().map { f64(if it > 0.0 { classes[1] } else { classes[0] }) }, [scores.count])
 }

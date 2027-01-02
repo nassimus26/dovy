@@ -1,0 +1,326 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Naive Bayes classifiers, as scikit-learn's `sklearn.naive_bayes`: each
+// feature is taken as independent of the others within a class.
+
+import tensor.{Tensor, tensor}
+
+// Log-probabilities up to a constant per row, made into probabilities.
+internal fun normalized(joint: List<f64>, n: Int, k: Int): Tensor<f64> {
+    var out: List<f64> = []
+    for r in 0..<n {
+        let row = joint.slice(r * k, r * k + k)
+        let total = logSumExp(row)
+        for v in row {
+            out.add((v - total).exp())
+        }
+    }
+    return tensor(out, [n, k])
+}
+
+// The logarithm of each class's share of the samples, or the same for
+// all when `fit` is false.
+internal fun logPriors(counts: List<f64>, fit: Bool): List<f64> {
+    var n = 0.0
+    for c in counts {
+        n += c
+    }
+    let total = n
+    return counts.map { if fit { (it / total).log() } else { -f64(counts.count).log() } }
+}
+
+// Features that follow a normal distribution within each class.
+pub class GaussianNB(pub varSmoothing: Penalty = 1e-9) : Probabilistic {
+    pub var classes: List<Int> = []
+    // The mean and the variance of each feature in each class:
+    // `[classes, features]`.
+    pub var theta: Tensor<f64> = tensor([], [0, 0])
+    pub var variance: Tensor<f64> = tensor([], [0, 0])
+    pub var classPrior: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "GaussianNB")
+        let (codes, cl) = encoded(labelsOf(y, n, "GaussianNB"))
+        let k = cl.count
+        let (mu, counts) = classMeans(v, n, d, codes, k)
+        // A little of the widest feature's variance goes to all of them.
+        let all = columnMeans(v, n, d)
+        var spread = repeatedF(0.0, d)
+        var s = repeatedF(0.0, k * d)
+        for r in 0..<n {
+            let c = Int(codes[r])
+            for j in 0..<d {
+                let e = v[r * d + j] - all[j]
+                spread[j] += e * e / f64(n)
+                let w = v[r * d + j] - mu[c * d + j]
+                s[c * d + j] += w * w / counts[c]
+            }
+        }
+        let extra = varSmoothing * largest(spread)
+        classes = cl
+        theta = tensor(mu, [k, d])
+        variance = tensor(s.map { it + extra }, [k, d])
+        classPrior = counts.map { it / f64(n) }
+    }
+
+    fun joint(x: Tensor<f64>): (List<f64>, Int) {
+        let (v, n, d) = matrix(x, "GaussianNB")
+        checkFitted(theta.shape[1], d, "GaussianNB")
+        let k = classes.count
+        let mu = theta.toList()
+        let s = variance.toList()
+        var base: List<f64> = []
+        for c in 0..<k {
+            var b = classPrior[c].log()
+            for j in 0..<d {
+                b -= 0.5 * (2.0 * 3.141592653589793 * s[c * d + j]).log()
+            }
+            base.add(b)
+        }
+        var out: List<f64> = []
+        for r in 0..<n {
+            for c in 0..<k {
+                var b = base[c]
+                for j in 0..<d {
+                    let e = v[r * d + j] - mu[c * d + j]
+                    b -= 0.5 * e * e / s[c * d + j]
+                }
+                out.add(b)
+            }
+        }
+        return (out, n)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (j, n) = joint(x)
+        return normalized(j, n, classes.count)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (j, n) = joint(x)
+        return mostLikely(tensor(j, [n, classes.count]), classes)
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
+
+// The sum of each feature over the rows of each class, and the classes'
+// counts.
+internal fun classSums(v: List<f64>, n: Int, d: Int, codes: List<f64>, k: Int, what: String): (List<f64>, List<f64>) {
+    var sums = repeatedF(0.0, k * d)
+    var counts = repeatedF(0.0, k)
+    for r in 0..<n {
+        let c = Int(codes[r])
+        counts[c] += 1.0
+        for j in 0..<d {
+            let e = v[r * d + j]
+            if e < 0.0 {
+                fail("${what} takes counts, which are not below 0: ${e}")
+            }
+            sums[c * d + j] += e
+        }
+    }
+    return (sums, counts)
+}
+
+// Features that count things, such as the words of a text. `alpha` is
+// added to every count, so that a word never seen in a class does not
+// rule it out.
+pub class MultinomialNB(pub alpha: Penalty = 1.0, pub fitPrior: Bool = true) : Probabilistic {
+    pub var classes: List<Int> = []
+    // The logarithm of each feature's chance in each class:
+    // `[classes, features]`.
+    pub var featureLogProb: Tensor<f64> = tensor([], [0, 0])
+    pub var classLogPrior: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "MultinomialNB")
+        let (codes, cl) = encoded(labelsOf(y, n, "MultinomialNB"))
+        let (sums, counts) = classSums(v, n, d, codes, cl.count, "MultinomialNB")
+        classes = cl
+        featureLogProb = tensor(smoothedLogs(sums, cl.count, d, alpha), [cl.count, d])
+        classLogPrior = logPriors(counts, fitPrior)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = normalized(linearScores(x, featureLogProb, column(classLogPrior, classes.count), "MultinomialNB").toList(), x.shape[0], classes.count)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
+
+// log((sum + alpha) / (row's total + alpha d)), for each of `k` rows.
+internal fun smoothedLogs(sums: List<f64>, k: Int, d: Int, alpha: f64): List<f64> {
+    var out: List<f64> = []
+    for c in 0..<k {
+        var total = 0.0
+        for j in 0..<d {
+            total += sums[c * d + j] + alpha
+        }
+        for j in 0..<d {
+            out.add(((sums[c * d + j] + alpha) / total).log())
+        }
+    }
+    return out
+}
+
+// As `MultinomialNB`, each class described by the samples of the others:
+// better when some classes have many more samples than others.
+pub class ComplementNB(pub alpha: Penalty = 1.0, pub norm: Bool = false) : Probabilistic {
+    pub var classes: List<Int> = []
+    pub var featureLogProb: Tensor<f64> = tensor([], [0, 0])
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "ComplementNB")
+        let (codes, cl) = encoded(labelsOf(y, n, "ComplementNB"))
+        let k = cl.count
+        let (sums, _) = classSums(v, n, d, codes, k, "ComplementNB")
+        var others = repeatedF(0.0, k * d)
+        for j in 0..<d {
+            var total = 0.0
+            for c in 0..<k {
+                total += sums[c * d + j]
+            }
+            for c in 0..<k {
+                others[c * d + j] = total - sums[c * d + j]
+            }
+        }
+        var logs = smoothedLogs(others, k, d, alpha)
+        for c in 0..<k {
+            var total = -1.0
+            if norm {
+                total = 0.0
+                for j in 0..<d {
+                    total += logs[c * d + j]
+                }
+            }
+            for j in 0..<d {
+                logs[c * d + j] /= total
+            }
+        }
+        classes = cl
+        featureLogProb = tensor(logs, [k, d])
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = normalized(linearScores(x, featureLogProb, column(repeatedF(0.0, classes.count), classes.count), "ComplementNB").toList(), x.shape[0], classes.count)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
+
+// Features that are there or not: above `binarize` counts as there.
+pub class BernoulliNB(pub alpha: Penalty = 1.0, pub binarize: f64 = 0.0, pub fitPrior: Bool = true) : Probabilistic {
+    pub var classes: List<Int> = []
+    // The logarithm of the chance that each feature is there.
+    pub var featureLogProb: Tensor<f64> = tensor([], [0, 0])
+    pub var classLogPrior: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "BernoulliNB")
+        let (codes, cl) = encoded(labelsOf(y, n, "BernoulliNB"))
+        let k = cl.count
+        let level = binarize
+        let (sums, counts) = classSums(v.map { if it > level { 1.0 } else { 0.0 } }, n, d, codes, k, "BernoulliNB")
+        var logs: List<f64> = []
+        for c in 0..<k {
+            for j in 0..<d {
+                logs.add(((sums[c * d + j] + alpha) / (counts[c] + 2.0 * alpha)).log())
+            }
+        }
+        classes = cl
+        featureLogProb = tensor(logs, [k, d])
+        classLogPrior = logPriors(counts, fitPrior)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "BernoulliNB")
+        checkFitted(featureLogProb.shape[1], d, "BernoulliNB")
+        let k = classes.count
+        let logs = featureLogProb.toList()
+        let absent = logs.map { (-(it.exp())).log1p() }
+        var joint: List<f64> = []
+        for r in 0..<n {
+            for c in 0..<k {
+                var s = classLogPrior[c]
+                for j in 0..<d {
+                    s += if v[r * d + j] > binarize { logs[c * d + j] } else { absent[c * d + j] }
+                }
+                joint.add(s)
+            }
+        }
+        return normalized(joint, n, k)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
+
+// Features that are categories, numbered from 0.
+pub class CategoricalNB(pub alpha: Penalty = 1.0, pub fitPrior: Bool = true) : Probabilistic {
+    pub var classes: List<Int> = []
+    pub var classLogPrior: List<f64> = []
+    // For each feature, `[class][category]` in one list, and its number
+    // of categories.
+    var logs: List<List<f64>> = []
+    var sizes: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "CategoricalNB")
+        let (codes, cl) = encoded(labelsOf(y, n, "CategoricalNB"))
+        let k = cl.count
+        var counts = repeatedF(0.0, k)
+        for c in codes {
+            counts[Int(c)] += 1.0
+        }
+        logs = []
+        sizes = []
+        for j in 0..<d {
+            var size = 0
+            for r in 0..<n {
+                let c = wholeNumber(v[r * d + j], "CategoricalNB")
+                if c < 0 {
+                    fail("CategoricalNB: categories are numbered from 0, not ${c}")
+                }
+                if c + 1 > size {
+                    size = c + 1
+                }
+            }
+            var seen = repeatedF(0.0, k * size)
+            for r in 0..<n {
+                seen[Int(codes[r]) * size + Int(v[r * d + j])] += 1.0
+            }
+            logs.add(smoothedLogs(seen, k, size, alpha))
+            sizes.add(size)
+        }
+        classes = cl
+        classLogPrior = logPriors(counts, fitPrior)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "CategoricalNB")
+        checkFitted(sizes.count, d, "CategoricalNB")
+        let k = classes.count
+        var joint: List<f64> = []
+        for r in 0..<n {
+            for c in 0..<k {
+                var s = classLogPrior[c]
+                for j in 0..<d {
+                    let of = wholeNumber(v[r * d + j], "CategoricalNB")
+                    if of < 0 or of >= sizes[j] {
+                        fail("CategoricalNB: category ${of} of feature ${j} was not seen by fit")
+                    }
+                    s += logs[j][c * sizes[j] + of]
+                }
+                joint.add(s)
+            }
+        }
+        return normalized(joint, n, k)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
