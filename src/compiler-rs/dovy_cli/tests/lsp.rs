@@ -392,6 +392,29 @@ fn hovering_shows_named_facts() {
     assert!(c.child.wait().unwrap().success());
 }
 
+/// A constant is a function to the checker, and a variable that never
+/// changes to an editor: where it is declared, and where it is read.
+#[test]
+fn a_constant_has_the_colour_of_one() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    let text = "const LIMIT: Int = 3\n\nfun main() {\n    print(LIMIT)\n}\n";
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    let tokens = c.request("textDocument/semanticTokens/full", json!({ "textDocument": { "uri": doc } }));
+    let data: Vec<u64> = tokens["data"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+    // Of each token: its length, its type (8 is a variable) and its
+    // modifiers (1 declares, 2 is read only).
+    let limits: Vec<&[u64]> = data.chunks(5).map(|t| &t[2..]).filter(|t| t[0] == 5 && t[1] == 8).collect();
+    assert_eq!(limits, [&[5, 8, 3][..], &[5, 8, 2][..]], "{data:?}");
+}
+
 #[test]
 fn errors_point_at_their_utf16_columns() {
     let (_dir, root) = project();

@@ -31,6 +31,22 @@ fun main() {
 }
 "#;
 
+/// Lists, objects and a variable that has no value yet where it stops, on
+/// line 8.
+const SHAPES: &str = r#"class Line(name: String, price: f64, count: Int)
+
+fun main() {
+    let lines = [Line("tea", 4.5, 2), Line("bread", 3.25, 1)]
+    let none: List<Int> = []
+    var sum = 0.0
+    for line in lines {
+        sum += line.price * f64(line.count)
+    }
+    let after = sum + 1.0
+    print("$after ${none.count}")
+}
+"#;
+
 /// A class with a method that an annotation generates with `quote`: the
 /// quote's method is on lines 5 to 9, its statements on 6, 7 and 8, and the
 /// annotation's use on line 15.
@@ -252,6 +268,52 @@ fn stops_on_a_line_and_shows_dovy_values() {
     let main = locals(&mut s, &frames[1]);
     assert!(main.contains(&("name".into(), "\"Dovy\"".into())), "{main:?}");
     assert!(main.contains(&("total".into(), "0".into())), "{main:?}");
+
+    s.send("disconnect", json!({ "terminateDebuggee": true }));
+    drop(s);
+    drop(child);
+}
+
+/// A list shows its length, an object its fields, and a variable nothing
+/// before the line that declares it has run.
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn shows_lists_and_objects_and_no_variable_too_early() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("prog.dovy");
+    std::fs::write(&source, SHAPES).unwrap();
+    let Some((mut s, child)) = start(dir.path()) else { return };
+
+    s.send("launch", json!({ "program": source.display().to_string(), "cwd": dir.path().display().to_string() }));
+    s.wait("initialized", |m| m["event"] == "initialized");
+    let at = |lines: &[u32]| {
+        let breakpoints: Vec<Value> = lines.iter().map(|l| json!({ "line": l })).collect();
+        json!({ "source": { "path": source.display().to_string() }, "breakpoints": breakpoints })
+    };
+    s.request("setBreakpoints", at(&[8, 11]));
+    s.request("configurationDone", json!({}));
+    let mut stop = |s: &mut Session| -> Vec<(String, String)> {
+        let stopped = s.wait("stopped", |m| m["event"] == "stopped");
+        let stack = s.request("stackTrace", json!({ "threadId": stopped["body"]["threadId"] }));
+        let scopes = s.request("scopes", json!({ "frameId": stack["stackFrames"][0]["id"] }));
+        let vars = s.request("variables", json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] }));
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        vars["variables"].as_array().unwrap().iter().map(|v| (text(&v["name"]), text(&v["value"]))).collect()
+    };
+    let value = |vars: &[(String, String)], name: &str| vars.iter().find(|v| v.0 == name).map(|v| v.1.clone());
+
+    let first = stop(&mut s);
+    assert_eq!(value(&first, "lines").as_deref(), Some("2 elements"), "{first:?}");
+    assert_eq!(value(&first, "none").as_deref(), Some("0 elements"), "{first:?}");
+    assert_eq!(value(&first, "sum").as_deref(), Some("0"), "{first:?}");
+    let line = value(&first, "line").unwrap_or_default();
+    assert!(line.ends_with("Line(name = \"tea\", price = 4.5, count = 2)"), "{first:?}");
+    assert_eq!(value(&first, "after"), None, "{first:?}");
+
+    s.request("setBreakpoints", at(&[11]));
+    s.request("continue", json!({ "threadId": 1 }));
+    let last = stop(&mut s);
+    assert_eq!(value(&last, "after").as_deref(), Some("13.25"), "{last:?}");
 
     s.send("disconnect", json!({ "terminateDebuggee": true }));
     drop(s);

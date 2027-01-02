@@ -1829,9 +1829,16 @@ internal class Analysis(
         return out
     }
 
+    // Whether `t` never changes: a constant, which is a function without
+    // parameters to the checker.
+    internal fun readOnly(t: Sym): Bool = t.kind == T_FUNC and cx.source(t.a).kind == SOURCE_CONST
+
     // The semantic token type of a name.
     internal fun tokenKind(t: Sym): Int {
         if t.kind == T_FUNC {
+            if readOnly(t) {
+                return SEM_VARIABLE
+            }
             let k = program.funcs[t.a].kind
             return if k == FuncKind.Method or k == FuncKind.MutMethod or k == FuncKind.Member or k == FuncKind.Extension or k == FuncKind.Getter then SEM_METHOD else SEM_FUNCTION
         }

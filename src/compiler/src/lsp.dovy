@@ -522,7 +522,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 ("documentFormattingProvider", jbool(true)),
                 ("completionProvider", jobj([("triggerCharacters", jstrs(["."]))])),
                 ("signatureHelpProvider", jobj([("triggerCharacters", jstrs(["(", ","])), ("retriggerCharacters", jstrs([","]))])),
-                ("semanticTokensProvider", jobj([("legend", jobj([("tokenTypes", jstrs(SEM_TYPES)), ("tokenModifiers", jstrs(["declaration"]))])), ("full", jbool(true))])),
+                ("semanticTokensProvider", jobj([("legend", jobj([("tokenTypes", jstrs(SEM_TYPES)), ("tokenModifiers", jstrs(["declaration", "readonly"]))])), ("full", jbool(true))])),
             ])
             return replied(jobj([("capabilities", caps), ("serverInfo", jobj([("name", jstr("dovy")), ("version", jstr(VERSION))]))]))
         }
@@ -1931,7 +1931,7 @@ internal class Server(internal std: String, internal prelude: String) {
         var named: Map<String, (Int, Int)> = [:]
         for o in a.occs {
             if o.file == fi {
-                named["${o.start}:${o.end}"] = (a.tokenKind(o.target), if o.def then 1 else 0)
+                named["${o.start}:${o.end}"] = (a.tokenKind(o.target), (if o.def then 1 else 0) + (if a.readOnly(o.target) then 2 else 0))
             }
         }
         let tree = f.tree

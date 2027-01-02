@@ -68,6 +68,9 @@ object DovySemanticTokens : LspSemanticTokensSupport() {
     override fun getTextAttributesKey(tokenType: String, modifiers: List<String>): TextAttributesKey? =
         when (tokenType) {
             "type", "class", "enum", "interface", "struct", "typeParameter" -> DovyColours.TYPE
+            "variable" ->
+                if ("readonly" in modifiers) DefaultLanguageHighlighterColors.CONSTANT
+                else super.getTextAttributesKey(tokenType, modifiers)
             else -> super.getTextAttributesKey(tokenType, modifiers)
         }
 }

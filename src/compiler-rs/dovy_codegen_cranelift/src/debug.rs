@@ -10,7 +10,7 @@
 //! has a single location for the whole function: an offset from the frame
 //! pointer, which dev builds always keep.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use cranelift_codegen::Context;
 use cranelift_codegen::isa::TargetIsa;
@@ -19,7 +19,7 @@ use cranelift_module::FuncId as ClFuncId;
 use cranelift_object::ObjectProduct;
 use cranelift_object::object::write::{Object, Relocation as ObjRelocation, SectionId as ObjSectionId, SymbolSection};
 use cranelift_object::object::{BinaryFormat, RelocationEncoding, RelocationFlags, RelocationKind, SectionKind};
-use dovy_mir::{DbgTy, Function, LayoutId, Loc, OBJECT_HEADER, Program};
+use dovy_mir::{Base, DbgTy, Function, LayoutId, Loc, LocalId, OBJECT_HEADER, Operand, Place, Program, Rvalue, Stmt};
 use gimli::constants::*;
 use gimli::write::{
     Address, AttributeValue, CommonInformationEntry, DwarfUnit, EndianVec, Expression, FileId, FrameTable, LineProgram,
@@ -229,6 +229,54 @@ fn add_relocation(
         .map_err(|e| Error(format!("relocating debug information: {e}")))
 }
 
+/// Per variable of `func`: the first line of the function's file that
+/// writes it. None for a parameter, and where no such line is known.
+fn declared_lines(func: &Function) -> Vec<Option<u32>> {
+    let mut first: HashMap<LocalId, Option<u32>> =
+        func.vars.iter().filter(|v| !v.param && !v.by_ref).map(|v| (v.local, None)).collect();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts) {
+        // A call may also fill in a variable through its address.
+        let address = |o: &Operand| if let Operand::Addr(p) = o { Some(*p) } else { None };
+        let written: Vec<Place> = match &s.kind {
+            Stmt::Assign(dst, Rvalue::Use(o)) => [Some(*dst), address(o)].into_iter().flatten().collect(),
+            Stmt::Assign(dst, _) | Stmt::Copy { dst, .. } => vec![*dst],
+            Stmt::Call { dest, args, .. } => dest.iter().copied().chain(args.iter().filter_map(address)).collect(),
+        };
+        for place in written {
+            if let Base::Local(l) = place.base
+                && let Some(line) = first.get_mut(&l)
+            {
+                // Code of another file, as a quote's, has lines of its own:
+                // the variable then shows everywhere.
+                let at = if s.loc.file == func.loc.file { s.loc.line } else { 0 };
+                *line = Some(line.map_or(at, |l| l.min(at)));
+            }
+        }
+    }
+    func.vars.iter().map(|v| first.get(&v.local).copied().flatten().filter(|l| *l > func.loc.line)).collect()
+}
+
+/// The code of `func` where a variable declared on `line` has its value:
+/// that of the lines after it, or from that line on when it is the last.
+fn visible(func: &Function, c: &Compiled, line: u32, symbol: usize) -> Vec<Range> {
+    let here = |l: &Loc| l.file == func.loc.file;
+    let last = !c.rows.iter().any(|(_, l)| here(l) && l.line > line);
+    let shows = |l: &Loc| !here(l) || l.line > line || last && l.line == line;
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for (i, (from, loc)) in c.rows.iter().enumerate() {
+        let to = c.rows.get(i + 1).map_or(c.size, |r| r.0);
+        if !shows(loc) || to <= *from {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some(r) if r.1 == *from => r.1 = to,
+            _ => ranges.push((*from, to)),
+        }
+    }
+    let at = |offset: u32| Address::Symbol { symbol, addend: i64::from(offset) };
+    ranges.into_iter().map(|(from, to)| Range::StartLength { begin: at(from), length: u64::from(to - from) }).collect()
+}
+
 /// Builds the compilation unit of the program.
 struct Dwarf<'p> {
     unit: DwarfUnit,
@@ -333,11 +381,26 @@ impl<'p> Dwarf<'p> {
             e.set(DW_AT_decl_file, AttributeValue::FileIndex(Some(files[func.loc.file as usize])));
             e.set(DW_AT_decl_line, AttributeValue::Udata(func.loc.line as u64));
         }
-        for (var, offset) in func.vars.iter().zip(&c.var_offsets) {
+        // A variable shows from the line after its declaration on: before
+        // that its place in the frame holds whatever was there. Each
+        // declaring line has a block, inside the one of the line before.
+        let declared = declared_lines(func);
+        let mut blocks: BTreeMap<u32, UnitEntryId> = declared.iter().flatten().map(|l| (*l, sp)).collect();
+        let mut parent = sp;
+        for (line, block) in &mut blocks {
+            let ranges = visible(func, c, *line, index);
+            if !ranges.is_empty() {
+                let list = self.unit.unit.ranges.add(RangeList(ranges));
+                parent = self.unit.unit.add(parent, DW_TAG_lexical_block);
+                self.unit.unit.get_mut(parent).set(DW_AT_ranges, AttributeValue::RangeListRef(list));
+            }
+            *block = parent;
+        }
+        for ((var, offset), line) in func.vars.iter().zip(&c.var_offsets).zip(&declared) {
             let Some(offset) = offset else { continue };
             let ty = self.ty(var.ty);
             let tag = if var.param { DW_TAG_formal_parameter } else { DW_TAG_variable };
-            let v = self.unit.unit.add(sp, tag);
+            let v = self.unit.unit.add(line.map_or(sp, |l| blocks[&l]), tag);
             let e = self.unit.unit.get_mut(v);
             e.set(DW_AT_name, AttributeValue::String(var.name.clone().into_bytes()));
             e.set(DW_AT_type, AttributeValue::UnitRef(ty));
@@ -375,6 +438,11 @@ impl<'p> Dwarf<'p> {
         id
     }
 
+    fn bytes(&mut self) -> UnitEntryId {
+        let byte = self.ty(DbgTy::Int { bits: 8, signed: false });
+        self.pointer(byte)
+    }
+
     fn ty(&mut self, ty: DbgTy) -> UnitEntryId {
         if let Some(&id) = self.types.get(&ty) {
             return id;
@@ -392,9 +460,21 @@ impl<'p> Dwarf<'p> {
                 self.base(&name, enc, bits / 8)
             }
             DbgTy::Float { bits } => self.base(if bits == 64 { "Float" } else { "f32" }, DW_ATE_float, bits / 8),
+            // A list, by a name that `dovy dap` shows with its length: the
+            // address of its block.
             DbgTy::Bytes => {
-                let byte = self.ty(DbgTy::Int { bits: 8, signed: false });
-                self.pointer(byte)
+                let block = self.bytes();
+                let root = self.unit.unit.root();
+                let id = self.unit.unit.add(root, DW_TAG_structure_type);
+                let e = self.unit.unit.get_mut(id);
+                e.set(DW_AT_name, AttributeValue::String(b"List".to_vec()));
+                e.set(DW_AT_byte_size, AttributeValue::Udata(u64::from(self.program.ptr_bytes)));
+                let m = self.unit.unit.add(id, DW_TAG_member);
+                let e = self.unit.unit.get_mut(m);
+                e.set(DW_AT_name, AttributeValue::String(b"block".to_vec()));
+                e.set(DW_AT_type, AttributeValue::UnitRef(block));
+                e.set(DW_AT_data_member_location, AttributeValue::Udata(0));
+                id
             }
             DbgTy::String => self.structure(dovy_mir::STRING, 0),
             DbgTy::Value(l) => self.structure(l, 0),
@@ -438,7 +518,8 @@ impl<'p> Dwarf<'p> {
         e.set(DW_AT_name, AttributeValue::String(layout.name.clone().into_bytes()));
         e.set(DW_AT_byte_size, AttributeValue::Udata((header + layout.size) as u64));
         for f in &layout.fields {
-            let ty = self.ty(f.ty);
+            // A string's bytes are no list.
+            let ty = if l == dovy_mir::STRING && f.ty == DbgTy::Bytes { self.bytes() } else { self.ty(f.ty) };
             let m = self.unit.unit.add(id, DW_TAG_member);
             let e = self.unit.unit.get_mut(m);
             e.set(DW_AT_name, AttributeValue::String(f.name.clone().into_bytes()));

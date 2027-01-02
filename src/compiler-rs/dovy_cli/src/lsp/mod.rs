@@ -71,7 +71,9 @@ pub(crate) mod semantic {
     pub const COMMENT: u32 = 14;
     pub const STRING: u32 = 15;
     pub const NUMBER: u32 = 16;
-    pub const MODIFIERS: &[&str] = &["declaration"];
+    pub const MODIFIERS: &[&str] = &["declaration", "readonly"];
+    pub const DECLARATION: u32 = 1;
+    pub const READONLY: u32 = 2;
 }
 
 /// The part of a type's name after its package: `Date` of `time.Date`.
@@ -1594,15 +1596,19 @@ impl Server {
         let (pi, fi, _) = self.locate(params)?;
         let a = self.analysis(pi);
         let f = &a.files[fi];
-        let occs: HashMap<TextRange, (u32, bool)> =
-            a.occs.iter().filter(|o| o.file == fi).map(|o| (o.range, (a.token_kind(o.target), o.def))).collect();
+        let modifiers = |o: &analysis::Occ| {
+            (if o.def { semantic::DECLARATION } else { 0 })
+                | (if a.read_only(o.target) { semantic::READONLY } else { 0 })
+        };
+        let occs: HashMap<TextRange, (u32, u32)> =
+            a.occs.iter().filter(|o| o.file == fi).map(|o| (o.range, (a.token_kind(o.target), modifiers(o)))).collect();
         let mut data: Vec<u32> = Vec::new();
         let (mut last_line, mut last_col) = (0u32, 0u32);
         for t in f.parse.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
             let kind = t.kind();
             let r = t.text_range();
-            let (ty, modifiers) = if let Some(&(ty, def)) = occs.get(&r) {
-                (ty, u32::from(def))
+            let (ty, modifiers) = if let Some(&(ty, modifiers)) = occs.get(&r) {
+                (ty, modifiers)
             } else if kind.is_keyword()
                 || (kind.is_contextual_keyword()
                     && t.parent().is_some_and(|p| p.kind() != SyntaxKind::NAME_REF && p.kind() != SyntaxKind::NAME))

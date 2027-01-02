@@ -1287,6 +1287,7 @@ impl Analysis {
     pub fn token_kind(&self, target: Target) -> u32 {
         use super::semantic::*;
         match target {
+            Target::Func(f) if self.is_const(f) => VARIABLE,
             Target::Func(f) => match self.hir.func(f).kind {
                 FuncKind::Method { .. } | FuncKind::Trait { .. } | FuncKind::Extension { .. } => METHOD,
                 _ => FUNCTION,
@@ -1308,6 +1309,20 @@ impl Analysis {
             Target::Trait(_) => INTERFACE,
             Target::Annotation(_) | Target::Alias(..) => TYPE,
         }
+    }
+
+    /// Whether `target` never changes: a constant.
+    pub fn read_only(&self, target: Target) -> bool {
+        matches!(target, Target::Func(f) if self.is_const(f))
+    }
+
+    /// A constant is a function without parameters to the checker.
+    fn is_const(&self, f: FuncId) -> bool {
+        let def = self.hir.func(f);
+        def.params.is_empty()
+            && def.span.file < self.files.len()
+            && self.text(def.span.file, def.span.range) == bare(&def.name)
+            && self.decl_node(def.span.file, def.span.range).is_some_and(|n| n.kind() == CONST_DECL)
     }
 }
 

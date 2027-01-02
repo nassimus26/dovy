@@ -22,6 +22,11 @@ const INIT_COMMANDS: &[&str] = &[
     // A string is UTF-8 bytes and a length, not terminated by zero; one of up to 7
     // bytes may lie in the pointer's own word, whose lowest bit is then set.
     "type summary add --category dovy -x \"^String$\" --python-script \"p = valobj.GetChildMemberWithName('ptr').GetValueAsUnsigned(); n = valobj.GetChildMemberWithName('len').GetValueAsUnsigned(); e = lldb.SBError(); b = (p.to_bytes(8, 'little')[1:n + 1] if p & 1 else valobj.GetProcess().ReadMemory(p, n, e)) if n else b''; return chr(34) + (b or b'').decode('utf-8', 'replace') + chr(34)\"",
+    // A list is the address of a block: a header of 16 bytes, then the length.
+    "type summary add --category dovy -x \"^List$\" --python-script \"n = valobj.GetChildAtIndex(0).GetValueAsUnsigned(); c = valobj.GetProcess().ReadUnsignedFromMemory(n + 16, 8, lldb.SBError()) if n else 0; return str(c) + (' element' if c == 1 else ' elements')\"",
+    // An object is a pointer to its fields; those that are objects too are
+    // only named, since they may lead back to it.
+    "type summary add --category dovy -x \"^[A-Z][^*]* [*]$\" --python-script \"t = valobj.GetType().GetPointeeType(); k = lambda c: (c.GetType().GetPointeeType().GetName() + '(...)' if c.GetValueAsUnsigned() else 'null') if c.TypeIsPointerType() else (c.GetSummary() or c.GetValue() or '...'); f = [valobj.GetChildAtIndex(i) for i in range(min(valobj.GetNumChildren(), 6))]; return '' if t.GetTypeClass() != lldb.eTypeClassStruct or not valobj.GetValueAsUnsigned() else t.GetName() + '(' + ', '.join(c.GetName() + ' = ' + k(c) for c in f) + (', ...' if valobj.GetNumChildren() > 6 else '') + ')'\"",
     "type category enable dovy",
 ];
 
