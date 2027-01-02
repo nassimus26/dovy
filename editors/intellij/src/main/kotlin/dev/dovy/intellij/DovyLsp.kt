@@ -6,9 +6,11 @@ package dev.dovy.intellij
 import com.intellij.codeInsight.completion.CompletionParameters
 import com.intellij.codeInsight.lookup.LookupElement
 import com.intellij.codeInsight.lookup.LookupElementDecorator
+import com.intellij.codeInsight.template.impl.TemplateManagerImpl
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
@@ -89,6 +91,13 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
  * that has nothing left to write.
  */
 object DovyCompletion : LspCompletionSupport() {
+    /** Not by itself while a new name is typed in a rename: Enter would take what the list offers. */
+    override fun shouldRunCodeCompletion(parameters: CompletionParameters): Boolean =
+        !(parameters.isAutoPopup && isRenaming(parameters.editor)) && super.shouldRunCodeCompletion(parameters)
+
+    private fun isRenaming(editor: Editor): Boolean =
+        TemplateManagerImpl.getTemplateState(editor)?.getVariableValue("LSP_RENAME_PRIMARY") != null
+
     override fun createLookupElement(parameters: CompletionParameters, item: CompletionItem): LookupElement? {
         val element = super.createLookupElement(parameters, item) ?: return null
         return if (item.additionalTextEdits.isNullOrEmpty()) element else Importing(element)
