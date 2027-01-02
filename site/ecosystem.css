@@ -230,14 +230,14 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .packages details.more { margin-top: 14px; }
 .packages details.more .pkgs { padding: 0; }
 .home-pkgs { margin-top: 26px; }
-.home-pkgs h3 { margin: 0 0 10px; font-size: 1.15rem; }
+.home-pkgs h3 { margin: 0 0 16px; font-size: 1.15rem; }
 .home-pkgs h3 small { font-size: .85rem; font-weight: 400; color: var(--ink-2); }
 /* Columns that fill from top to bottom: a short group leaves no hole beside a long one. */
-.home-pkgs dl { columns: 3; column-gap: 32px; margin: 0; }
+.home-pkgs dl { columns: 3; column-gap: 44px; column-rule: 1px solid var(--line); margin: 0; }
 .home-pkgs dl > div { break-inside: avoid; padding-bottom: 20px; }
 @media (max-width: 1000px) { .home-pkgs dl { columns: 2; } }
 @media (max-width: 640px) { .home-pkgs dl { columns: 1; } .home-pkgs dl > div { padding-bottom: 14px; } }
-.home-pkgs dt { font-size: .8rem; font-weight: 700; color: var(--ink-2); margin-bottom: 2px; }
+.home-pkgs dt { font-size: .9rem; font-weight: 700; color: var(--ink); margin-bottom: 4px; }
 .home-pkgs dd { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: .92rem; }
 
 /* A product's video, on the product's own page only. */
