@@ -12,6 +12,7 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.ui.MessageType
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.util.execution.ParametersListUtil
@@ -201,7 +202,12 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
                     ?.firstNotNullOfOrNull { byId[it.asInt] }
                 val failed = failure
                 if (body.str("reason") == "exception") {
-                    handler.print("Stopped at a failure: ${body.str("text") ?: "the program failed"}\n", ProcessOutputTypes.STDERR)
+                    // Why it failed, in the console and beside the variables.
+                    client.request("exceptionInfo", jsonOf("threadId" to threadId)).handle { info, _ ->
+                        val why = info?.str("description") ?: body.str("text") ?: "the program failed"
+                        handler.print("Stopped at a failure: $why\n", ProcessOutputTypes.STDERR)
+                        session.reportMessage(why, MessageType.ERROR)
+                    }
                 }
                 if (body.str("reason") == "exception" && failed != null) {
                     if (!session.breakpointReached(failed, null, context)) {

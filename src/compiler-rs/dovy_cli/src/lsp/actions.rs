@@ -802,7 +802,7 @@ fn test_first(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
     }
     Some(Action {
         title: TEST_FIRST.into(),
-        kind: "quickfix",
+        kind: "refactor.rewrite",
         problem: None,
         edits: vec![(file, at, edit)],
         preferred: false,
@@ -1249,6 +1249,10 @@ fn inline_function(a: &Analysis, file: usize, range: TextRange) -> Option<Action
     }
     let (df, decl, params) = fun_decl(a, f)?;
     if !a.files[df].user || decl.children().any(|c| c.kind() == ANNOTATION) {
+        return None;
+    }
+    // The expression alone would lose what the function checks.
+    if decl.children().any(|c| c.kind() == CONTRACT) {
         return None;
     }
     let expr = only_expression(&decl)?;
