@@ -50,6 +50,7 @@ mod mirmutant;
 mod mirtext;
 mod openapi;
 mod pgclient;
+mod pgo;
 mod probes;
 mod project;
 mod proto;
@@ -580,6 +581,10 @@ enum Command {
         /// `dovy build --explain` does.
         #[arg(long)]
         explain: Option<PathBuf>,
+        /// Print instead the sample profile `dovy build --pgo` makes of this
+        /// recording, and after a line `; IR` the IR of such a build.
+        #[arg(long)]
+        pgo: Vec<String>,
     },
     /// Run the benchmark gates of chapter 27.9 from `bench/manifest.toml`.
     #[command(hide = true)]
@@ -639,9 +644,12 @@ struct BuildArgs {
     /// Profile-guided optimization, for release builds (chapter 27.3):
     /// `record` builds a program that writes its profile each time it runs;
     /// a path (the recorded directory, a `.profraw` or a `.profdata`)
-    /// optimizes with that profile.
-    #[arg(long, value_name = "record|PATH")]
-    pgo: Option<String>,
+    /// optimizes with that profile. So does a `.dovyrec` that `dovy profile
+    /// cpu` made of any running build, or a directory of them (20.9): the
+    /// option may be repeated to merge several. `auto` runs the project's
+    /// `bench` blocks and optimizes for what they did.
+    #[arg(long, value_name = "record|auto|PATH")]
+    pgo: Vec<String>,
     /// For `wasm32-web`: put the first frame of a Dovy-UI program in its
     /// page, as an image and static HTML, for search engines and until the
     /// program is loaded (chapter 30.7). The program is built for this
@@ -1070,7 +1078,7 @@ fn command(cli: Cli) -> ExitCode {
                 Ok(ExitCode::SUCCESS)
             })
         }
-        Command::LlvmIr { path, target, parts, object, release, mixed, explain } => {
+        Command::LlvmIr { path, target, parts, object, release, mixed, explain, pgo } => {
             PRINTS_MIR.store(true, std::sync::atomic::Ordering::Relaxed);
             // A microcontroller's program is not the same code (23.8).
             if let Some(t) = target.as_deref().filter(|t| targets::board(t)) {
@@ -1083,6 +1091,17 @@ fn command(cli: Cli) -> ExitCode {
                 };
                 let dot = dovy_codegen_llvm::dot_features(None, &triple);
                 println!("; dot {} {} {}", u8::from(dot.vnni512), u8::from(dot.vnni256), u8::from(dot.sdot));
+                if !pgo.is_empty() {
+                    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+                    let files = pgo::recordings(&pgo, &cwd)?.ok_or_else(|| "not a recording".to_string())?;
+                    print!("{}", pgo::sampled(&program, &files, false)?.text);
+                    let mut options = dovy_codegen::Options::new("module");
+                    options.profile = dovy_codegen::Profile::Samples { data: PathBuf::new(), hot: Default::default() };
+                    let ir = dovy_codegen_llvm::emit_ir_with(&program, &triple, &options)
+                        .map_err(|e| Failure::from(e.to_string()))?;
+                    print!("; IR\n{ir}");
+                    return Ok(ExitCode::SUCCESS);
+                }
                 match parts {
                     None if mixed => {
                         let out = object.as_ref().ok_or_else(|| Failure::from("--mixed needs --object".to_string()))?;
@@ -2321,7 +2340,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     let extra = Extra {
         explain: args.explain.then(|| explain_path(&unit)),
-        profile: profile(args, &unit)?,
+        profile: profile(args, &unit, &program)?,
         cpu: args.cpu.clone(),
     };
     if unit.library {
@@ -2457,7 +2476,7 @@ fn record(args: &BuildArgs, unit: &project::Unit, program: &dovy_mir::Program, e
         None if args.release => sbom::Format::CycloneDx,
         None => sbom::Format::None,
     };
-    let opts = sbom_options(args.release, args.cpu.as_deref(), args.pgo.as_deref());
+    let opts = sbom_options(args.release, args.cpu.as_deref(), args.pgo.first().map(String::as_str));
     sbom::write(unit, program, exe, format, &opts)?;
     if args.provenance {
         let command: Vec<String> = std::env::args().skip(1).collect();
@@ -2468,13 +2487,38 @@ fn record(args: &BuildArgs, unit: &project::Unit, program: &dovy_mir::Program, e
 
 /// What `--pgo` asks for. Recordings go to `target/pgo` in a project, and
 /// to `<name>.pgo` beside a single file; a recording or a raw profile is
-/// merged into the build directory first.
-fn profile(args: &BuildArgs, unit: &project::Unit) -> Result<dovy_codegen::Profile, Failure> {
-    let Some(pgo) = &args.pgo else { return Ok(dovy_codegen::Profile::None) };
+/// merged into the build directory first. Recordings of `dovy profile cpu`
+/// are made into a profile of `program` there.
+fn profile(
+    args: &BuildArgs,
+    unit: &project::Unit,
+    program: &dovy_mir::Program,
+) -> Result<dovy_codegen::Profile, Failure> {
+    let Some(pgo) = args.pgo.first() else { return Ok(dovy_codegen::Profile::None) };
     if !args.release {
         return Err("`--pgo` is for release builds: add `--release`".to_string().into());
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let auto = args.pgo == ["auto"];
+    let given = if auto { Some(Vec::new()) } else { pgo::recordings(&args.pgo, &cwd)? };
+    if let Some(mut files) = given {
+        let target = targets::current();
+        if targets::small(target) || targets::board(target) {
+            return Err(format!("`--pgo` with a recording is not supported for {}", targets::name_of(target)).into());
+        }
+        if auto {
+            let Some(root) = &unit.root else {
+                return Err("`--pgo auto` runs the `bench` blocks of a project, and a single file has none; give a recording of `dovy profile cpu` instead".to_string().into());
+            };
+            files = pgo::benchmarks(&cwd.join(root), deps_options().offline)?;
+        }
+        let found = pgo::sampled(program, &files, auto)?;
+        let path = cwd.join(&unit.out_dir).join(format!("{}.samples.prof", unit.name));
+        std::fs::create_dir_all(&unit.out_dir)
+            .and_then(|()| std::fs::write(&path, &found.text))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        return Ok(dovy_codegen::Profile::Samples { data: path, hot: found.hot });
+    }
     match pgo.as_str() {
         "record" => {
             let dir = match &unit.root {
@@ -2489,10 +2533,6 @@ fn profile(args: &BuildArgs, unit: &project::Unit) -> Result<dovy_codegen::Profi
             std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
             Ok(dovy_codegen::Profile::Record(dir))
         }
-        "auto" => Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; \
-             until then, build with `--pgo record`, run the program on typical work, and build with the recording"
-            .to_string()
-            .into()),
         path => {
             std::fs::create_dir_all(&unit.out_dir)
                 .map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;

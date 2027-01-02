@@ -298,6 +298,14 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
             dovy_codegen::Profile::Use(data) => {
                 optimize.arg(format!("-fprofile-use={}", data.display()));
             }
+            dovy_codegen::Profile::Samples { data, .. } => {
+                // The code of a line is told apart as the profile does
+                // (`sampled.rs`), not as LLVM would. And what was not seen
+                // is worked out from all that was, as a flow: the samples
+                // of a block alone do not add up with those around it.
+                optimize.arg(format!("-fprofile-sample-use={}", data.display()));
+                optimize.args(["-mllvm", "-no-discriminators", "-mllvm", "-sample-profile-use-profi"]);
+            }
         }
         if options.explain.is_some() {
             optimize
@@ -308,7 +316,8 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
         // the optimized IR: the module is optimized to IR, then compiled
         // with the optimizer off, which gives the same code as one step.
         let hot = release && program.functions.iter().any(|f| f.hot);
-        let profiled = release && matches!(options.profile, dovy_codegen::Profile::Use(_));
+        let profiled =
+            release && matches!(options.profile, dovy_codegen::Profile::Use(_) | dovy_codegen::Profile::Samples { .. });
         let analyze = options.explain.is_some() || hot || profiled;
         // A large module goes from IR to an object without assembly text:
         // clang 18's assembler takes time that grows with the square of a
@@ -357,7 +366,11 @@ pub fn build(program: &Program, ir: &str, triple: &Triple, options: &Options) ->
                 let k = key(f);
                 program.files.iter().find(|p| key(&p.path) == k && p.display != "<prelude>")
             };
-            let mut found = super::residue::find(&text, &|f: &str| own_file(f).is_some());
+            let seen = match &options.profile {
+                dovy_codegen::Profile::Samples { hot, .. } => Some(hot),
+                _ => None,
+            };
+            let mut found = super::residue::find(&text, &|f: &str| own_file(f).is_some(), seen);
             for r in &mut found {
                 if let Some(p) = own_file(&r.file) {
                     r.file = p.path.clone();

@@ -882,6 +882,7 @@ fn profiles(
 ) -> std::collections::BTreeMap<usize, Profiled> {
     let mut out = std::collections::BTreeMap::new();
     let mut names: Vec<String> = Vec::new();
+    let dir = std::env::var_os(crate::pgo::PROFILES).map_or_else(|| out_dir.join("profiles"), PathBuf::from);
     for k in to_run {
         let all = args.cpu_profile.then_some(Profile { cpu: true, memory: false, locks: false });
         let Some(what) = tests[*k].profile.or(all).filter(|_| args.race.is_none() && args.schedule.is_none()) else {
@@ -902,7 +903,7 @@ fn profiles(
         if same > 0 {
             name = format!("{name}-{}", same + 1);
         }
-        out.insert(*k, Profiled { what, path: out_dir.join("profiles").join(format!("{name}.dovyrec")) });
+        out.insert(*k, Profiled { what, path: dir.join(format!("{name}.dovyrec")) });
     }
     out
 }

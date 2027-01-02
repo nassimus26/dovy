@@ -6,7 +6,7 @@
 // (LLVM promotes the scalars to registers), every check MIR asks for, and
 // each failure passed to the handler MIR names or out of the function.
 
-import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, DbgTy, Foreign, Function, Inline, LayoutField, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, STRING_LAYOUT, VTABLE_HEADER_WORDS, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
+import mir.{isComparison, Abi, Lane, BinOp, Callee, Const, CType, DbgTy, Foreign, Function, Inline, LayoutField, Loc, MTy, Num, Operand, Place, Program, Rvalue, Stmt, Terminator, TrapKind, UnOp, LIST_ELEMS, LIST_LEN, STRING_LAYOUT, PROVED, localPlace, hexOf, textOf, textOfHex, numTy, runtimeRaises, runtimeSignature, sizeClass, laneSize}
 
 // A value: its text and its LLVM type.
 internal value V(pub text: String, pub ty: String)
@@ -231,12 +231,19 @@ fun showMax(bits: Int, signed: Bool): String = if not signed and bits >= 64 then
 internal fun runFunction(m: Module, func: Function, index: Int, form: Form): Result<Unit, String> {
     let held = m.holds(index) or m.copies(func, index)
     let sp = if held then m.subprogram(func) else 0
-    let dbg = if held then m.loc(sp, func.loc.line, func.loc.col) else 0
+    let shape = if held and m.sampled then shapeOf(m.program, func) else null
+    var dbg = 0
+    if shape != null and (shape.lines.get(func.loc.line) ?? 0) > 0 {
+        // What a function does first is done once, its line or not.
+        dbg = m.loc(m.fileScope(sp, func.loc.file, ELSEWHERE), func.loc.line, func.loc.col)
+    } else if held {
+        dbg = m.loc(sp, func.loc.line, func.loc.col)
+    }
     let made = match m.cPlanOf(func) {
         Ok(p)  -> p
         Err(e) -> return Err(e)
     }
-    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func), form)
+    var g = FnGen(m, func, index, sp, dbg, made, nonNegative(func), form, shape)
     g.prepare()
     match g.body() {
         Ok(_)  -> {}
@@ -287,9 +294,13 @@ fun addPart(parts: inout List<CopyPart>, at: Int, size: Int, ty: String): Bool {
     return true
 }
 
-class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>, form: Form) {
+class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan: Plan?, nonNeg: List<Bool>, form: Form, shape: CodeShape?) {
     pub var out = StringBuilder()
     var next: Int = 0
+    // The position last set, and the block being generated. In a build that
+    // follows a recording `shape` tells the code of one line apart.
+    var spot: Loc = func.loc
+    var inBlock: Int = 0
     // The handler of failures the statement being generated raises.
     var unwind: Int? = null
     // The hidden parameter an aggregate result is written through.
@@ -477,9 +488,26 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
 
     fun setLoc(loc: Loc) {
         if loc.line != 0 {
-            let scope = if loc.file == func.loc.file then sp else m.fileScope(sp, loc.file)
-            dbg = m.loc(scope, loc.line, loc.col)
+            spot = loc
+            placeCode(shape?.place(loc.line, inBlock) ?? 0)
         }
+    }
+
+    // Give the code that follows the position last set, told apart from the
+    // rest of its line by `apart` (0: not) for a sample profile.
+    fun placeCode(apart: Int) {
+        let scope = if spot.file == func.loc.file and apart == 0 then sp else m.fileScope(sp, spot.file, apart)
+        dbg = m.loc(scope, spot.line, spot.col)
+    }
+
+    // The same when the build follows a recording, and nothing otherwise:
+    // the position to go back to (`dbg`).
+    fun mark(apart: Int): Int {
+        let before = dbg
+        if shape != null and spot.line != 0 {
+            placeCode(apart)
+        }
+        return before
     }
 
     fun local(l: Int): String = "%l$l"
@@ -678,8 +706,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             let ok = label()
             termLine("br i1 $full, label %$bad, label %$ok, !prof !${m.unlikely}")
             start(bad)
+            let here = mark(NEVER)
             emit("call void @dovy_rt_stack_overflow(ptr $fp) #7")
             termLine("unreachable")
+            dbg = here
             start(ok)
         }
         // Every scalar starts at zero, so no path reads an undefined one.
@@ -765,6 +795,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         while i < func.blocks.count {
             let block = func.blocks[i]
             start("b$i")
+            inBlock = i
             countsCalled = rarely[i]
             var k = 0
             while k < block.stmts.count {
@@ -786,6 +817,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             term(block.term)
             i += 1
         }
+        _ = mark(ELSEWHERE)
         if not exits.isEmpty {
             let t = func.ret ?? fail("a pair result")
             let rt = dovyRet(t)
@@ -1220,7 +1252,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let ok = label()
         termLine("br i1 $failed, label %$bad, label %$ok, !prof !${m.unlikely}")
         start(bad)
+        let here = mark(NEVER)
         raise(failure)
+        dbg = here
         start(ok)
     }
 
@@ -1258,7 +1292,9 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let ok = label()
         termLine("br i1 $cond, label %$bad, label %$ok, !prof !${m.unlikely}")
         start(bad)
+        let here = mark(NEVER)
         trap(kind, site)
+        dbg = here
         start(ok)
     }
 
@@ -1272,8 +1308,10 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         let go = label()
         termLine("br i1 $set, label %$slow, label %$go, !prof !${m.unlikely}")
         start(slow)
+        let here = mark(NEVER)
         emit("call void ${sym("dovy_rt_preempt_poll")}()")
         termLine("br label %$go")
+        dbg = here
         start(go)
     }
 
@@ -1358,46 +1396,26 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         if key == null {
             return false
         }
-        let index = slot.offset / p.ptrBytes - VTABLE_HEADER_WORDS
-        if index < 0 {
-            return false
-        }
-        var targets: List<Int> = []
-        for vt in p.vtables {
-            if vt.dynKey == key {
-                if index >= vt.funcs.count {
-                    return false
-                }
-                let f = vt.funcs[index]
-                if not targets.contains(f) {
-                    targets.add(f)
-                }
-            }
-        }
-        if targets.isEmpty or targets.count > 4 {
-            return false
-        }
-        // The arguments must fit each function as they fit the call.
-        for f in targets {
-            let callee = p.functions[f]
-            if callee.params.count != args.count or not sameRet(callee.ret, if dest != null then dest.ty else null) {
-                return false
-            }
-        }
+        let targets = tableTargets(p, key, slot, dest, args) ?? return false
         let address = load(slot).text
         let join = label()
+        let here = dbg
         for f in targets {
             let direct = label()
             let nextLabel = label()
             let same = ins("icmp eq ptr $address, ${symHex(p.functions[f].symbol)}")
             termLine("br i1 $same, label %$direct, label %$nextLabel")
             start(direct)
+            _ = mark(shape?.target(spot.line, f) ?? 0)
             dovyCall(Callee.Func(f), dest, args)
             termLine("br label %$join")
             start(nextLabel)
+            _ = mark(ELSEWHERE)
         }
+        _ = mark(NEVER)
         dovyCall(Callee.Indirect(slot), dest, args)
         termLine("br label %$join")
+        dbg = here
         start(join)
         return true
     }
@@ -1426,23 +1444,28 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
         }
         let address = load(slot).text
         let join = label()
+        let here = dbg
         for f in targets {
             let direct = label()
             let nextLabel = label()
             let same = ins("icmp eq ptr $address, ${symHex(m.program.functions[f].symbol)}")
             termLine("br i1 $same, label %$direct, label %$nextLabel, !prof !${m.likely}")
             start(direct)
+            dbg = here
             dovyCall(Callee.Func(f), dest, args)
             termLine("br label %$join")
             start(nextLabel)
+            _ = mark(ELSEWHERE)
         }
         // An argument in memory is given as a copy here: its own address
         // then goes only to the functions above, and once they are inlined
         // it stays in registers.
         apart = true
+        _ = mark(NEVER)
         dovyCall(Callee.Indirect(slot), dest, args)
         apart = false
         termLine("br label %$join")
+        dbg = here
         start(join)
         return true
     }
@@ -2230,12 +2253,16 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
             Terminator.Return                -> ret()
             Terminator.Fail(message, site)   -> {
                 m.runtime("dovy_rt_fail_value", ["ptr", "ptr", "i64", "ptr", "i32"], "ptr", true)
+                _ = mark(NEVER)
                 let msg = operand(message)
                 let args = siteArgs(site)
                 let f = ins("call nonnull ptr @dovy_rt_fail_value(ptr ${msg.text}, $args) #2")
                 raise(f)
             }
-            Terminator.Trap(kind, site)      -> trap(kind, site)
+            Terminator.Trap(kind, site)      -> {
+                _ = mark(NEVER)
+                trap(kind, site)
+            }
             Terminator.Unreachable           -> termLine("unreachable")
         }
     }
@@ -2341,7 +2368,7 @@ internal fun functionValues(program: Program): Map<String, List<Int>> {
 }
 
 // The function whose address `s` takes, or -1.
-fun valueMade(s: Stmt): Int = match s {
+internal fun valueMade(s: Stmt): Int = match s {
     Stmt.Assign(_, value) -> match value {
         Rvalue.Use(o) -> match o {
             Operand.Const(c) -> match c {
@@ -2369,7 +2396,7 @@ fun signature(takes: List<MTy>, gives: MTy?): String {
     return out.build()
 }
 
-fun sameRet(a: MTy?, b: MTy?): Bool {
+internal fun sameRet(a: MTy?, b: MTy?): Bool {
     if a == null or b == null {
         return a == null and b == null
     }

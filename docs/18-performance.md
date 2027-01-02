@@ -238,15 +238,28 @@ Three things the table often shows in a model written by hand, and what `tensor`
 | Option | What it does |
 |---|---|
 | `--cpu native` | Uses every instruction of this machine; `x86-64-v3`, `armv9`, `apple-m1` and others name a baseline for the machines you ship to |
-| `--pgo record`, then `--pgo <dir>` | Profile-guided optimization: build a program that records a profile as it runs, then build with that profile |
+| `--pgo prod.dovyrec` | Profile-guided optimization with a recording that `dovy profile cpu` made of a running program, any release build of it |
+| `--pgo auto` | The same with the project's `bench` blocks, which the build runs and records first |
+| `--pgo record`, then `--pgo <dir>` | The same with exact counts: build a slower program that records a profile as it runs, then build with that profile |
 | `--size-report` | Lists what the binary contains, by package and function, and what made each part reachable |
 | `--timings` | Says how long each phase of the build took |
 
 ```text
+dovy profile cpu 4242 --for 60s -o prod.dovyrec  # the program that serves, as it is
+dovy build --release --pgo prod.dovyrec app.dovy # pgo: 97% of the samples matched (5214 of 5375, 1 recording)
+```
+
+Repeat `--pgo`, or give a directory of `.dovyrec` files, to add up several recordings: each counts by its samples. A few thousand samples of typical work say enough; a recording with a few dozen knows only the hottest lines. The sources may have changed since: functions are found again by name and file, and their lines where they moved to. The build says how many of the samples still matched, and warns when it is under half; code that did not match is optimized as without a profile. Recordings of waits, memory or the heap are refused, since they do not say where the processor's time goes.
+
+With counts instead of samples:
+
+```text
 dovy build --release --pgo record app.dovy      # the program writes its profile into app.pgo/
-./app < typical-input.txt
+./release/app < typical-input.txt
 dovy build --release --pgo app.pgo app.dovy
 ```
+
+`--pgo record` does not work on Windows yet; the other two do not need it. With any profile, the build also warns about checks and allocations left in the loops where the time goes.
 
 PGO helps most where the hot paths depend on the data (parsers, interpreters, routers), by laying out and inlining for the paths the profile saw. `--cpu native` helps numeric loops most, by letting them use AVX2 or AVX-512; do not use it for binaries you ship to other machines.
 

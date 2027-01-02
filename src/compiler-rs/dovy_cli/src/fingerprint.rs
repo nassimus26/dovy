@@ -69,7 +69,7 @@ fn describe(path: &Path) -> Option<String> {
 /// glue), which always runs.
 pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
     if args.explain
-        || args.pgo.is_some()
+        || !args.pgo.is_empty()
         || args.prerender.is_some()
         || args.size_report
         || args.timings

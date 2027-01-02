@@ -161,8 +161,11 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     // Locations, by subprogram, line and column.
     pub var locs: Map<String, Int> = Map()
     // The scope of the code of a function that is written in another file
-    // than the function, by subprogram and file.
+    // than the function, or that a sample profile tells apart, by
+    // subprogram, file and discriminator.
     pub var fileScopes: Map<String, Int> = Map()
+    // Whether the build follows a recording of the CPU profiler.
+    pub var sampled = false
     pub var unlikely: Int = 0
     pub var likely: Int = 0
     // Access tags of class fields for alias analysis.
@@ -237,14 +240,16 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
 
     // The scope of code of the subprogram `sp` that is written in `file`,
     // another file than the subprogram's: what an annotation's `quote`
-    // generates beside a type of another file (13.9).
-    pub fun fileScope(sp: Int, file: Int): Int {
-        let key = "$sp $file"
+    // generates beside a type of another file (13.9). And that of code a
+    // sample profile tells apart from the rest of its line by `apart`
+    // (sampled.dovy), which DWARF writes as its double.
+    pub fun fileScope(sp: Int, file: Int, apart: Int): Int {
+        let key = "$sp $file $apart"
         let known = fileScopes.get(key)
         if known != null {
             return known
         }
-        let id = md("!DILexicalBlockFile(scope: !$sp, file: !${fileMd(file)}, discriminator: 0)")
+        let id = md("!DILexicalBlockFile(scope: !$sp, file: !${fileMd(file)}, discriminator: ${apart * 2})")
         fileScopes[key] = id
         return id
     }
@@ -870,11 +875,11 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         out.append(code.build())
         // Frame pointers, and no tail calls: a failure's stack trace walks
         // the frames (chapter 21.8).
-        out.append("attributes #0 = { nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\" }\n")
+        let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\"${if sampled then " \"use-sample-profile\"" else ""}"
+        out.append("attributes #0 = { $base }\n")
         out.append("attributes #1 = { cold nounwind }\n")
         out.append("attributes #2 = { nomerge }\n")
         out.append("attributes #3 = { alwaysinline nounwind }\n")
-        let base = "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
         out.append("attributes #4 = { alwaysinline $base }\n")
         out.append("attributes #5 = { noinline $base }\n")
         out.append("attributes #6 = { cold noinline $base }\n")
@@ -959,13 +964,14 @@ internal fun statementCount(f: Function): Int {
 // mixed one), which then copies small functions of the other parts.
 pub value SplitPart(pub index: Int, pub functions: List<Bool>, pub allRelease: Bool)
 
-// The LLVM IR of a whole program for `triple`, as text.
-pub fun emitIr(program: Program, triple: String, dot: DotFeatures): Result<String, String> = emitPart(program, triple, dot, null)
+// The LLVM IR of a whole program for `triple`, as text. `sampled` when it
+// is built with a recording of the CPU profiler.
+pub fun emitIr(program: Program, triple: String, dot: DotFeatures, sampled: Bool = false): Result<String, String> = emitPart(program, triple, dot, null, sampled = sampled)
 
 // The LLVM IR of a program, or of the part of it `part` names, as text.
 // `dataNames` names each constant by its contents (a quick part the build
 // cache keeps).
-pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?, quick: Bool = false, dataNames: List<String>? = null): Result<String, String> {
+pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: SplitPart?, quick: Bool = false, dataNames: List<String>? = null, sampled: Bool = false): Result<String, String> {
     if program.ptrBytes != 8 {
         return Err("the LLVM backend generates code for 64-bit targets only for now")
     }
@@ -973,6 +979,7 @@ pub fun emitPart(program: Program, triple: String, dot: DotFeatures, part: Split
     m.part = part
     m.quick = quick
     m.dataNames = dataNames
+    m.sampled = sampled
     // Not in a part the build cache keeps, whose IR is of its own functions.
     if dataNames == null {
         m.values = functionValues(program)
