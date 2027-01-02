@@ -10,13 +10,14 @@
 # They fail when MLIR's tools are missing, where the whole suite skips them.
 set -u
 cd "$(dirname "$0")/../.."
-packages=()
-for v in "$@"; do packages+=("clang-$v" "lld-$v" "llvm-$v" "mlir-$v-tools"); done
 sudo apt-get update -qq
-sudo apt-get install -y -qq "${packages[@]}" >/dev/null || exit 1
 failed=0
 for v in "$@"; do
+    # One version at a time: Ubuntu has one MLIR library installed at most.
+    sudo apt-get install -y -qq "clang-$v" "lld-$v" "llvm-$v" "mlir-$v-tools" "libmlir-$v" >/dev/null || exit 1
     bin=/usr/lib/llvm-$v/bin
+    # Ubuntu's tools of version 20 do not look for their library there.
+    export LD_LIBRARY_PATH=/usr/lib/llvm-$v/lib
     "$bin/mlir-opt" --version | grep -i "llvm version" || exit 1
     for run in "gpu mlir" "gpu the_kernel_dialect" "selfhost_gpu through_mlir"; do
         set -- $run
