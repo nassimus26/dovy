@@ -22,6 +22,7 @@ mod known;
 mod lines;
 mod migrated;
 mod names;
+mod proofs;
 pub mod trial;
 
 use std::collections::{HashMap, HashSet};
@@ -1022,17 +1023,23 @@ impl Server {
             Some(o) => {
                 let docs = a.def_of(o.target).and_then(|(f, r)| a.docs(f, r));
                 let docs = [docs, a.stands_for(o.target)].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
-                (a.describe(o.target), o.range, Some(docs).filter(|d| !d.is_empty()))
+                (proofs::described(a, o.target), o.range, Some(docs).filter(|d| !d.is_empty()))
             }
-            None => match a.expr_at(fi, offset) {
-                Some((range, ty)) => (a.hir.show(ty), range, None),
-                None => return Ok(Value::Null),
+            None => match proofs::clause_at(a, fi, offset) {
+                Some((range, clause, met)) => (clause, range, Some(met)),
+                None => match a.expr_at(fi, offset) {
+                    Some((range, ty)) => (a.hir.show(ty), range, None),
+                    None => return Ok(Value::Null),
+                },
             },
         };
         let mut value = format!("```dovy\n{code}\n```");
         let known = a.known_at(fi, range);
         if !known.is_empty() {
             value.push_str(&format!("\n\nKnown here: {}", known.join(", ")));
+        }
+        for c in proofs::at(a, fi, offset) {
+            value.push_str(&format!("\n\n{}", proofs::said(a, &c, &known)));
         }
         if let Some(d) = docs {
             value.push_str("\n\n");
@@ -1357,18 +1364,30 @@ impl Server {
             let end = offset_of(&f.lines, &f.text, &r["end"], self.enc).max(start);
             TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32))
         };
+        let place = |at: TextSize| {
+            let (line, character) = f.lines.position(&f.text, at.into(), self.enc);
+            json!({ "line": line, "character": character })
+        };
+        let checks = proofs::hints(a, fi, range).into_iter().map(|(at, label, why)| {
+            json!({
+                "position": place(at),
+                "label": label,
+                "tooltip": { "kind": "markdown", "value": why },
+                "paddingLeft": true,
+            })
+        });
         let hints: Vec<Value> = a
             .inlay_hints(fi, range)
             .into_iter()
             .map(|(at, label, ty)| {
-                let (line, character) = f.lines.position(&f.text, at.into(), self.enc);
                 json!({
-                    "position": { "line": line, "character": character },
+                    "position": place(at),
                     "label": label,
                     "kind": if ty { 1 } else { 2 },
                     "paddingRight": !ty,
                 })
             })
+            .chain(checks)
             .collect();
         Ok(Value::Array(hints))
     }
@@ -1585,6 +1604,9 @@ impl Server {
         let signature = a.signature(func);
         let parameters: Vec<Value> = labels.iter().map(|l| json!({ "label": l })).collect();
         let docs = a.def_of(Target::Func(func)).and_then(|(f, r)| a.docs(f, r));
+        let contract = dovy_hir::facts_report::contract_of(&a.hir, func);
+        let contract = (!contract.is_empty()).then(|| format!("```dovy\n{}\n```", contract.join("\n")));
+        let docs = contract.into_iter().chain(docs).reduce(|a, b| format!("{a}\n\n{b}"));
         let mut sig = json!({ "label": signature, "parameters": parameters, "activeParameter": active });
         if let Some(d) = docs {
             sig["documentation"] = json!({ "kind": "markdown", "value": d });

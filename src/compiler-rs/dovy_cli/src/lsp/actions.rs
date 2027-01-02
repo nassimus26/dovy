@@ -4,12 +4,13 @@
 //! Lints the editor shows as you type (chapter 18.4), and the code
 //! actions that fix a problem or reshape code (chapter 18.5).
 
+use dovy_hir::facts_report::Condition;
 use dovy_hir::{AdtKind, ExprKind, Ty};
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, SyntaxNode, TextRange, TextSize};
 
 use super::analysis::{Analysis, Target, short};
-use super::known;
+use super::{known, proofs};
 
 /// A problem shown in the editor: an error or warning of the checker, or
 /// a lint.
@@ -619,6 +620,9 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
         }
         out.push(action("source.fixAll.dovy"));
     }
+    if !out.iter().any(|x| x.title == TEST_FIRST) {
+        out.extend(test_first(a, file, range));
+    }
     out.extend(add_type(a, file, range));
     out.extend(extract_variable(a, file, range));
     out.extend(inline_variable(a, file, range));
@@ -767,31 +771,7 @@ pub fn named_apart(a: &Analysis, p: &Problem, fix: &Action, used: &[String]) -> 
 /// where a local of the function or `used` has that name.
 fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named: bool, used: &[String]) -> Vec<Edit> {
     let Some((name, ty)) = test.split_once(" is ") else { return Vec::new() };
-    let mut at = node_at(a, file, range);
-    let stmt = loop {
-        let Some(n) = at else { return Vec::new() };
-        let has = |k| n.children_with_tokens().any(|e| e.kind() == k);
-        let may_skip = matches!(
-            n.kind(),
-            IF_EXPR | MATCH_EXPR | LAMBDA | FOR_STMT | WHILE_STMT | SELECT_EXPR | COMPTIME_EXPR | BLOCK | FUN_DECL
-        ) || n.kind() == BIN_EXPR && (has(AND_KW) || has(OR_KW) || has(QUESTION));
-        if may_skip {
-            return Vec::new();
-        }
-        let up = n.parent();
-        if up.as_ref().is_some_and(|p| p.kind() == BLOCK) {
-            break n;
-        }
-        at = up;
-    };
-    let text = &a.files[file].text;
-    let s: usize = stmt.text_range().start().into();
-    let line_start = text[..s].rfind('\n').map_or(0, |i| i + 1);
-    let indent = &text[line_start..s];
-    if !indent.trim().is_empty() {
-        return Vec::new();
-    }
-    let before = TextRange::empty(TextSize::from(line_start as u32));
+    let Some((before, indent)) = before_statement(a, file, range) else { return Vec::new() };
     if !named {
         return vec![(file, before, format!("{indent}require({test})\n"))];
     }
@@ -808,6 +788,58 @@ fn require_before(a: &Analysis, file: usize, range: TextRange, test: &str, named
     }
     let value = a.text(file, range);
     vec![(file, before, format!("{indent}let {own} = {value}\n{indent}require({own} is {ty})\n")), (file, range, own)]
+}
+
+/// `require(...)` of the condition that the call, the index or the division
+/// at `range` needs and that is not proved there.
+fn test_first(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
+    let of = |c: &Condition| matches!(c.kind, "requires" | "index" | "division");
+    let found = proofs::at(a, file, range.start().into());
+    let (before, mut edit) = (found.iter().find(|c| of(c) && !c.proved)?.range, String::new());
+    let (at, indent) = before_statement(a, file, before)?;
+    for c in found.iter().filter(|c| of(c) && !c.proved) {
+        edit += &format!("{indent}require({})\n", proofs::test_of(a, c)?);
+    }
+    Some(Action {
+        title: TEST_FIRST.into(),
+        kind: "quickfix",
+        problem: None,
+        edits: vec![(file, at, edit)],
+        preferred: false,
+        class: Some(FixClass::Compiles),
+        tests: Vec::new(),
+    })
+}
+
+/// The place before the statement that `range` is in, where all of that
+/// statement runs and nothing else is on its line, and its indentation.
+fn before_statement(a: &Analysis, file: usize, range: TextRange) -> Option<(TextRange, &str)> {
+    let mut at = node_at(a, file, range);
+    let mut from: Option<SyntaxNode> = None;
+    let stmt = loop {
+        let n = at?;
+        let has = |k| n.children_with_tokens().any(|e| e.kind() == k);
+        let may_skip = matches!(
+            n.kind(),
+            IF_EXPR | MATCH_EXPR | LAMBDA | FOR_STMT | WHILE_STMT | SELECT_EXPR | COMPTIME_EXPR | BLOCK | FUN_DECL
+        ) || n.kind() == BIN_EXPR && (has(AND_KW) || has(OR_KW) || has(QUESTION));
+        // What an `if` or a `match` tests always runs.
+        let tested = matches!(n.kind(), IF_EXPR | MATCH_EXPR) && from.is_some() && n.first_child() == from;
+        if may_skip && !tested {
+            return None;
+        }
+        from = Some(n.clone());
+        let up = n.parent();
+        if up.as_ref().is_some_and(|p| p.kind() == BLOCK) {
+            break n;
+        }
+        at = up;
+    };
+    let text = &a.files[file].text;
+    let s: usize = stmt.text_range().start().into();
+    let line_start = text[..s].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[line_start..s];
+    indent.trim().is_empty().then(|| (TextRange::empty(TextSize::from(line_start as u32)), indent))
 }
 
 /// `typed`, `port: Port`, as the declaration of the parameter it names, of

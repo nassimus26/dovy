@@ -55,9 +55,48 @@ const KEYWORDS: List<String> = [
     "use",
 ]
 
+// The words of a condition, and those that begin one after the header of a
+// function.
+const CONDITION_WORDS: List<String> = ["and", "or", "not", "in", "is", "true", "false", "null"]
+const CLAUSES: List<String> = ["requires", "ensures"]
+
+// The clauses that can begin at `start`: after the header of a function or
+// one of its clauses, `where` after the type of an alias.
+fun clausesAllowed(a: Analysis, file: Int, start: Int): List<String> {
+    let tree = a.files[file].tree
+    let last = tokenAt(tree, tree.text.__slice(0, start).trimEnd().byteCount, true)
+    if last < 0 {
+        return []
+    }
+    let end = tree.ends[last]
+    let alias = ancestorOf(tree, last, [Kind.TYPE_ALIAS])
+    if alias >= 0 {
+        let typed =
+            tree.nodes(alias).any { c -> tree.kinds[c] == Kind.PATH_TYPE and tree.ends[c] == end }
+        return if typed and tree.child(alias, Kind.WHERE_CLAUSE) < 0 then ["where"] else []
+    }
+    let d = ancestorOf(tree, last, [Kind.FUN_DECL])
+    let params = if d < 0 then -1 else tree.child(d, Kind.PARAM_LIST)
+    if params < 0 or tree.ends[params] > end {
+        return []
+    }
+    let body = tree.child(d, Kind.FUN_BODY)
+    if body >= 0 and end > tree.starts[body] {
+        return []
+    }
+    let inClause = ancestorOf(tree, last, [Kind.CONTRACT]) >= 0
+    let isWhole = match tree.kinds[last] {
+        Kind.IDENT | Kind.R_PAREN | Kind.R_BRACK                                          -> true
+        Kind.GT | Kind.QUESTION                                                           -> not inClause
+        Kind.INT_NUMBER | Kind.FLOAT_NUMBER | Kind.TRUE_KW | Kind.FALSE_KW | Kind.NULL_KW -> inClause
+        else                                                                              -> false
+    }
+    return if isWhole then CLAUSES else []
+}
+
 // Whether byte `b` may be part of a name: ASCII letters and digits, `_`,
 // and every byte of a character past ASCII.
-fun namePart(b: Int): Bool =
+internal fun namePart(b: Int): Bool =
     (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128
 
 // Where the name ending at `end` of `text` starts.
@@ -69,7 +108,7 @@ fun nameStartBefore(text: String, end: Int): Int {
     return i
 }
 
-fun trimSpacesEnd(text: String): String {
+internal fun trimSpacesEnd(text: String): String {
     var end = text.byteCount
     while end > 0 and (text.__byte(end - 1) == 32 or text.__byte(end - 1) == 9) {
         end -= 1
@@ -175,10 +214,17 @@ internal fun complete(a: Analysis, file: Int, offset: Int): List<Item> {
     if own != null {
         out.add(item(own.0, M_LOCAL, own.1))
     }
+    let isCondition = inCondition(a, file, start)
     for n in a.namesAt(file, offset) {
-        out.add(item(n.name, n.kind, n.detail))
+        // A condition names no constant (32.16).
+        if not isCondition or not n.detail.startsWith("const ") {
+            out.add(item(n.name, n.kind, n.detail))
+        }
     }
-    for k in KEYWORDS {
+    for k in clausesAllowed(a, file, start) {
+        out.add(item(k, M_KEYWORD, ""))
+    }
+    for k in if isCondition then CONDITION_WORDS else KEYWORDS {
         out.add(item(k, M_KEYWORD, ""))
     }
     return out

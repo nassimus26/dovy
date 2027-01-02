@@ -1839,6 +1839,8 @@ pub struct Body {
     /// What the facts of chapter 32 say of the variables and the fields
     /// read, each with where it was learned, for the language server.
     pub known: Vec<Known>,
+    /// The conditions of the body, proved or not, for the same.
+    pub conditions: facts_report::Conditions,
 }
 
 /// What is known of what is read at `range`.

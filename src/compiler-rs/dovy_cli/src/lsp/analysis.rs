@@ -618,7 +618,9 @@ impl Analysis {
     pub fn expr_at(&self, file: usize, offset: usize) -> Option<(TextRange, Ty)> {
         let at = TextSize::from(offset as u32);
         let mut best: Option<(TextRange, Ty)> = None;
-        for f in self.hir.funcs.iter().filter(|f| f.span.file == file) {
+        // The class made for a lambda that implements a trait is not code.
+        let own = |f: &&dovy_hir::FuncDef| f.span.file == file && !f.name.starts_with("__Lambda");
+        for f in self.hir.funcs.iter().filter(own) {
             let Some(body) = &f.body else { continue };
             // Code the compiler wrote for a function has places of its own.
             let within = self.decl_node(file, f.span.range).map(|d| d.text_range());
@@ -803,13 +805,17 @@ impl Analysis {
                         _ => self.hir.show(p.ty),
                     }
                 } else {
-                    self.hir.show_param(f, i)
+                    dovy_hir::facts_report::type_of_param(&self.hir, f, i).unwrap_or_else(|| self.hir.show_param(f, i))
                 };
                 let inout = if p.inout { "inout " } else { "" };
                 let default = if p.default.is_some() { " = ..." } else { "" };
                 format!("{}: {inout}{ty}{default}", p.name)
             })
             .collect()
+    }
+
+    fn result(&self, f: FuncId) -> String {
+        dovy_hir::facts_report::type_of_result(&self.hir, f).unwrap_or_else(|| self.hir.show_result(f))
     }
 
     fn params(&self, f: FuncId) -> String {
@@ -822,7 +828,10 @@ impl Analysis {
         if let FuncKind::Ctor { adt } = def.kind {
             return self.describe(Target::Adt(adt));
         }
-        let ret = if def.ret == Ty::Unit { String::new() } else { format!(": {}", self.hir.show_result(f)) };
+        if let Some(word) = self.value_word(f) {
+            return format!("{word} {}: {}", def.name, self.result(f));
+        }
+        let ret = if def.ret == Ty::Unit { String::new() } else { format!(": {}", self.result(f)) };
         let static_ = if matches!(def.kind, FuncKind::Static { .. }) { "static " } else { "" };
         format!("{static_}fun {}({}){ret}", def.name, self.params(f))
     }
@@ -958,11 +967,13 @@ impl Analysis {
                     continue;
                 }
                 let bound = match self.def_of(Target::Local(f, l_id)) {
-                    Some((_, r)) => r.end() <= at,
+                    Some((_, r)) => r.end() <= at && !self.being_given(file, r, at),
                     None => body.params.contains(&l_id),
                 };
+                // Code being written does not say every type.
+                let ty = Some(hir.show(l.ty)).filter(|t| !t.contains("{error}")).unwrap_or_default();
                 if bound {
-                    out.push((l.name.clone(), Member::Local, hir.show(l.ty)));
+                    out.push((l.name.clone(), Member::Local, ty));
                 }
             }
             out.reverse();
@@ -1010,6 +1021,25 @@ impl Analysis {
         let mut seen = std::collections::HashSet::new();
         out.retain(|(n, _, _)| seen.insert(n.clone()));
         out
+    }
+
+    /// Whether `at` is in the value that the variable declared at `name`
+    /// is given, which cannot name it.
+    fn being_given(&self, file: usize, name: TextRange, at: TextSize) -> bool {
+        let root = self.files[file].parse.syntax();
+        if name.end() > root.text_range().end() {
+            return false;
+        }
+        let decl = root.covering_element(name).ancestors().find(|n| matches!(n.kind(), LOCAL_DECL | USE_STMT));
+        let Some(decl) = decl else { return false };
+        if at <= decl.text_range().end() {
+            return true;
+        }
+        // `let x = ` with nothing after it yet.
+        let last = decl.descendants_with_tokens().filter_map(|e| e.into_token()).filter(|t| !t.kind().is_trivia());
+        let unfinished = last.last().is_some_and(|t| t.kind() == EQ);
+        let between = TextRange::new(decl.text_range().end(), at);
+        unfinished && !self.text(file, between).contains('\n')
     }
 
     /// Whether the declaration named at `name` is `pub`.
@@ -1319,13 +1349,23 @@ impl Analysis {
         matches!(target, Target::Func(f) if self.is_const(f))
     }
 
-    /// A constant is a function without parameters to the checker.
     fn is_const(&self, f: FuncId) -> bool {
+        self.value_word(f) == Some("const")
+    }
+
+    /// `const`, or `lazy let` for a value of the whole program: each is a
+    /// function without parameters to the checker.
+    fn value_word(&self, f: FuncId) -> Option<&'static str> {
         let def = self.hir.func(f);
-        def.params.is_empty()
+        let named = def.params.is_empty()
             && def.span.file < self.files.len()
-            && self.text(def.span.file, def.span.range) == bare(&def.name)
-            && self.decl_node(def.span.file, def.span.range).is_some_and(|n| n.kind() == CONST_DECL)
+            && def.span.range.end() <= TextSize::of(self.files[def.span.file].text.as_str())
+            && self.text(def.span.file, def.span.range) == bare(&def.name);
+        match self.decl_node(def.span.file, def.span.range).filter(|_| named)?.kind() {
+            CONST_DECL => Some("const"),
+            LET_DECL => Some("lazy let"),
+            _ => None,
+        }
     }
 }
 

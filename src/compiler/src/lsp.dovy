@@ -1316,19 +1316,30 @@ internal class Server(internal std: String, internal prelude: String) {
                 let place = d
                 docText = a.docs(place.file, place.start, place.end)
             }
-            code = a.describe(occ.target)
+            code = describedWith(a, occ.target)
             s = occ.start
             e = occ.end
         } else {
-            let x = a.exprAt(fi, offset) ?? return replied(JsonValue.Null)
-            code = a.show(x.2)
-            s = x.0
-            e = x.1
+            let clause = clauseAt(a, fi, offset)
+            if clause != null {
+                code = clause.text
+                s = clause.start
+                e = clause.end
+                docText = clause.met
+            } else {
+                let x = a.exprAt(fi, offset) ?? return replied(JsonValue.Null)
+                code = a.show(x.2)
+                s = x.0
+                e = x.1
+            }
         }
         var value = "```dovy\n$code\n```"
         let known = a.knownAt(fi, s, e)
         if not known.isEmpty {
             value = "$value\n\nKnown here: ${known.join(", ")}"
+        }
+        for c in proofsAt(a, fi, offset) {
+            value = "$value\n\n${proofSaid(a, c, known)}"
         }
         if docText != null {
             value = "$value\n\n${docText ?? ""}"
@@ -1656,6 +1667,11 @@ internal class Server(internal std: String, internal prelude: String) {
             let pos = f.lines.position(h.0, utf8)
             out.add(jobj([("position", jobj([("line", jint(pos.0)), ("character", jint(pos.1))])), ("label", jstr(h.1)), ("kind", jint(if h.2 then 1 else 2)), ("paddingRight", jbool(not h.2))]))
         }
+        for h in proofHints(a, at.1, s, e) {
+            let pos = f.lines.position(h.at, utf8)
+            let tooltip = jobj([("kind", jstr("markdown")), ("value", jstr(h.why))])
+            out.add(jobj([("position", jobj([("line", jint(pos.0)), ("character", jint(pos.1))])), ("label", jstr(h.label)), ("tooltip", tooltip), ("paddingLeft", jbool(true))]))
+        }
         return replied(jarr(out))
     }
 
@@ -1909,13 +1925,17 @@ internal class Server(internal std: String, internal prelude: String) {
             parameters.add(jobj([("label", jstr(l))]))
         }
         var sig = jobj([("label", jstr(a.signature(call.2))), ("parameters", jarr(parameters)), ("activeParameter", jint(active))])
+        let contract = contractOf(a, call.2)
+        var docs = if contract.isEmpty then [] else ["```dovy\n${contract.join("\n")}\n```"]
         let d = a.defOf(Sym(T_FUNC, call.2, 0))
         if d != null {
-            let place = d
-            let text = a.docs(place.file, place.start, place.end)
+            let text = a.docs(d.file, d.start, d.end)
             if text != null {
-                sig = jset(sig, "documentation", jobj([("kind", jstr("markdown")), ("value", jstr(text))]))
+                docs.add(text)
             }
+        }
+        if not docs.isEmpty {
+            sig = jset(sig, "documentation", jobj([("kind", jstr("markdown")), ("value", jstr(docs.join("\n\n")))]))
         }
         return replied(jobj([("signatures", jarr([sig])), ("activeSignature", jint(0)), ("activeParameter", jint(active))]))
     }

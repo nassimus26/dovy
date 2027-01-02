@@ -676,7 +676,7 @@ impl BodyCk<'_> {
     /// The lines of `dovy check --facts` (32.12) for the facts `need`, that
     /// `e` has.
     fn list_given(&mut self, e: ExprId, need: &Tags) {
-        if !crate::facts_report::asked() {
+        if !self.keeps_conditions() && !crate::facts_report::asked() {
             return;
         }
         let own = self.own_names();
@@ -688,7 +688,7 @@ impl BodyCk<'_> {
             let mut entry = self.entry("requires", self.range(e), "", shown.clone(), true, facts);
             entry.label = format!("requires {shown}");
             entry.given = Some(package);
-            crate::facts_report::record(entry);
+            self.tell(entry);
         }
     }
 

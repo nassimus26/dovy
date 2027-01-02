@@ -814,7 +814,8 @@ fn hover_shows_what_is_known_of_a_number() {
     let at_n = at(KNOWN_NUMBERS, "listen(n)", 0, 7);
     assert_eq!(
         hover(&mut c, at_n.clone()),
-        "```dovy\nlet n: Int\n```\n\nKnown here: `1 <= n` (line 11), `n <= 65535` (line 11)"
+        "```dovy\nlet n: Int\n```\n\nKnown here: `1 <= n` (line 11), `n <= 65535` (line 11)\n\n\
+         Proved by it, so not checked when the program runs: a `Port`, which meets `it in 1..65535`."
     );
     // Where it is given its value, nothing is said.
     let given = hover(&mut c, at(KNOWN_NUMBERS, "let n", 0, 4));
@@ -823,7 +824,7 @@ fn hover_shows_what_is_known_of_a_number() {
     let change = json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": moved }] });
     c.notify("textDocument/didChange", change);
     let n = hover(&mut c, at(&moved, "listen(n)", 0, 7));
-    assert!(n.ends_with("Known here: `1 <= n` (line 12), `n <= 65535` (line 12)"), "{n}");
+    assert!(n.contains("Known here: `1 <= n` (line 12), `n <= 65535` (line 12)\n\nProved by it"), "{n}");
 }
 
 /// The actions offered at a position, by title, with their edits.
@@ -1882,4 +1883,297 @@ fn a_rename_that_breaks_the_program_is_refused() {
 fn byte_of(text: &str, at: &Value) -> usize {
     let line = at["line"].as_u64().unwrap() as usize;
     text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + at["character"].as_u64().unwrap() as usize
+}
+
+const PROOFS: &str = r#"type Port = Int where it in 1..65535
+
+const LIMIT: Int = 100
+
+/// Half of a count.
+fun half(n: Int, by: Int): Int
+    requires n > 0 and by > 0
+    ensures result <= n {
+    if by > 1 {
+        return n - by * by
+    }
+    n / 2
+}
+
+pub fun open(port: Port) {
+    print(port)
+}
+
+pub fun some(a: Int, b: Int, xs: List<Int>): Int {
+    let q = a / b
+    print(xs[a])
+    print(half(a, 3))
+    open(a)
+    if xs[q] > 1 {
+        print(half(4, 3))
+    }
+    for i in 0..<xs.count {
+        print(xs[i] + q)
+    }
+    let whole = if b > 2 then xs[b] else 0
+    LIMIT + whole
+}
+
+fun main() {
+    print(some(3, 1, [1, 2, 3, 4]))
+}
+"#;
+
+/// A client with `text` open as the program.
+fn editing(text: &str) -> (tempfile::TempDir, Client, String) {
+    let (dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    let open = json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } });
+    c.notify("textDocument/didOpen", open);
+    (dir, c, doc)
+}
+
+fn change(c: &mut Client, doc: &str, version: i64, text: &str) {
+    let change = json!({ "textDocument": { "uri": doc, "version": version }, "contentChanges": [{ "text": text }] });
+    c.notify("textDocument/didChange", change);
+}
+
+fn hovered(c: &mut Client, doc: &str, at: Value) -> String {
+    let r = c.request("textDocument/hover", json!({ "textDocument": { "uri": doc }, "position": at }));
+    r["contents"]["value"].as_str().unwrap_or("").to_string()
+}
+
+/// The hints that say what is checked: the line, the text and the reason.
+fn checks(c: &mut Client, doc: &str) -> Vec<(u64, String, String)> {
+    let end = json!({ "line": 1000, "character": 0 });
+    let all = c.request(
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": end } }),
+    );
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let hints = all.as_array().unwrap().iter().filter(|h| text(&h["label"]).starts_with("checked: "));
+    hints.map(|h| (h["position"]["line"].as_u64().unwrap(), text(&h["label"]), text(&h["tooltip"]["value"]))).collect()
+}
+
+#[test]
+fn hover_says_what_is_proved_and_what_is_checked() {
+    let (_dir, mut c, doc) = editing(PROOFS);
+    let mut said = |needle: &str, nth: usize, skip: u32| {
+        let all = hovered(&mut c, &doc, at(PROOFS, needle, nth, skip));
+        let of = |l: &&str| l.starts_with("Proved") || l.starts_with("Checked");
+        all.lines().filter(of).collect::<Vec<_>>().join("\n")
+    };
+    assert_eq!(said("a / b", 0, 2), "Checked when the program runs: `b != 0`. Nothing is known of it here.");
+    assert_eq!(said("a / b", 0, 0), said("a / b", 0, 4), "its operands say it too");
+    // A constant divisor has nothing to prove: what the result is held to.
+    let ends = said("n / 2", 0, 2);
+    assert!(ends.starts_with("Proved, so not checked when the program runs: `ensures result <= n`, from "), "{ends}");
+    assert_eq!(
+        said("xs[a]", 0, 0),
+        "Checked when the program runs: `0 <= a and a < xs.count`. Nothing is known of it here."
+    );
+    let whole = "Proved, so not checked when the program runs: `0 <= i and i < xs.count`, from ";
+    assert!(said("xs[i]", 0, 3).starts_with(whole), "{}", said("xs[i]", 0, 3));
+    // Arithmetic tells it on its operator alone.
+    assert_eq!(said("xs[i] + q", 0, 8), "");
+    assert_eq!(
+        said("xs[i] + q", 0, 6),
+        "Checked when the program runs: a result that fits its type. Nothing is known of it here."
+    );
+    let asks = "Checked when the program runs: `requires n > 0 and by > 0`. ";
+    assert!(said("half(a, 3)", 0, 1).starts_with(asks), "{}", said("half(a, 3)", 0, 1));
+    assert_eq!(
+        said("half(4, 3)", 0, 1),
+        "Proved, so not checked when the program runs: `requires n > 0 and by > 0`, known while compiling."
+    );
+    let port = "Checked when the program runs: a `Port`, which meets `it in 1..65535`. ";
+    assert!(said("open(a)", 0, 5).starts_with(port), "{}", said("open(a)", 0, 5));
+    // A name inside a block of a call says nothing of the call.
+    assert_eq!(said("let q", 0, 4), "");
+}
+
+#[test]
+fn only_written_conditions_that_stay_checked_are_shown_inline() {
+    let (_dir, mut c, doc) = editing(PROOFS);
+    let found = checks(&mut c, &doc);
+    let line = |needle: &str| PROOFS[..PROOFS.find(needle).unwrap()].matches('\n').count() as u64;
+    let places: Vec<(u64, &str)> = found.iter().map(|h| (h.0, h.1.as_str())).collect();
+    let expected = [
+        (line("n - by"), "checked: ensures result <= n"),
+        (line("half(a, 3)"), "checked: n > 0 and by > 0"),
+        (line("open(a)"), "checked: Port"),
+    ];
+    assert_eq!(places, expected);
+    assert!(found[1].2.starts_with("Checked when the program runs: `requires n > 0"), "{}", found[1].2);
+    // They move with the code around them, and go once a test is there.
+    let moved = PROOFS.replace("/// Half", "// A line more.\n/// Half");
+    change(&mut c, &doc, 2, &moved);
+    let found = checks(&mut c, &doc);
+    let places: Vec<(u64, &str)> = found.iter().map(|h| (h.0, h.1.as_str())).collect();
+    assert_eq!(places, expected.map(|(l, t)| (l + 1, t)));
+    let end = format!("`i < the end` (line {}).", line("for i") + 2);
+    let n = hovered(&mut c, &doc, at(&moved, "xs[i]", 0, 3));
+    assert!(n.ends_with(&end), "{n}");
+    let n = hovered(&mut c, &doc, at(&moved, "a / b", 0, 2));
+    assert!(n.contains("`b != 0`"), "{n}");
+    change(&mut c, &doc, 3, &moved.replace("    open(a)", "    require(a is Port)\n    open(a)"));
+    assert!(!checks(&mut c, &doc).iter().any(|h| h.1 == "checked: Port"));
+}
+
+#[test]
+fn what_every_call_proves_changes_with_the_calls() {
+    let text = "fun pick(xs: List<Int>, i: Int): Int {\n    xs[i]\n}\n\nfun main() {\n    let xs = [1, 2]\n    print(pick(xs, 1))\n}\n";
+    let (_dir, mut c, doc) = editing(text);
+    let of = |c: &mut Client, text: &str| hovered(c, &doc, at(text, "xs[i]", 0, 3));
+    let all = of(&mut c, text);
+    assert!(all.ends_with("`0 <= i and i < xs.count`, from the call (line 7)."), "{all}");
+    let worse = text.replace("pick(xs, 1)", "pick(xs, 5)");
+    change(&mut c, &doc, 2, &worse);
+    let all = of(&mut c, &worse);
+    assert!(all.contains("Checked when the program runs: `0 <= i and i < xs.count`"), "{all}");
+}
+
+#[test]
+fn a_contract_is_shown_where_the_function_is() {
+    let (_dir, mut c, doc) = editing(PROOFS);
+    let header = "fun half(n: Int, by: Int): Int\n    requires n > 0 and by > 0\n    ensures result <= n";
+    let of_call = hovered(&mut c, &doc, at(PROOFS, "half(4, 3)", 0, 1));
+    assert!(of_call.starts_with(&format!("```dovy\n{header}\n```")), "{of_call}");
+    assert!(of_call.ends_with("Half of a count."), "{of_call}");
+    let of_type = hovered(&mut c, &doc, at(PROOFS, "open(a)", 0, 1));
+    assert!(
+        of_type.starts_with("```dovy\nfun open(port: Port)\ntype Port = Int where it in 1..65535\n```"),
+        "{of_type}"
+    );
+    let help = c.request(
+        "textDocument/signatureHelp",
+        json!({ "textDocument": { "uri": doc }, "position": at(PROOFS, "half(4, 3)", 0, 8) }),
+    );
+    let sig = &help["signatures"][0];
+    assert_eq!(sig["label"], "fun half(n: Int, by: Int): Int");
+    assert_eq!(
+        sig["documentation"]["value"],
+        "```dovy\nrequires n > 0 and by > 0\nensures result <= n\n```\n\nHalf of a count."
+    );
+    // On the clause itself: where it is proved, and where it is not.
+    let line = |needle: &str| PROOFS[..PROOFS.find(needle).unwrap()].matches('\n').count() + 1;
+    let met = |c: &mut Client, needle: &str| hovered(c, &doc, at(PROOFS, needle, 0, 1));
+    assert_eq!(
+        met(&mut c, "requires n > 0"),
+        format!(
+            "```dovy\nrequires n > 0 and by > 0\n```\n\nProved for 1 call. Checked when the program runs for 1 call: line {}.",
+            line("half(a, 3)")
+        )
+    );
+    assert_eq!(
+        met(&mut c, "ensures result"),
+        format!(
+            "```dovy\nensures result <= n\n```\n\nProved for 1 end. Checked when the program runs for 1 end: line {}.",
+            line("n - by")
+        )
+    );
+    let last = PROOFS.lines().count() as u32;
+    assert_eq!(hovered(&mut c, &doc, pos(last, 0)), "", "at the end of the file");
+    assert!(met(&mut c, "where it in").ends_with(&format!("for 1 value: line {}.", line("open(a)"))));
+}
+
+#[test]
+fn a_clause_is_completed() {
+    let (_dir, mut c, doc) = editing(PROOFS);
+    let mut offered = |text: &str, version: i64, needle: &str| {
+        change(&mut c, &doc, version, text);
+        labels(&mut c, &doc, at(text, needle, 0, needle.len() as u32))
+    };
+    let has = |l: &[String], name: &str| l.iter().any(|x| x == name);
+    let l = offered(PROOFS, 2, "requires n > 0 and b");
+    for name in ["n", "by", "and", "or", "not", "is"] {
+        assert!(has(&l, name), "{name}: {l:?}");
+    }
+    assert!(!has(&l, "let") && !has(&l, "while") && !has(&l, "result") && !has(&l, "LIMIT"), "{l:?}");
+    let header = "fun third(n: Int): Int req\n\nfun main() {\n    print(1)\n}\n";
+    let l = offered(header, 3, "Int req");
+    assert!(has(&l, "requires") && has(&l, "ensures"), "{l:?}");
+    let more =
+        "fun third(n: Int): Int\n    requires n > 0\n    ens {\n    n / 3\n}\n\nfun main() {\n    print(third(3))\n}\n";
+    let l = offered(more, 4, "    ens");
+    assert!(has(&l, "ensures"), "{l:?}");
+    let alias = "type Port = Int wh\n\nfun main() {\n    print(1)\n}\n";
+    let l = offered(alias, 5, "Int wh");
+    assert!(has(&l, "where"), "{l:?}");
+    let l = offered(PROOFS, 6, "    print(xs[a");
+    assert!(has(&l, "let") && !has(&l, "requires") && !has(&l, "where"), "{l:?}");
+}
+
+#[test]
+fn a_test_is_written_before_what_is_not_proved() {
+    let (_dir, mut c, doc) = editing(PROOFS);
+    const TITLE: &str = "Test it first with `require`";
+    let mut text = PROOFS.to_string();
+    let wanted = [
+        ("a / b", "require(b != 0)", "    let q"),
+        ("xs[a]", "require(0 <= a and a < xs.count)", "    print(xs[a])"),
+        ("half(a, 3)", "require(a > 0 and 3 > 0)", "    print(half(a"),
+        ("xs[q]", "require(0 <= q and q < xs.count)", "    if xs[q]"),
+    ];
+    for (version, (needle, test, before)) in wanted.into_iter().enumerate() {
+        let start = at(&text, needle, 0, 2);
+        let all = actions(&mut c, &doc, start.clone(), start);
+        assert!(all.iter().any(|x| x.0 == TITLE), "{needle}: {text}");
+        let edits = find(&all, TITLE);
+        let [(range, new)] = &edits[..] else { panic!("{edits:?}") };
+        assert_eq!(new, &format!("    {test}\n"));
+        let place = byte_of(&text, &range["start"]);
+        assert!(text[place..].starts_with(before), "{}", &text[place..]);
+        text.insert_str(place, new);
+        change(&mut c, &doc, version as i64 + 2, &text);
+        let now = hovered(&mut c, &doc, at(&text, needle, 0, 2));
+        if needle == "a / b" {
+            // The smallest `Int` over -1 is left.
+            assert!(now.contains("program runs: a quotient that fits its type. Known here: `b != 0` (line"), "{now}");
+        } else {
+            assert!(now.contains("Proved, so not checked when the program runs"), "{needle}: {now}");
+        }
+        // Nothing is left to test.
+        let start = at(&text, needle, 0, 2);
+        assert!(!actions(&mut c, &doc, start.clone(), start).iter().any(|x| x.0 == TITLE), "{needle}");
+    }
+    // It would run where the index does not.
+    let start = at(&text, "xs[b]", 0, 2);
+    assert!(!actions(&mut c, &doc, start.clone(), start).iter().any(|x| x.0 == TITLE));
+}
+
+#[test]
+fn a_constant_is_described_as_one() {
+    let (_dir, mut c, doc) = editing(PROOFS);
+    assert_eq!(hovered(&mut c, &doc, at(PROOFS, "LIMIT + whole", 0, 1)), "```dovy\nconst LIMIT: Int\n```");
+    let text = "lazy let names: List<String> = [\"a\"]\n\nfun main() {\n    print(names)\n}\n";
+    change(&mut c, &doc, 2, text);
+    assert_eq!(hovered(&mut c, &doc, at(text, "print(names", 0, 7)), "```dovy\nlazy let names: List<String>\n```");
+}
+
+#[test]
+fn a_variable_is_not_offered_for_its_own_value() {
+    let text = "fun main() {\n    let first = 1\n    let second = \n}\n";
+    let (_dir, mut c, doc) = editing(text);
+    let end = at(text, "second = ", 0, 9);
+    let l = labels(&mut c, &doc, end.clone());
+    assert!(l.iter().any(|x| x == "first") && !l.iter().any(|x| x == "second"), "{l:?}");
+    for (version, text) in
+        ["    let second = fi\n}\n", "    let second = first + unknown\n    second\n}\n"].into_iter().enumerate()
+    {
+        let text = format!("fun main() {{\n    let first = 1\n{text}");
+        change(&mut c, &doc, version as i64 + 2, &text);
+        let l = labels(&mut c, &doc, at(&text, "second = f", 0, 10));
+        assert!(!l.iter().any(|x| x == "second"), "{l:?}");
+        let r = c.request(
+            "textDocument/completion",
+            json!({ "textDocument": { "uri": doc }, "position": at(&text, "\n}", 0, 0) }),
+        );
+        for i in r["items"].as_array().unwrap() {
+            assert!(!i["detail"].as_str().unwrap_or("").contains("{error}"), "{i}");
+        }
+    }
 }
