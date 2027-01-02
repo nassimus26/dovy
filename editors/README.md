@@ -43,6 +43,11 @@ Run with Profiling stands beside Run and Debug, in the toolbar's menu (⋮), on 
 
 The times are estimates from samples, 999 a second for the processor's time: a call that took less than a few milliseconds in all may not show, and the processor's time of a program on several cores can be longer than its run. Any `.dovyrec` file opens in the same view. It needs Dovy 0.5.8 or later, with `dovy-monitor` beside `dovy` (the release archives have it) or named by `DOVY_MONITOR`.
 
+With a version of Dovy after 0.5.8:
+
+- The debugger's toolbar has **Record the Debugged Program**, with the same four kinds, and **Stop the Recording and Show It**. The time the program is stopped does not count. Both work while the program runs: at a breakpoint a notification says to let it continue. With an older `dovy` the buttons are not there.
+- Each source line that the last recording measured shows its share at its end, from `dovy lsp`. A line changed since the program was built shows nothing. Tools > **Show Times of the Last Recording in Sources** hides them.
+
 ## VS Code
 
 Needs Node.js 20 or newer.
@@ -58,4 +63,4 @@ code --install-extension dovy.vsix
 
 To work on the extension, open `editors/vscode` in VS Code and press F5 after `npm run compile` (or run `npm run watch`).
 
-What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run, Debug and Run with Profiling buttons on `.dovy` editors. Run with Profiling records and shows what the IntelliJ plugin does (its [README](vscode/README.md#run-with-profiling) has the details); both only show what `dovy profile export` works out, and VS Code shows its page as it is. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.
+What it does: highlighting, `dovy lsp`, a `dovy` debug type over `dovy dap` (F5 on a `.dovy` file debugs it without a `launch.json`), tasks to build, run, test and check each project with a `dovy.toml` with a problem matcher, and Run, Debug and Run with Profiling buttons on `.dovy` editors. Run with Profiling records and shows what the IntelliJ plugin does (its [README](vscode/README.md#run-with-profiling) has the details); both only show what `dovy profile export` works out, and VS Code shows its page as it is. Recording in the debugger and the times at the ends of the lines are the same in both too. Settings: `dovy.path`, `dovy.server.enable`, `dovy.server.extraEnv`, `dovy.profiling.lineTimes`, `dovy.trace.server`. Dovy: Select Toolchain (or the version in the status bar) lists the releases of Dovy and downloads one.
