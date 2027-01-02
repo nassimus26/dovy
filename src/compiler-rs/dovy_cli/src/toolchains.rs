@@ -240,10 +240,15 @@ pub fn asset_for(os: &str, arch: &str) -> Option<String> {
 }
 
 /// The archive of MLIR's tools for this machine (chapter 21.8), which
-/// releases have for Linux (tools/packaging/build-mlir.sh).
+/// releases have for Linux, macOS and Windows on x64
+/// (tools/packaging/build-mlir.sh).
 pub fn mlir_asset_for(os: &str, arch: &str) -> Option<String> {
-    asset_for(os, arch).filter(|_| os == "linux").map(|a| a.replacen("dovy-", "dovy-mlir-", 1))
+    asset_for(os, arch).filter(|a| a != "dovy-windows-arm64.zip").map(|a| a.replacen("dovy-", "dovy-mlir-", 1))
 }
+
+/// The files of MLIR's tools.
+pub const MLIR_OPT: &str = if cfg!(windows) { "mlir-opt.exe" } else { "mlir-opt" };
+pub const MLIR_TRANSLATE: &str = if cfg!(windows) { "mlir-translate.exe" } else { "mlir-translate" };
 
 /// Where the MLIR tools of this version are, once downloaded.
 pub fn mlir_dir() -> PathBuf {
@@ -307,7 +312,7 @@ pub fn install(release: &Release, asset_name: &str, home: &Path) -> Result<PathB
 /// Downloads `release`'s archive of MLIR's tools into
 /// `home/mlir-<version>` and returns their directory.
 pub fn install_mlir(release: &Release, asset_name: &str, home: &Path) -> Result<PathBuf, String> {
-    let opt = download_into(release, asset_name, home, &format!("mlir-{}", release.version), "bin/mlir-opt")?;
+    let opt = download_into(release, asset_name, home, &format!("mlir-{}", release.version), &format!("bin/{MLIR_OPT}"))?;
     Ok(opt.with_file_name(""))
 }
 
@@ -632,9 +637,9 @@ pub fn run(action: &Action, offline: bool) -> Result<(), String> {
         }
         Action::Mlir => {
             let dir = mlir_dir();
-            if !dir.join("bin/mlir-opt").is_file() {
+            if !dir.join("bin").join(MLIR_OPT).is_file() {
                 let asset = mlir_asset_for(std::env::consts::OS, std::env::consts::ARCH).ok_or(
-                    "releases have MLIR's tools for Linux alone: install LLVM with MLIR, and name its `bin` directory in DOVY_MLIR",
+                    "releases have no MLIR tools for this machine: install LLVM with MLIR, and name its `bin` directory in DOVY_MLIR",
                 )?;
                 if offline {
                     return Err("--offline: MLIR's tools are not downloaded".into());
@@ -775,7 +780,7 @@ mod tests {
         h.set_size(0);
         h.set_mode(0o755);
         h.set_cksum();
-        tar.append_data(&mut h, "dovy-mlir-linux-x64/bin/mlir-opt", &b""[..]).unwrap();
+        tar.append_data(&mut h, format!("dovy-mlir-linux-x64/bin/{MLIR_OPT}"), &b""[..]).unwrap();
         let bytes = tar.into_inner().unwrap().finish().unwrap();
         std::fs::write(dir.join("dovy-mlir-linux-x64.tar.gz"), &bytes).unwrap();
         let mut with = releases[0].clone();
@@ -787,7 +792,7 @@ mod tests {
         });
         let tools = install_mlir(&with, "dovy-mlir-linux-x64.tar.gz", &home).unwrap();
         assert_eq!(tools, home.join("mlir-0.9.1/bin/"));
-        assert!(tools.join("mlir-opt").is_file());
+        assert!(tools.join(MLIR_OPT).is_file());
         assert_eq!(downloaded(&home).len(), 1);
 
         // A wrong checksum leaves nothing behind.
@@ -823,6 +828,8 @@ mod tests {
         assert_eq!(asset_for("windows", "x86_64").as_deref(), Some("dovy-windows-x64.zip"));
         assert_eq!(asset_for("linux", "riscv64"), None);
         assert_eq!(mlir_asset_for("linux", "aarch64").as_deref(), Some("dovy-mlir-linux-arm64.tar.gz"));
-        assert_eq!(mlir_asset_for("macos", "aarch64"), None);
+        assert_eq!(mlir_asset_for("macos", "aarch64").as_deref(), Some("dovy-mlir-macos-arm64.tar.gz"));
+        assert_eq!(mlir_asset_for("windows", "x86_64").as_deref(), Some("dovy-mlir-windows-x64.zip"));
+        assert_eq!(mlir_asset_for("windows", "aarch64"), None);
     }
 }
