@@ -9,6 +9,7 @@ import postgres
 import postgres.{Config, Pool}
 import sql.{DbError, Rows, SqlValue, Statement}
 import sync.{Atomic}
+import time.{Instant}
 
 fun int(n: Int): SqlValue = SqlValue.Integer(n)
 
@@ -182,6 +183,37 @@ fun large(pool: Pool) {
     }
 }
 
+// Quick statements leave together while other connections are idle; a slow
+// one, met for the first time beside them or known, has a connection of its
+// own as long as there is one.
+fun together(config: Config) {
+    let pool = Pool(config, size = 4, pipelining = 16)
+    let wrong = Atomic(0)
+    {
+        var s: List<Task<Unit>> = []
+        for w in 0..<32 {
+            s.add(async {
+                for i in 0..<300 {
+                    let k = w * 1000 + i
+                    if show(pool.database().query("select ?::int", [int(k)])) != "$k" { wrong.update { it + 1 } }
+                }
+            })
+        }
+    }
+    say("together: wrong ${wrong.load()}, open ${pool.open <= 4}, idle = open ${pool.idle == pool.open}")
+    for round in 0..<2 {
+        let began = Instant.now().nanos
+        {
+            var s: List<Task<Unit>> = []
+            for _ in 0..<4 {
+                s.add(async { _ = pool.database().query("select pg_sleep(0.5)", []) })
+            }
+        }
+        say("slow ones side by side: ${Instant.now().nanos - began < 950000000}")
+    }
+    pool.close()
+}
+
 fun changed(pool: Pool) {
     let db = pool.database()
     _ = db.execute("create table sharing_shape (a int)", [])
@@ -222,4 +254,5 @@ fun main() {
     large(pool)
     changed(pool)
     pool.close()
+    together(config)
 }

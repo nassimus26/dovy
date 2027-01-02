@@ -1465,7 +1465,14 @@ fun applied(at: Config, dir: String): Result<Unit, DbError> {
 // A statement for a pooled connection, and where its answer goes. The
 // connection's own fiber gives back the place of a job that others share
 // its connection with, which has `asked`.
-value Job(statements: List<sql.Statement>, reply: Reply, asked: Asked? = null)
+value Job(statements: List<sql.Statement>, reply: Reply, asked: Asked? = null) {
+    // The text of its statement, when it is one that may leave with others
+    // like it while connections are idle.
+    internal fun alike(): String? = if asked != null { alone(statements) } else { null }
+}
+
+fun alone(statements: List<sql.Statement>): String? =
+    if statements.count == 1 and statements[0].text.byteCount <= LONG_TEXT { statements[0].text } else { null }
 
 // Where the answer of one job is left for the fiber that asked: one object,
 // where a channel of one item is five. `put` keeps the first answer only;
@@ -1507,6 +1514,16 @@ fun lostAnswer(why: String): Answer = Answer(Err(driverError(why)), false, false
 // answers before a statement runs on it: servers close idle connections.
 const RESTED = 500ms
 
+// Statements that take less than this, with their way to the server, are
+// quick: one more in a write costs those behind it less than a write of its
+// own costs everybody. Up to `TOGETHER` of them join one while other
+// connections are idle. Of `PACES` texts at most it is known how long they
+// take, and of none longer than `LONG_TEXT`.
+const QUICK = 300us
+const TOGETHER = 16
+const PACES = 1024
+const LONG_TEXT = 4096
+
 // The connections of a pool, each run by a fiber of its own that takes
 // statements from its channel. Up to `limit` statements share a connection;
 // a transaction has its own.
@@ -1528,6 +1545,14 @@ shared class Slots(size: Int, limit: Int) {
     var asking = 0
     var joining = 0
     var shareNext = false
+    // The connection whose next write is still being gathered, or -1, and
+    // the statements in it; and how long the statements of each text took
+    // lately, in nanoseconds, with the last one asked for.
+    var gathering = -1
+    var gathered = 0
+    var paces: Map<String, Int> = Map()
+    var text = ""
+    var pace = QUICK.nanos
 
     // A connection's number, waiting until one is idle or can be started:
     // -1 to start one.
@@ -1537,15 +1562,28 @@ shared class Slots(size: Int, limit: Int) {
         return first(true)
     }
 
-    // `take` for a statement that shares its connection: when none is idle
-    // and no other can be started, the one with the fewest statements; -2
-    // when it has to wait.
-    internal fun tryJoin(): Int {
+    // `take` for a statement that shares its connection: a quick one joins
+    // those whose write is being gathered; else an idle connection or a new
+    // one; else the one with the fewest users; -2 when it has to wait.
+    // `alike`: its text, or null for several statements.
+    internal fun tryJoin(alike: String?): Int {
         if asking > 0 {
             return -2
         }
+        let quick = alike != null and isQuick(alike)
+        let g = gathering
+        if quick and g >= 0 and gathered < TOGETHER and uses[g] < limit {
+            uses[g] += 1
+            gathered += 1
+            return g
+        }
         if idle.count > 0 or started < size {
-            return first(false)
+            let n = first(false)
+            if quick and n >= 0 and not alone[n] {
+                gathering = n
+                gathered = 1
+            }
+            return n
         }
         let n = least(uses, alone, limit)
         if n < 0 {
@@ -1564,6 +1602,39 @@ shared class Slots(size: Int, limit: Int) {
         let n = least(uses, alone, limit)
         uses[n] += 1
         return n
+    }
+
+    // The write of connection `n` is no longer gathered: it leaves.
+    internal fun leaves(n: Int) {
+        if gathering == n {
+            gathering = -1
+        }
+    }
+
+    // Whether the statements of `of` were quick lately. One never seen is
+    // not known to be.
+    fun isQuick(of: String): Bool {
+        if of != text {
+            pace = paces[of] ?? return false
+            text = of
+        }
+        return pace < QUICK.nanos
+    }
+
+    // A statement of `of` took `nanos`, the mean of its write. Beside others
+    // (`mixed`) it may be they that were quick: then it is only found slow.
+    internal fun took(of: String, nanos: Int, mixed: Bool) {
+        let before = paces[of]
+        if mixed and nanos <= (before ?? nanos) {
+            return
+        }
+        if before == null and paces.count >= PACES {
+            paces = Map()
+        }
+        let now = if before == null { nanos } else { before + (nanos - before) / 8 }
+        paces[of] = now
+        text = of
+        pace = now
     }
 
     internal fun waits(own: Int, shared: Int) {
@@ -1602,6 +1673,9 @@ shared class Slots(size: Int, limit: Int) {
     // connection is idle, or, once `lost`, leaves its place to a new one.
     internal fun give(n: Int, lost: Bool) {
         uses[n] -= 1
+        if gathering == n and (lost or uses[n] == 0) {
+            gathering = -1
+        }
         if uses[n] > 0 {
             return
         }
@@ -1694,7 +1768,8 @@ shared class Lines() {
 // transaction holds, and is then an error.
 //
 // With `pipelining` above 1, up to that many statements share a connection
-// when all are in use: those of several fibers leave in one write, each still
+// when all are in use, and quick ones asked for at the same moment also
+// when others are idle: those of several fibers leave in one write, each still
 // a transaction of its own, and nobody waits for a free connection. Fewer
 // connections then do the same work: as many as the server has cores, or
 // twice that, are enough for statements that take well under a millisecond.
@@ -1735,9 +1810,9 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
     }
 
     // A connection for one statement that shares it.
-    fun joined(): Result<Int, DbError> {
+    fun joined(alike: String?): Result<Int, DbError> {
         while true {
-            var n = slots.tryJoin()
+            var n = slots.tryJoin(alike)
             if n == -2 {
                 slots.waits(0, 1)
                 use waiting = Queueing(slots, 0, 1)
@@ -1760,8 +1835,9 @@ pub shared class Pool(pub config: Config, pub size: Int = 10, pub patience: Dura
     // Runs `statements`, a transaction of their own, on a connection that
     // others use at the same time.
     internal fun shared(statements: List<sql.Statement>): Answer {
+        let alike = alone(statements)
         while true {
-            let n = match joined() {
+            let n = match joined(alike) {
                 Ok(n)  -> n
                 Err(e) -> return Answer(Err(e), false, false)
             }
@@ -1939,6 +2015,15 @@ fun serve(c: Connection, n: Int, line: Channel<Job>, most: Int, places: Slots, a
         while jobs.count < most {
             jobs.add(line.tryReceive() ?? break)
         }
+        places.leaves(n)
+        let began = __monotonicNanos()
+        var statements = 0
+        let text = jobs[0].alike()
+        var mixed = false
+        for job in jobs {
+            statements += job.statements.count
+            mixed = mixed or job.alike() != text
+        }
         var at = 0
         while at < jobs.count {
             if c.isOpen {
@@ -1946,6 +2031,19 @@ fun serve(c: Connection, n: Int, line: Channel<Job>, most: Int, places: Slots, a
             } else {
                 answer(jobs[at], unsentAnswer())
                 at += 1
+            }
+        }
+        let each = (__monotonicNanos() - began) / max(statements, 1)
+        if not mixed {
+            if text != null {
+                places.took(text, each, false)
+            }
+        } else if each >= QUICK.nanos {
+            for job in jobs {
+                let of = job.alike()
+                if of != null {
+                    places.took(of, each, true)
+                }
             }
         }
     }
