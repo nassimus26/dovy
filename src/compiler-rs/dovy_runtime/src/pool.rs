@@ -520,7 +520,7 @@ const LARGE_PAGE: usize = 2 << 20;
 
 /// Whether large blocks ask for large pages: yes unless the program runs
 /// with `DOVY_LARGE_PAGES=0`. Read once.
-fn large_pages() -> bool {
+pub(crate) fn large_pages() -> bool {
     static ASKED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
     match ASKED.load(Ordering::Relaxed) {
         1 => true,
