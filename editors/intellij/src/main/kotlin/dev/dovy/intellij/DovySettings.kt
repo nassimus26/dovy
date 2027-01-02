@@ -51,6 +51,7 @@ class DovySettings : PersistentStateComponent<DovySettings.State> {
         var dovyPath: String = ""
         var lldbDapPath: String = ""
         var languageServer: Boolean = true
+        var lineTimes: Boolean = true
         /** Toolchains added by hand (Add Local…) to the settings' list. */
         var customToolchains: MutableList<String> = mutableListOf()
     }
@@ -73,6 +74,11 @@ class DovySettings : PersistentStateComponent<DovySettings.State> {
     var languageServer: Boolean
         get() = state.languageServer
         set(value) { state.languageServer = value }
+
+    /** Whether the sources show the times of the last recording. */
+    var lineTimes: Boolean
+        get() = state.lineTimes
+        set(value) { state.lineTimes = value }
 
     var customToolchains: List<String>
         get() = state.customToolchains.toList()

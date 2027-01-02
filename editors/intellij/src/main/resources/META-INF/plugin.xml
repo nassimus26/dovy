@@ -28,6 +28,9 @@
           waits), then shows the call tree with the time of each call, a flame graph, and the functions and lines,
           each showing its source at a click. <code>.dovyrec</code> files open in the same view, and two can be compared.
           On macOS and Linux with Dovy 0.5.8 or later, and on Windows with a version after 0.5.8.</li>
+      <li>With a version of Dovy after 0.5.8: the debugger's toolbar records the program being debugged and opens
+          the recording, and each source line shows its share of the last recording at its end.
+          Tools &gt; Show Times of the Last Recording in Sources hides them.</li>
       <li>Test results as a tree, from <code>dovy test --format teamcity</code>, with each test linked to its source.</li>
       <li>Dovy in File &gt; New &gt; Project, through <code>dovy new</code>.</li>
       <li>The dependencies in <code>dovy.lock</code> under External Libraries, so their sources open and navigate.</li>
@@ -112,6 +115,11 @@
                 text="Show UI Previews" description="Draw the project's @Preview functions in the Dovy Previews tool window">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+        <action id="Dovy.ShowLineTimes" class="dev.dovy.intellij.profile.ShowLineTimesAction"
+                text="Show Times of the Last Recording in Sources"
+                description="Show at the end of each line its share of the last profiler recording">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
         <action id="Dovy.DownloadToolchain" class="dev.dovy.intellij.toolchain.DownloadToolchainAction"
                 text="Download Dovy Toolchain…" description="Choose a release of Dovy to download and use">

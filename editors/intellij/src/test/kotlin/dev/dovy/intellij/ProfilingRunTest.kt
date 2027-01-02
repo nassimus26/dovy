@@ -30,6 +30,14 @@ internal fun builtDovy(): Path? {
     return dovy.takeIf { Files.isExecutable(it) && Files.isExecutable(it.resolveSibling("dovy-monitor$exe")) }
 }
 
+/** A project of one file, in a new directory unless [dir] is given. */
+internal fun newProject(name: String, source: String, dir: Path = FileUtil.createTempDirectory("dovy-run", name).toPath()): Path {
+    Files.createDirectories(dir.resolve("src"))
+    Files.writeString(dir.resolve("dovy.toml"), "[package]\nname = \"$name\"\nversion = \"0.1.0\"\n")
+    Files.writeString(dir.resolve("src/main.dovy"), source)
+    return dir
+}
+
 /** Run with Profiling as its button does it: built, started, recorded, and stopped with Stop. */
 class ProfilingRunTest : FileEditorManagerTestCase() {
     fun testAProgramIsRecordedToItsEnd() {
@@ -56,10 +64,7 @@ class ProfilingRunTest : FileEditorManagerTestCase() {
 
     private fun record(name: String, kind: String, source: String, meanwhile: (ProcessHandler) -> Unit): Recording? {
         val dovy = builtDovy() ?: return null
-        val dir = FileUtil.createTempDirectory("dovy-run", name).toPath()
-        Files.createDirectories(dir.resolve("src"))
-        Files.writeString(dir.resolve("dovy.toml"), "[package]\nname = \"$name\"\nversion = \"0.1.0\"\n")
-        Files.writeString(dir.resolve("src/main.dovy"), source)
+        val dir = newProject(name, source)
         val settings = DovyProjectSettings.getInstance(project)
         val before = settings.dovyPath
         var content: RunContentDescriptor? = null

@@ -239,6 +239,7 @@ class RecordingView(private val project: Project, private val file: Path) : JPan
 
         load(null) { r ->
             recording = r
+            DovyLineTimes.getInstance(project).opened(file)
             if (r.isEmpty) {
                 summary.text = "${r.summary}: nothing was recorded"
                 return@load

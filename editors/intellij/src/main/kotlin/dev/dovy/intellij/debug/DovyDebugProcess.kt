@@ -8,6 +8,9 @@ import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessOutputTypes
 import com.intellij.icons.AllIcons
+import com.intellij.notification.NotificationType
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -32,6 +35,8 @@ import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.ui.ColoredTextContainer
 import com.intellij.ui.SimpleTextAttributes
 import dev.dovy.intellij.DovySettings
+import dev.dovy.intellij.profile.DovyProfileRunner
+import dev.dovy.intellij.profile.LastRecording
 import dev.dovy.intellij.run.DovyRunConfiguration
 import java.io.File
 import java.io.OutputStream
@@ -53,6 +58,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
     private val adapter: Process
     private val client: DapClient
     private val handler = DapProcessHandler()
+    internal val recorder: DebugRecorder
 
     /** The breakpoints of each file, in the order last sent to the adapter. */
     private val breakpoints = ConcurrentHashMap<String, MutableList<XLineBreakpoint<XBreakpointProperties<*>>>>()
@@ -80,7 +86,26 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
         }, "Dovy DAP stderr").apply { isDaemon = true }.start()
         client = DapClient(adapter.inputStream, adapter.outputStream, ::onEvent) {
             handler.finish(adapter.waitFor(2, TimeUnit.SECONDS).let { if (it) adapter.exitValue() else 0 })
-        }.start()
+        }
+        recorder = DebugRecorder(client, ::showRecording) {
+            DovyProfileRunner.tell(session.project, "${configuration.name}: recording in the debugger", it, NotificationType.WARNING)
+        }
+        client.start()
+    }
+
+    private fun showRecording(r: DebugRecording) {
+        // Away from the thread that reads what the adapter says.
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val last = LastRecording(r.file, r.built, listOf(configuration.effectiveWorkingDirectory()))
+            if (!session.project.isDisposed) DovyProfileRunner.open(session.project, configuration.name, last)
+        }
+    }
+
+    /** The recording's buttons, which only an adapter that can record has. */
+    override fun registerAdditionalActions(leftToolbar: DefaultActionGroup, topToolbar: DefaultActionGroup, settings: DefaultActionGroup) {
+        topToolbar.addSeparator()
+        topToolbar.add(RecordActions.start(recorder))
+        topToolbar.add(RecordActions.stop(recorder))
     }
 
     override fun getEditorsProvider(): XDebuggerEditorsProvider = DovyEditorsProvider
@@ -101,6 +126,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
             "supportsRunInTerminalRequest" to false,
         )
         client.request("initialize", initialize).thenCompose {
+            recorder.initialized(it)
             handler.print("Building and starting $program under the debugger\n", ProcessOutputTypes.SYSTEM)
             client.request(
                 "launch",
@@ -140,6 +166,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
                 handler.print(text, type)
             }
             "stopped" -> onStopped(body)
+            "dovy/profile" -> recorder.told(body)
             "exited" -> handler.exitCode = body.int("exitCode") ?: 0
             "terminated" -> {
                 handler.finish(handler.exitCode)
