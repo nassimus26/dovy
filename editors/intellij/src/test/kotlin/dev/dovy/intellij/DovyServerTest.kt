@@ -6,6 +6,7 @@ package dev.dovy.intellij
 import com.intellij.codeInsight.completion.CompletionType
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.codeInsight.template.impl.TemplateManagerImpl
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -112,7 +113,7 @@ class DovyServerTest : BasePlatformTestCase() {
         myFixture.complete(CompletionType.BASIC)
         until("the list") { LookupManager.getActiveLookup(myFixture.editor) != null }
         val names = myFixture.lookupElementStrings!!
-        assertEquals(names.toString(), "add", names.first())
+        assertTrue(names.toString(), names.first().startsWith("add("))
     }
 
     fun testChoosingANameAddsItsImport() {
@@ -126,5 +127,29 @@ class DovyServerTest : BasePlatformTestCase() {
             myFixture.finishLookup('\n')
         }
         until("the import") { "dovy.math.BigInt" in text || "{BigInt, PI}" in text || "{PI, BigInt}" in text }
+    }
+
+    fun testOrganisingImports() {
+        if (!open("import dovy.math.{PI, E}\nimport dovy.fs\n\nfun main() {\n    print(E + PI)\n}\n")) return
+        myFixture.performEditorAction("OptimizeImports")
+        until("the imports are in order") { text.startsWith("import dovy.math.{E, PI}\n\n") }
+    }
+
+    fun testProblemsAndTheirFixes() {
+        if (!open("enum Mood {\n    Calm\n    Angry\n}\n\nfun said(m: Mood): String = match |m {\n    Mood.Calm -> \"calm\"\n}\n\nfun main() {\n    print(said(Mood.Calm))\n}\n")) return
+        until("the error") { myFixture.doHighlighting().any { it.description?.contains("does not handle every case") == true } }
+        myFixture.launchAction(myFixture.findSingleIntention("Add the missing arms"))
+        until("the arm") { "    Mood.Angry ->" in text }
+        until("no error") { myFixture.doHighlighting().none { it.severity == HighlightSeverity.ERROR } }
+    }
+
+    fun testGoingToTheDeclarationAndFolding() {
+        if (!open(source.replace("print(add(1", "print(a|dd(1"))) return
+        myFixture.performEditorAction(IdeActions.ACTION_GOTO_DECLARATION)
+        until("the caret is on the declaration") { text.startsWith("add(first", myFixture.editor.caretModel.offset) }
+        until("main folds") {
+            myFixture.doHighlighting()
+            myFixture.editor.foldingModel.allFoldRegions.any { text.substring(it.startOffset, it.endOffset).contains("print(add(3, 4))") }
+        }
     }
 }
