@@ -698,5 +698,5 @@ The site's two presentation videos show the benchmark of 38 programs in 12 langu
 from (`bench/README.md`: Dovy 100, C 93, Rust 87). Desktop: the small chart at 0:12 and the benchmark scene at
 0:57.6, with a new line in the narrator's voice ("We tested thirty-eight programs across twelve languages. Dovy
 came first overall, ahead of C and Rust."). Mobile: the chart at 0:16. Only those key-frame groups were encoded
-again; every other frame is the one of the earlier video. The copies in `videos/` and `videos/arabic/` still have
-the earlier figures.
+again; every other frame is the one of the earlier video. `videos/Dovy-Presentation.mp4`, the long version
+and `videos/presentation-mobile.mp4` have the same scenes; the Arabic versions still have the earlier figures.
