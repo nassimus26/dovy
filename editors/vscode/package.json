@@ -232,6 +232,10 @@
                 "description": "The working directory.",
                 "default": "${workspaceFolder}"
               },
+              "test": {
+                "type": "string",
+                "description": "The name of a test of the project: the test runs instead of the program. Empty runs every test of the project."
+              },
               "args": {
                 "type": "array",
                 "items": { "type": "string" },
@@ -335,7 +339,7 @@
     "sync": "node scripts/sync-grammar.mjs",
     "compile": "npm run sync && tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --minify",
     "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap --watch",
-    "test": "npm run compile && node scripts/test-grammar.mjs && node scripts/test-teamcity.mjs && node scripts/test-inspector.mjs && node scripts/test-run.mjs && node scripts/test-profiling.mjs && node scripts/test-toolchain.mjs && node ../test/lsp-roundtrip.mjs",
+    "test": "npm run compile && node scripts/test-grammar.mjs && node scripts/test-teamcity.mjs && node scripts/test-inspector.mjs && node scripts/test-run.mjs && node scripts/test-debugging.mjs && node scripts/test-profiling.mjs && node scripts/test-toolchain.mjs && node ../test/lsp-roundtrip.mjs",
     "test:vscode": "npm run compile && node test/run-in-vscode.mjs",
     "package": "npm run compile && vsce package --no-dependencies -o dovy.vsix",
     "vscode:prepublish": "npm run compile"

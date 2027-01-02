@@ -1,0 +1,21 @@
+fun deep(n: Int): Int = if n == -1 then 0 else deep(n + 1) + 1
+
+fun divided(a: Int, b: Int): Int {
+    return a / b
+}
+
+fun plus(a: Int, b: Int): Int = a + b
+
+fun checked(age: Int) {
+    require(age > 0, "an age is positive, not $age")
+}
+
+fun main() {
+    let caught = catchFailure { checked(-3) }
+    print(caught.isOk())
+    print(catchFailure { checked(-9) }.isOk())
+    print(catchFailure { divided(1, 0) }.isOk())
+    let words = "1 x".split(" ")
+    print(catchFailure { plus(9223372036854775807, words.count) }.isOk())
+    print(deep(1))
+}

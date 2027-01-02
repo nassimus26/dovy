@@ -132,6 +132,31 @@ async function run() {
   assert.equal(asked.cwd, packs);
   await vscode.debug.stopDebugging();
   step("run and debug a project with packages");
+  const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", entry);
+  const links = lenses.filter((l) => l.command?.command.startsWith("dovy."));
+  assert.deepEqual(links.map((l) => [l.range.start.line, l.command.command]), [
+    [2, "dovy.runFile"],
+    [2, "dovy.debugFile"],
+  ]);
+  step("run and debug above main");
+  // Debug Test asks for the test by its name; where lldb is installed, it runs to its end.
+  const calc = vscode.Uri.file(path.join(root, "calc", "src", "main.dovy"));
+  asked = undefined;
+  const again = vscode.debug.registerDebugAdapterTrackerFactory("dovy", {
+    createDebugAdapterTracker(session) {
+      asked = session.configuration;
+      return undefined;
+    },
+  });
+  const debugged = await ext.exports.debugTest(calc, "adds");
+  again.dispose();
+  assert.equal(asked.test, "adds");
+  assert.equal(asked.program, path.join(root, "calc"));
+  const lldb = (process.env.PATH ?? "")
+    .split(path.delimiter)
+    .some((d) => d !== "" && fs.existsSync(path.join(d, "lldb-dap")));
+  if (lldb) assert.deepEqual(debugged, { passed: ["adds"], failed: [], skipped: [] });
+  step(lldb ? "debug a test" : "debug a test: asked only, without lldb-dap");
   // Run with Profiling: a program recorded to its end, then one that is stopped.
   if (process.env.DOVY_TEST_PROFILING !== "1") {
     step("no dovy-monitor beside dovy: profiling is not tried; all passed");

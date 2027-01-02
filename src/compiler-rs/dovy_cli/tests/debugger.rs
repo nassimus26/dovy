@@ -77,6 +77,8 @@ struct Session {
     input: std::process::ChildStdin,
     messages: mpsc::Receiver<Value>,
     seq: i64,
+    /// What the adapter said it can do.
+    can: Value,
 }
 
 impl Session {
@@ -102,6 +104,7 @@ impl Session {
             if matches(&m) {
                 return m;
             }
+            assert!(m["command"] != "launch" || m["success"] != false, "no {what}: {m}");
         }
     }
 
@@ -199,7 +202,7 @@ fn start(dir: &std::path::Path) -> Option<(Session, Kill)> {
             }
         }
     });
-    let mut s = Session { input: stdin, messages: rx, seq: 0 };
+    let mut s = Session { input: stdin, messages: rx, seq: 0, can: Value::Null };
 
     s.send(
         "initialize",
@@ -221,6 +224,7 @@ fn start(dir: &std::path::Path) -> Option<(Session, Kill)> {
         return None;
     };
     assert_eq!(first["success"], true, "{first}");
+    s.can = first["body"].clone();
     Some((s, child))
 }
 
@@ -323,6 +327,154 @@ fn shows_lists_and_objects_and_no_variable_too_early() {
     s.send("disconnect", json!({ "terminateDebuggee": true }));
     drop(s);
     drop(child);
+}
+
+/// A project with a test that passes and one that fails.
+const TESTED: &str = r#"fun total(prices: List<Int>): Int {
+    var sum = 0
+    for p in prices {
+        sum += p
+    }
+    return sum
+}
+
+fun third(items: List<Int>): Int {
+    return items[2]
+}
+
+fun main() {
+    print(total([1, 2]))
+}
+
+test "adds prices" {
+    let prices = [1, 2]
+    let sum = total(prices)
+    assert(sum == 3)
+}
+
+test "takes the third" {
+    let few = [1, 2]
+    assert(third(few) == 3)
+}
+"#;
+
+/// What the program printed, up to its end.
+fn printed(s: &Session) -> String {
+    let mut out = String::new();
+    loop {
+        let m = s.wait("end", |m| m["event"] == "output" || m["event"] == "terminated");
+        if m["event"] == "terminated" {
+            return out.replace('\r', "");
+        }
+        if m["body"]["category"] == "stdout" {
+            out += m["body"]["output"].as_str().unwrap();
+        }
+    }
+}
+
+/// A launch that names a test builds the tests of the project for the
+/// debugger and runs that one: it stops in it, shows its values, evaluates,
+/// and says how it ended. No name is every test, one that is not there is
+/// an error, and time spent stopped is not counted against the test.
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn debugs_a_test_by_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("dovy.toml"),
+        "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[test]\ntimeout = \"1s\"\n",
+    )
+    .unwrap();
+    let source = root.join("src/main.dovy");
+    std::fs::write(&source, TESTED).unwrap();
+    // By the project or by a file of it, from any directory.
+    for program in [&root, &source] {
+        let Some((mut s, child)) = start(dir.path()) else { return };
+        s.send("launch", json!({ "program": program.display().to_string(), "test": "adds prices" }));
+        s.wait("initialized", |m| m["event"] == "initialized");
+        let at = json!({ "source": { "path": source.display().to_string() }, "breakpoints": [{ "line": 20 }] });
+        let set = s.request("setBreakpoints", at);
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+        s.send("configurationDone", json!({}));
+        let (frame, vars) = stop(&mut s);
+        assert_eq!((&frame["name"], &frame["line"]), (&json!("test \"adds prices\""), &json!(20)), "{frame}");
+        assert_eq!(shown(&vars, "prices"), Some("2 elements [1, 2]"), "{vars:?}");
+        assert_eq!(shown(&vars, "sum"), Some("3"), "{vars:?}");
+        let told = json!({ "expression": "prices[1] + sum", "frameId": frame["id"], "context": "watch" });
+        assert_eq!(s.request("evaluate", told)["result"], "5");
+        // Longer than the project lets a test take.
+        std::thread::sleep(Duration::from_millis(1200));
+        s.send("continue", json!({ "threadId": 1 }));
+        let out = printed(&s);
+        assert!(out.contains("test `adds prices` passed ("), "{out}");
+        assert!(!out.contains("takes the third"), "{out}");
+        drop(s);
+        drop(child);
+    }
+
+    let Some((mut s, child)) = start(&root) else { return };
+    s.send("launch", json!({ "cwd": root.display().to_string(), "test": "" }));
+    s.wait("initialized", |m| m["event"] == "initialized");
+    s.send("configurationDone", json!({}));
+    let out = printed(&s);
+    assert!(out.contains("test `adds prices` passed ("), "{out}");
+    assert!(out.contains("test `takes the third` failed (") && out.contains("failure: index out of range\n"), "{out}");
+    drop(s);
+    drop(child);
+
+    let Some((mut s, _child)) = start(&root) else { return };
+    let seq = s.send("launch", json!({ "program": root.display().to_string(), "test": "nope" }));
+    let r = s.wait("launch", |m| m["type"] == "response" && m["request_seq"] == seq);
+    assert_eq!(r["success"], false, "{r}");
+    assert_eq!(r["message"], format!("no test `nope` to debug in {}", root.display()), "{r}");
+}
+
+/// The one kind of exception an editor is offered is a failure: the program
+/// stops in the function that failed, with the message, at each kind of
+/// failure, caught or not, and not once that is turned off.
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn stops_where_a_program_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("failures.dovy");
+    std::fs::write(&source, include_str!("debugger/failures.dovy")).unwrap();
+    for on in [true, false] {
+        let Some((mut s, child)) = start(dir.path()) else { return };
+        let filters = s.can["exceptionBreakpointFilters"].as_array().unwrap();
+        assert_eq!(filters.len(), 1, "{filters:?}");
+        assert_eq!((&filters[0]["filter"], &filters[0]["default"]), (&json!("failures"), &json!(true)));
+        s.send("launch", json!({ "program": source.display().to_string() }));
+        s.wait("initialized", |m| m["event"] == "initialized");
+        s.request("setExceptionBreakpoints", json!({ "filters": ["failures"] }));
+        if !on {
+            s.request("setExceptionBreakpoints", json!({ "filters": [] }));
+        }
+        s.send("configurationDone", json!({}));
+        if !on {
+            let out = printed(&s);
+            assert!(out.starts_with("false\nfalse\nfalse\nfalse\n"), "{out}");
+            continue;
+        }
+        for (text, function, line) in [
+            ("an age is positive, not -3", "checked", 10),
+            ("an age is positive, not -9", "checked", 10),
+            ("division by zero", "divided", 4),
+            ("integer overflow", "plus", 7),
+            ("stack overflow", "deep", 1),
+        ] {
+            let stopped = s.wait("stopped", |m| m["event"] == "stopped")["body"].clone();
+            assert_eq!((&stopped["reason"], &stopped["text"]), (&json!("exception"), &json!(text)), "{stopped}");
+            let thread = json!({ "threadId": stopped["threadId"] });
+            assert_eq!(s.request("exceptionInfo", thread.clone())["description"], text);
+            let top = s.request("stackTrace", thread.clone())["stackFrames"][0].clone();
+            assert_eq!((&top["name"], &top["line"]), (&json!(function), &json!(line)), "{top}");
+            s.send("continue", thread);
+        }
+        drop(s);
+        drop(child);
+    }
 }
 
 /// Every collection of the library shows its elements and opens to them; a

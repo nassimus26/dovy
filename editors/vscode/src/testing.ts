@@ -9,6 +9,7 @@ import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { TestResult, TestResults } from "./debugging";
 import { DovyProfiling } from "./profiling";
 import { KINDS, projectOf, recordArguments, testBuildArguments, testLine } from "./recording";
 import { findTests, TeamCityReader, TestEvent } from "./teamcity";
@@ -45,6 +46,12 @@ export class DovyTests implements vscode.Disposable {
     );
     this.controller.createRunProfile("Run with Profiling", vscode.TestRunProfileKind.Run, (request, token) =>
       this.profile(request, token),
+    );
+    this.controller.createRunProfile(
+      "Debug",
+      vscode.TestRunProfileKind.Debug,
+      (request, token) => this.debug(request, token),
+      true,
     );
     const watcher = vscode.workspace.createFileSystemWatcher("**/*.dovy");
     watcher.onDidCreate((uri) => this.update(uri));
@@ -172,6 +179,149 @@ export class DovyTests implements vscode.Disposable {
       run.end();
       this.last = summary;
     }
+  }
+
+  /**
+   * Debugs the tests of the request: `dovy dap` builds them and runs them,
+   * one at a time. Tests chosen one by one have a session each, one after
+   * the other; a file or the workspace has one for the project.
+   */
+  async debug(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
+    await vscode.workspace.saveAll(false);
+    const chosen = request.include ?? [];
+    const sessions: { root: string; item?: vscode.TestItem }[] = [];
+    if (chosen.length > 0 && chosen.every((i) => i.parent)) {
+      for (const item of chosen) {
+        const root = projectOf(item.uri?.fsPath);
+        if (root) sessions.push({ root, item });
+      }
+    } else {
+      for (const root of this.plan(request).keys()) sessions.push({ root });
+    }
+    const run = this.controller.createTestRun(request);
+    const summary: TestSummary = { passed: [], failed: [], skipped: [] };
+    try {
+      for (const { root, item } of sessions) {
+        if (token.isCancellationRequested) break;
+        await this.debugOne(root, item, run, summary, token);
+      }
+    } finally {
+      run.end();
+      this.last = summary;
+    }
+  }
+
+  /** One debug session, until it ends; its tests are marked as they end. */
+  private async debugOne(
+    root: string,
+    only: vscode.TestItem | undefined,
+    run: vscode.TestRun,
+    summary: TestSummary,
+    token: vscode.CancellationToken,
+  ): Promise<void> {
+    const key = `${Date.now()}-${Math.random()}`;
+    const results = new TestResults();
+    let refused: string | undefined;
+    let marked = false;
+    let over = () => {};
+    const ended = new Promise<void>((resolve) => (over = resolve));
+    const mark = (ended: TestResult[]) => {
+      for (const r of ended) {
+        const item = only?.label === r.name ? only : this.named(root, r.name);
+        if (!item) continue;
+        marked ||= item === only;
+        if (r.passed) {
+          run.passed(item, r.durationMs);
+          summary.passed.push(r.name);
+        } else {
+          const message = new vscode.TestMessage(r.details);
+          if (item.uri && item.range) message.location = new vscode.Location(item.uri, item.range);
+          run.failed(item, message, r.durationMs);
+          summary.failed.push(r.name);
+        }
+      }
+    };
+    const mine = (session: vscode.DebugSession) => session.configuration.testSession === key;
+    const watch = vscode.debug.registerDebugAdapterTrackerFactory("dovy", {
+      createDebugAdapterTracker: (session) =>
+        mine(session)
+          ? {
+              onDidSendMessage: (m) => {
+                if (m.type === "event" && m.event === "output" && m.body?.category === "stdout") {
+                  run.appendOutput(String(m.body.output).replace(/\r?\n/g, "\r\n"));
+                  mark(results.push(String(m.body.output)));
+                } else if (m.type === "response" && m.command === "launch" && m.success === false) {
+                  refused = String(m.message);
+                  over();
+                }
+              },
+            }
+          : undefined,
+    });
+    let session: vscode.DebugSession | undefined;
+    const events = [
+      watch,
+      vscode.debug.onDidStartDebugSession((s) => {
+        if (mine(s)) session = s;
+      }),
+      vscode.debug.onDidTerminateDebugSession((s) => {
+        if (mine(s)) over();
+      }),
+      token.onCancellationRequested(() => void vscode.debug.stopDebugging(session)),
+    ];
+    if (only) run.started(only);
+    try {
+      const started = await vscode.debug.startDebugging(
+        vscode.workspace.getWorkspaceFolder(vscode.Uri.file(root)),
+        {
+          type: "dovy",
+          request: "launch",
+          name: only ? `Debug test ${only.label}` : `Debug the tests of ${path.basename(root)}`,
+          program: root,
+          cwd: root,
+          test: only?.label ?? "",
+          testSession: key,
+        },
+        { testRun: run },
+      );
+      if (started) await ended;
+    } finally {
+      for (const e of events) e.dispose();
+    }
+    mark(results.end());
+    if (only && !marked) {
+      if (refused === undefined) {
+        // Stopped by the user before its end.
+        run.skipped(only);
+        summary.skipped.push(only.label);
+      } else {
+        run.errored(only, new vscode.TestMessage(refused));
+        summary.failed.push(only.label);
+      }
+    }
+  }
+
+  /** The test `name` of the project at `root`. */
+  private named(root: string, name: string): vscode.TestItem | undefined {
+    let found: vscode.TestItem | undefined;
+    this.controller.items.forEach((file) => {
+      if (!found && projectOf(file.uri?.fsPath) === root) found = file.children.get(`${file.id}::${name}`);
+    });
+    return found;
+  }
+
+  /** Debugs the test `name` of `file`, for the extension's API. */
+  async debugTest(file: vscode.Uri, name: string): Promise<TestSummary> {
+    await this.update(file);
+    const item = this.controller.items.get(file.toString())?.children.get(`${file.toString()}::${name}`);
+    if (!item) throw new Error(`no test ${name} in ${file.fsPath}`);
+    const source = new vscode.CancellationTokenSource();
+    try {
+      await this.debug(new vscode.TestRunRequest([item]), source.token);
+    } finally {
+      source.dispose();
+    }
+    return this.last;
   }
 
   /**

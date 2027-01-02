@@ -13,6 +13,7 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { mainLine } from "./debugging";
 import { DovyInspector } from "./inspector";
 import { InspectNode } from "./inspecttree";
 import { DovyPreviews, PreviewImage } from "./previews";
@@ -32,6 +33,8 @@ export interface DovyApi {
   serverError(): string | undefined;
   /** Runs every test in the workspace through the Test Explorer. */
   runTests(): Promise<TestSummary>;
+  /** Debugs one test, and says how it ended once the session is over. */
+  debugTest(file: vscode.Uri, name: string): Promise<TestSummary>;
   /** Shows the `@Preview` functions of the active file's project. */
   showPreviews(uri?: vscode.Uri): Promise<PreviewImage[]>;
   /** The inspector's tree of the window last running, and its file. */
@@ -80,6 +83,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     vscode.commands.registerCommand("dovy.showGeneratedCode", () => showGeneratedCode()),
     vscode.commands.registerCommand("dovy.showOriginalSource", () => showOriginalSource()),
     vscode.debug.registerDebugAdapterDescriptorFactory("dovy", new DovyDebugAdapterFactory()),
+    vscode.languages.registerCodeLensProvider({ language: "dovy", scheme: "file" }, new MainLenses()),
     vscode.debug.registerDebugConfigurationProvider("dovy", new DovyDebugConfigurationProvider()),
     vscode.debug.onDidChangeActiveStackItem(() => void leaveGeneratedCode()),
     vscode.debug.onDidTerminateDebugSession((session) => {
@@ -132,6 +136,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     serverRunning: () => client?.isRunning() ?? false,
     serverError: () => lastError,
     runTests: () => tests.runAll(),
+    debugTest: (file, name) => tests.debugTest(file, name),
     showPreviews: (uri?: vscode.Uri) => previews.show(uri),
     inspectorNodes: () => tree.nodes(),
     inspectorFile: () => tree.file,
@@ -323,6 +328,21 @@ async function runFile(uri?: vscode.Uri): Promise<void> {
     folder ?? vscode.TaskScope.Workspace,
   );
   await vscode.tasks.executeTask(task);
+}
+
+/** Run and Debug above the `main` of a file. */
+class MainLenses implements vscode.CodeLensProvider {
+  provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+    const line = mainLine(document.getText());
+    if (line === undefined) {
+      return [];
+    }
+    const at = document.lineAt(line).range;
+    return [
+      new vscode.CodeLens(at, { title: "$(play) Run", command: "dovy.runFile", arguments: [document.uri] }),
+      new vscode.CodeLens(at, { title: "$(debug-alt) Debug", command: "dovy.debugFile", arguments: [document.uri] }),
+    ];
+  }
 }
 
 /** What `dovy dap` builds and launches to debug `file`, and where it runs. */

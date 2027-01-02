@@ -47,6 +47,12 @@ class TestRequest {
     internal var release = false
     // `--no-run`: the runner is built and its path printed.
     internal var noRun = false
+    // A runner for the debugger (`dovyc dap`): it is built and not started,
+    // runs the tests one at a time without their time limits, since a test
+    // that is stopped at takes the time it takes, and says in words how each
+    // ended. `built` is then the runner, and the project's directory.
+    internal var debug = false
+    internal var built: (String, String)? = null
     // `--update-goldens`: `toMatchGolden` writes its images (30.12).
     internal var updateGoldens = false
     // `--update-snapshots`: `assertSnapshot` writes its files (19.10).
@@ -475,12 +481,26 @@ internal fun knownRunners(host: String, target: String): List<List<String>>? {
     return []
 }
 
+// Builds the runner of the tests `filter` names, or of all when it is "", in
+// the project around `dir`, for the debugger: the program, and the project's
+// directory, where tests run.
+internal fun testsForDebugger(dir: String, filter: String): Result<(String, String), String> {
+    let args = TestRequest()
+    args.noRun = true
+    args.debug = true
+    args.jobs = 1
+    args.filter = if filter == "" then null else filter
+    runTests(args, dir)?
+    return Ok(args.built ?? return Err(""))
+}
+
 // `dovyc test` in the project around `dir`.
 fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if args.later != "" {
         return Err(args.later)
     }
     let request = testBuild(args, dir)?
+    request.debugger = args.debug
     if not fs.exists(request.std) {
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }
@@ -567,6 +587,11 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         }
     }
 
+    if args.debug and toRun.isEmpty {
+        let filter = args.filter
+        return Err(if filter == null then "no test to debug in $root" else "no test `$filter` to debug in $root")
+    }
+
     // The program alone: test code must not be needed to compile it.
     let allFiles = unit.files
     let allScopes = unit.fileScope
@@ -611,7 +636,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
 
     // The test view, with the runner.
-    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places, unit.compared, unit.testTimeout), if unit.files.count > 0 then unit.files[0].package else "")
+    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, args.debug, places, unit.compared, unit.testTimeout), if unit.files.count > 0 then unit.files[0].package else "")
     runner.display = "<test runner>"
     runner.generated = true
     unit.files.add(runner)
@@ -642,7 +667,10 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     request.output = exe
     buildUnit(request, unit, view, times)?
     if args.noRun {
-        printError("Built $exe")
+        if not args.debug {
+            printError("Built $exe")
+        }
+        args.built = (exe, root)
         return Ok(0)
     }
 
@@ -1048,17 +1076,33 @@ fun placeOf(path: String, root: String): (String, String) {
 // `text` as a string of the runner's source.
 fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")}\""
 
+// Nine years in nanoseconds: what a debugged test may take.
+const NO_LIMIT: Int = 280000000000000000
+
+// `RUNNER_HEAD` with the results as words rather than marked lines: nothing
+// reads them but who debugs, and the editors, which mark the test.
+fun saidInWords(tests: List<TestDecl>, toRun: List<Int>): String {
+    let s = StringBuilder()
+    s.append(RUNNER_HEAD.replace(r"""print("\u{1}pass $k $ms")""", r"""print("test `${__testName(k)}` passed ($ms ms)")""").replace(r"""print("\u{1}fail $k $ms\n$text\n\u{1}end")""", r"""print("test `${__testName(k)}` failed ($ms ms)\n$text")"""))
+    s.append("\nfun __testName(k: Int): String = match k {\n")
+    for k in toRun {
+        s.append("    $k -> ${quotedText(tests[k].name)}\n")
+    }
+    s.append("    _ -> \"\"\n}\n")
+    return s.build()
+}
+
 // The runner's source: `__outcome_K` for each test, and `__main`, which
 // starts the tests in waves.
-fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>, compared: String, timeout: Int): String {
+fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, debug: Bool, places: List<(String, String)>, compared: String, timeout: Int): String {
     let s = StringBuilder()
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
     if bench {
         s.append("import perf\n\n")
     }
-    s.append(RUNNER_HEAD)
+    s.append(if debug then saidInWords(tests, toRun) else RUNNER_HEAD)
     // Benchmarks take the time they take: only tests are watched.
-    s.append("\nconst __watched: Bool = ${not bench}\n")
+    s.append("\nconst __watched: Bool = ${not bench and not debug}\n")
     for k in toRun {
         var call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
         if tests[k].file < places.count {
@@ -1101,7 +1145,7 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
             s.append("    if not ok {\n        return\n    }\n")
         }
         for k in waves[w] {
-            let limit = if tests[k].timeout >= 0 then tests[k].timeout else timeout
+            let limit = if debug then NO_LIMIT else if tests[k].timeout >= 0 then tests[k].timeout else timeout
             if bench {
                 s.append("    print(\"\\u{1}bench $k\")\n")
             }

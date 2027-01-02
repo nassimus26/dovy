@@ -153,6 +153,8 @@ On Windows, open the executable in Visual Studio or WinDbg; the PDB sits next to
 }
 ```
 
+With `"test": "NAME"` beside `program`, the adapter builds the tests of that project and debugs the test of that name, without its time limit; `"test": ""` debugs all of them, one after the other. The adapter offers one exception filter, `failures`, on by default: the program stops in the function that fails (`fail`, `require`, `assert`, an index out of range, an overflow), also where the failure is caught later. An `Err` that `main` returns is an ordinary value, and does not stop it.
+
 `program` may be a project directory or a single `.dovy` file. Breakpoints, stepping, the call stack and variables work, and strings are shown as text.
 
 ## 6. A larger example

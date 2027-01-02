@@ -91,6 +91,7 @@
                   fieldName="INSTANCE" extensions="dovyrec"/>
         <fileEditorProvider implementation="dev.dovy.intellij.profile.DovyRecordingEditorProvider"/>
         <xdebugger.breakpointType implementation="dev.dovy.intellij.debug.DovyLineBreakpointType"/>
+        <xdebugger.breakpointType implementation="dev.dovy.intellij.debug.DovyFailureBreakpointType"/>
 
         <toolWindow id="Dovy Previews" anchor="right" secondary="false" canCloseContents="false"
                     factoryClass="dev.dovy.intellij.preview.DovyPreviewToolWindowFactory"/>

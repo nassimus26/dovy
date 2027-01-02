@@ -116,6 +116,66 @@ pub struct TestArgs {
     /// and run no test (chapter 30.8: the IDE plugins show them).
     #[arg(long, value_name = "DIR", conflicts_with_all = ["watch", "doc", "coverage"])]
     pub previews: Option<PathBuf>,
+    /// A runner for the debugger (`dovy dap`): it is built and not started,
+    /// runs the tests one at a time without their time limits, since a test
+    /// that is stopped at takes the time it takes, and says in words how
+    /// each ended.
+    #[arg(skip)]
+    pub debug: bool,
+}
+
+impl TestArgs {
+    /// The tests `filter` names, with nothing else asked.
+    fn plain(filter: Option<String>) -> TestArgs {
+        TestArgs {
+            filter,
+            jobs: Some(1),
+            fail_fast: false,
+            tag: Vec::new(),
+            skip_tag: Vec::new(),
+            release: false,
+            changed: false,
+            coverage: false,
+            coverage_min: None,
+            device: None,
+            doc: false,
+            target: None,
+            chip: None,
+            no_run: false,
+            group: None,
+            package: None,
+            member: None,
+            format: Format::Human,
+            race: None,
+            schedule: None,
+            update_goldens: false,
+            update_snapshots: false,
+            watch: false,
+            bench: false,
+            against: Default::default(),
+            previews: None,
+            debug: false,
+        }
+    }
+}
+
+/// Builds the runner of the tests `filter` names, or of all, in the project
+/// around `dir`, for the debugger: the program, and the project's directory,
+/// where tests run.
+pub fn for_debugger(dir: &Path, filter: Option<String>) -> Result<(PathBuf, PathBuf), Failure> {
+    let args = TestArgs { no_run: true, debug: true, ..TestArgs::plain(filter) };
+    let built = build_runner(&args, false, Some(dir))?;
+    match built {
+        Built::Runner(exe, root) => Ok((exe, root)),
+        Built::Ran(_) => Err(Failure::Reported),
+    }
+}
+
+/// What [`build_runner`] came to: the runner and the project's directory,
+/// when it was only to build it, or how the run ended.
+enum Built {
+    Runner(PathBuf, PathBuf),
+    Ran(ExitCode),
 }
 
 #[derive(clap::Args)]
@@ -139,32 +199,11 @@ pub struct BenchArgs {
 /// table by benchmark.
 pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
     let t = TestArgs {
-        filter: args.filter.clone(),
-        jobs: Some(1),
-        fail_fast: false,
-        tag: Vec::new(),
-        skip_tag: Vec::new(),
         release: !args.dev,
-        changed: false,
-        coverage: false,
-        coverage_min: None,
-        device: None,
-        doc: false,
-        target: None,
-        chip: None,
         no_run: args.no_run,
-        group: None,
-        package: None,
-        member: None,
-        format: Format::Human,
-        race: None,
-        schedule: None,
-        update_goldens: false,
-        update_snapshots: false,
-        watch: false,
         bench: true,
         against: args.against.clone(),
-        previews: None,
+        ..TestArgs::plain(args.filter.clone())
     };
     run_in(&t, offline, None)
 }
@@ -386,6 +425,13 @@ pub(crate) fn is_test_file(unit: &project::Unit, f: &project::File) -> bool {
 
 /// `dovy test` in the project at `dir`, or the current directory.
 fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode, Failure> {
+    Ok(match build_runner(args, offline, dir)? {
+        Built::Runner(..) => ExitCode::SUCCESS,
+        Built::Ran(code) => code,
+    })
+}
+
+fn build_runner(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<Built, Failure> {
     // `--release` tests the optimized build (19.12), where
     // `@When(profile = "release")` holds (12.7).
     dovy_hir::facts::set_release(args.release);
@@ -492,6 +538,13 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let ignored: Vec<usize> =
         selected.iter().copied().filter(|k| tests[*k].ignore.is_some() && !exact(args, &tests[*k])).collect();
     let to_run: Vec<usize> = selected.iter().copied().filter(|k| !ignored.contains(k)).collect();
+    if args.debug && to_run.is_empty() {
+        return Err(match &args.filter {
+            Some(name) => format!("no test `{name}` to debug in {}", root.display()),
+            None => format!("no test to debug in {}", root.display()),
+        }
+        .into());
+    }
 
     // The directory and the name of each file, when a test compares with
     // snapshots (19.10).
@@ -510,6 +563,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
             args.fail_fast,
             &schedules(args),
             args.bench,
+            args.debug,
             &places,
             &unit.compared,
             timeout,
@@ -551,8 +605,10 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let exe = build_dir.join(project::exe_name(&format!("{}_test", unit.name), target));
     crate::emit(&view_unit, &mir, &exe, args.release, &crate::Extra::default())?;
     if args.no_run {
-        eprintln!("Built {}", exe.display());
-        return Ok(ExitCode::SUCCESS);
+        if !args.debug {
+            eprintln!("Built {}", exe.display());
+        }
+        return Ok(Built::Runner(exe, root));
     }
 
     if !crate::members::await_turn() {
@@ -743,7 +799,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         Ok(ok)
     };
     let Some(devices) = &args.device else {
-        return Ok(if run_on(None)? { ExitCode::SUCCESS } else { ExitCode::from(1) });
+        return Ok(Built::Ran(if run_on(None)? { ExitCode::SUCCESS } else { ExitCode::from(1) }));
     };
     let (mut ran, mut ok) = (0, true);
     for device in devices.split(',').map(str::trim).filter(|d| !d.is_empty()) {
@@ -758,7 +814,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     if ran == 0 {
         eprintln!("\ntest result: FAILED. No device of `--device {devices}` is on this machine: no test ran");
     }
-    Ok(if ok && ran > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    Ok(Built::Ran(if ok && ran > 0 { ExitCode::SUCCESS } else { ExitCode::from(1) }))
 }
 
 /// Why this machine has no device `name`, a backend or one of its GPUs
@@ -970,6 +1026,25 @@ fn quoted(text: &str) -> String {
     out
 }
 
+/// Nine years in nanoseconds: what a debugged test may take.
+const NO_LIMIT: i64 = 280_000_000_000_000_000;
+
+/// The results that the runner `s` prints as words rather than marked lines:
+/// nothing reads them but who debugs, and the editors, which mark the test.
+fn said_in_words(s: &mut String, tests: &[TestDecl], to_run: &[usize]) {
+    let passed = "print(\"\\u{1}pass $k $ms\")";
+    let failed = "print(\"\\u{1}fail $k $ms\\n$text\\n\\u{1}end\")";
+    assert!(s.contains(passed) && s.contains(failed), "the runner's results");
+    *s = s
+        .replace(passed, "print(\"test `${__testName(k)}` passed ($ms ms)\")")
+        .replace(failed, "print(\"test `${__testName(k)}` failed ($ms ms)\\n$text\")");
+    s.push_str("\nfun __testName(k: Int): String = match k {\n");
+    for k in to_run {
+        writeln!(s, "    {k} -> {}", quoted(&tests[*k].name)).unwrap();
+    }
+    s.push_str("    _ -> \"\"\n}\n");
+}
+
 fn runner(
     tests: &[TestDecl],
     to_run: &[usize],
@@ -977,6 +1052,7 @@ fn runner(
     fail_fast: bool,
     seeds: &[i64],
     bench: bool,
+    debug: bool,
     places: &[(String, String)],
     compared: &str,
     timeout: i64,
@@ -1053,7 +1129,10 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
 "#,
     );
     // Benchmarks take the time they take: only tests are watched.
-    writeln!(s, "\nconst __watched: Bool = {}", !bench).unwrap();
+    writeln!(s, "\nconst __watched: Bool = {}", !bench && !debug).unwrap();
+    if debug {
+        said_in_words(&mut s, tests, to_run);
+    }
     for k in to_run {
         let f = test_fn_name(*k);
         let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
@@ -1084,7 +1163,7 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
             s.push_str("    if not ok {\n        return\n    }\n");
         }
         for k in wave {
-            let limit = tests[*k].timeout_nanos.unwrap_or(timeout);
+            let limit = if debug { NO_LIMIT } else { tests[*k].timeout_nanos.unwrap_or(timeout) };
             if bench {
                 writeln!(s, "    print(\"\\u{{1}}bench {k}\")").unwrap();
             }

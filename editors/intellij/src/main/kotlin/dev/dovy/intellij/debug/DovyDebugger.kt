@@ -21,7 +21,9 @@ import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.XExpression
 import com.intellij.xdebugger.XSourcePosition
+import com.intellij.xdebugger.breakpoints.XBreakpoint
 import com.intellij.xdebugger.breakpoints.XBreakpointProperties
+import com.intellij.xdebugger.breakpoints.XBreakpointType
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint
 import com.intellij.xdebugger.breakpoints.XLineBreakpointType
 import com.intellij.xdebugger.evaluation.EvaluationMode
@@ -43,6 +45,19 @@ class DovyLineBreakpointType : XLineBreakpointType<XBreakpointProperties<*>>("do
         breakpoint: XLineBreakpoint<XBreakpointProperties<*>>,
         project: Project,
     ): XDebuggerEditorsProvider = DovyEditorsProvider
+}
+
+/**
+ * "Any failure" in the Breakpoints window, on until it is turned off: the
+ * program stops where it fails.
+ */
+class DovyFailureBreakpointType :
+    XBreakpointType<XBreakpoint<XBreakpointProperties<*>>, XBreakpointProperties<*>>("dovy-failure", "Dovy Failures") {
+    override fun getDisplayText(breakpoint: XBreakpoint<XBreakpointProperties<*>>): String = "Any failure"
+
+    override fun createDefaultBreakpoint(
+        creator: XBreakpointCreator<XBreakpointProperties<*>>,
+    ): XBreakpoint<XBreakpointProperties<*>> = creator.createBreakpoint(null).apply { isEnabled = true }
 }
 
 object DovyEditorsProvider : XDebuggerEditorsProvider() {
@@ -90,8 +105,8 @@ fun expressionAt(text: CharSequence, offset: Int): TextRange? {
 }
 
 /**
- * The Debug button of a Dovy `run` configuration: `dovy dap` builds the
- * program and drives LLVM's lldb-dap; the IDE speaks the Debug Adapter
+ * The Debug button of a Dovy `run` or `test` configuration: `dovy dap` builds
+ * the program, or the tests, and drives LLVM's lldb-dap; the IDE speaks the Debug Adapter
  * Protocol to it through [DovyDebugProcess].
  */
 class DovyDebugRunner : AsyncProgramRunner<com.intellij.execution.configurations.RunnerSettings>() {
@@ -99,7 +114,7 @@ class DovyDebugRunner : AsyncProgramRunner<com.intellij.execution.configurations
 
     override fun canRun(executorId: String, profile: RunProfile): Boolean =
         executorId == DefaultDebugExecutor.EXECUTOR_ID && profile is DovyRunConfiguration &&
-            profile.command == DovyCommand.RUN
+            (profile.command == DovyCommand.RUN || profile.command == DovyCommand.TEST)
 
     override fun execute(environment: ExecutionEnvironment, state: RunProfileState): Promise<RunContentDescriptor?> {
         val configuration = environment.runProfile as DovyRunConfiguration
