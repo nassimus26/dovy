@@ -19,7 +19,7 @@ DATA, SERVICES = "docs/12-data-and-repositories.html", "docs/11-application-serv
 OWN_DATABASE = SERVICES + "#vectors-places-graphs-and-time-series-in-your-database"
 NATIVE_ML = "docs/23-data-science-libraries.html#serving-models-with-no-python"
 
-PYTHON = "Python's data libraries, typed"
+PYTHON, MEDIA = "Python's data libraries, typed", "Images, sound and notebooks"
 
 # Group: [(package, title, one plain line, guide or None for its source)].
 GROUPS = [
@@ -48,6 +48,7 @@ GROUPS = [
         ("hypermedia", "Links in responses", "Adds the next page and related addresses to your API's answers.", "docs/10-web-services.html#links-in-responses"),
         ("keystore_java", "Java key stores", "Opens the certificates and keys of a Java application.", None),
     ]),
+    (MEDIA, []),
     ("Messages and background jobs", [
         ("dovyflow", "Dovy-Flow", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/getting-started.html"),
         ("dovyflow_web", "Dovy-Flow web pages", "Watch, start and restart flows from a browser.", "dovy-flow/web.html"),
@@ -103,6 +104,13 @@ INCLUDED = {
         ("ml", "Neural networks", "Builds and trains neural networks: layers, attention, losses and optimizers, with PyTorch's names.", AI + "layers-and-models.html"),
         ("tensor", "Tensors", "Computes on arrays of any shape.", AI + "tensors.html"),
         ("learn", "Classical machine learning", "scikit-learn's models written in Dovy, with no Python: regression, trees, random forests, k-means and pipelines.", AI + "classical-machine-learning.html"),
+        ("gpu", "GPU computing", "Runs your own code on the graphics card: Apple's today. It compiles for NVIDIA, not yet run there.", AI + "gpu.html"),
+    ],
+    MEDIA: [
+        ("image", "Images", "Reads PNG and JPEG, resizes, and writes PNG.", None),
+        ("audio", "Sound", "Reads and writes WAV and FLAC, and makes the spectrograms speech models take.", None),
+        ("video", "Video", "Reads and writes a video's frames and sound, with the ffmpeg program.", None),
+        ("jupyter", "Notebooks", "Runs Dovy in Jupyter, with charts and tables under each cell.", "tutorials/17-notebooks.html"),
     ],
     PYTHON: [
         ("interop.python.sklearn", "scikit-learn", "Calls scikit-learn itself, for the models Dovy's own version does not have.", LIBS + "#scikit-learn"),
@@ -160,9 +168,11 @@ def card(p, title, line, guide):
 
 
 def included(name, title, line, guide):
+    source = "https://github.com/nassimus26/dovy/tree/main/src/std/" + name.replace(".", "/")
+    link = f'<a href="{html.escape(guide)}">Guide</a>' if guide else f'<a href="{source}">Source</a>'
     e, needs = html.escape, "Uses Python" if ".python." in name else "With Dovy"
     return (f'          <li id="pkg-{e(name)}"><strong>{e(title)}</strong><span class="pkg-v">{needs}</span>'
-            f'<p>{e(line)}</p><code>import dovy.{e(name)}</code><a href="{e(guide)}">Guide</a></li>\n')
+            f'<p>{e(line)}</p><code>import dovy.{e(name)}</code>{link}</li>\n')
 
 
 def slug(title):
