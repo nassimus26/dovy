@@ -256,7 +256,6 @@ fn run_suite(mode: Mode) {
                 ));
             }
         }
-        drop(running);
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         // `name.status`: the exit status `main` gives, with what it wrote
         // on the standard error in `name.stderr`.
