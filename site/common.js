@@ -253,6 +253,47 @@ if (navToggle) {
 
 // ------------------------------------------------------------ run buttons
 
+// The home page's window example: its code can be edited, and Run opens a
+// dialog where site/ui-demo/sketch (built by tools/site/ui_demo.sh) runs
+// what the visitor wrote, in the browser. Closing the dialog stops it.
+{
+  const dialog = document.getElementById("ui-dialog");
+  const code = document.getElementById("ui-code");
+  if (dialog && code) {
+    const screen = dialog.querySelector(".ui-screen");
+    const reset = document.querySelector(".ui-reset");
+    const original = code.textContent;
+    code.contentEditable = "plaintext-only";
+    if (code.contentEditable !== "plaintext-only") code.contentEditable = "true";
+    code.spellcheck = false;
+    code.setAttribute("role", "textbox");
+    code.setAttribute("aria-multiline", "true");
+    code.setAttribute("aria-label", "Dovy code, editable");
+    code.closest(".code-card").classList.add("runnable");
+    const text = () => code.innerText.replace(/\u00a0/g, " ").replace(/\r/g, "");
+    const run = () => {
+      // The frame's page reads the code from here.
+      window.dovyCode = text();
+      const frame = document.createElement("iframe");
+      frame.src = "ui-demo/sketch/index.html";
+      frame.title = "Your program's window";
+      screen.replaceChildren(frame);
+      if (!dialog.open) dialog.showModal();
+    };
+    for (const b of document.querySelectorAll(".ui-run")) b.addEventListener("click", run);
+    code.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
+    });
+    code.addEventListener("input", () => { reset.hidden = false; });
+    // The colours again, once the editing is over.
+    code.addEventListener("blur", () => { code.textContent = text(); highlight(code); });
+    reset.addEventListener("click", () => { code.textContent = original; highlight(code); reset.hidden = true; });
+    dialog.querySelector(".ui-close").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close(); });
+    dialog.addEventListener("close", () => screen.replaceChildren());
+  }
+}
+
 // Dovy blocks the playground can run get a Run button and can be edited;
 // the code runs on dovy.cc's own hosting, in Dovy's script sandbox
 // (playground.html; the address /demo/play/run). run-snippets.json lists the blocks that run as written
@@ -261,7 +302,7 @@ if (navToggle) {
 // (the same command with DOVY_SCRIPT_WORKER set); the others are marked
 // as needing the compiler.
 {
-  const blocks = [...document.querySelectorAll(".code-card pre code.dovy:not(.frag)")];
+  const blocks = [...document.querySelectorAll(".code-card pre code.dovy:not(.frag, #ui-code)")];
   const fnv = (text) => {
     let h = 0xcbf29ce484222325n;
     for (const b of new TextEncoder().encode(text)) {

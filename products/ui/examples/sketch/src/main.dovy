@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovy.ui.shell
+import fs
+
+// `dovy run -- flower.dovy` opens the window of that script.
+fun main(args: List<String>): Result<Unit> {
+    let path = args.first ?? "flower.dovy"
+    let source = fs.readText(path)?
+    uishell.run(path, width = 540, height = 440) { Sketch(source) }?
+    return Ok(())
+}

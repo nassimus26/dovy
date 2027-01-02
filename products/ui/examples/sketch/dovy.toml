@@ -1,0 +1,16 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A window that shows what a Dovy script draws: `dovy run -- flower.dovy`
+# opens it on Linux; on Windows or macOS point `uishell` at
+# `../../shell-windows` or `../../shell-macos`. Built for the web by
+# `tools/site/ui_demo.sh`, it is the dialog the Run button of the home
+# page's example opens, with the code as the visitor edited it.
+[package]
+name = "sketch"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../../core" }
+uishell = { path = "../../shell-linux" }
