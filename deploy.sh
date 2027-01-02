@@ -339,9 +339,13 @@ if command -v lftp >/dev/null 2>&1; then
         export LFTP_PASSWORD="$DOVY_DEPLOY_PASSWORD"
         auth=(--env-password -u "$DOVY_DEPLOY_USER")
     fi
+    # First, what an upload that failed left behind (.in.*) goes: half a
+    # video there keeps the disk full and every later write refused.
     lftp "${auth[@]}" -p "$port" "sftp://$DOVY_DEPLOY_HOST" -e "
         set sftp:auto-confirm yes;
         set xfer:use-temp-file yes; set xfer:temp-file-name .in.*;
+        glob --exist '$dir'/videos/.in.* && glob rm -f '$dir'/videos/.in.*;
+        glob --exist '$dir'/.in.* && glob rm -f '$dir'/.in.*;
         mirror --reverse --overwrite --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ --exclude-glob releases/ '$stage' '$dir';
         set xfer:use-temp-file no;
         mirror --reverse --overwrite --ignore-time --verbose --exclude-glob .DS_Store '$stage/videos' '$dir/videos';
