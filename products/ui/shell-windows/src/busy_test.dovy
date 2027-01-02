@@ -114,22 +114,33 @@ fun onScreen(app: AppWindow): List<u8> {
     return out
 }
 
+// Starts the box's motion and shows at least `d` of it, and the three frames
+// of it from which another fiber can carry it on: on a busy machine, fewer
+// may fit in `d`.
+@When(os = "windows")
+fun setOff(app: AppWindow, far: State<Bool>, d: Duration) {
+    let shown = app.presented
+    far.value = true
+    app.runFor(d)
+    while app.presented < shown + 3 {
+        app.runFor(5ms)
+    }
+}
+
 // The widths seen while the program was busy and after, in order.
 @When(os = "windows")
 fun goesOn(app: AppWindow, work: Work, begin: () -> Unit) {
     let far = work.far ?? fail("no state")
     // The first late frame opens the second renderer, which a software
     // device takes long to do.
-    far.value = true
-    app.runFor(100ms)
+    setOff(app, far, 100ms)
     work.ms = 250
     begin()
     app.runFor(1200ms)
     work.seen = []
     far.value = false
     app.runFor(1200ms)
-    far.value = true
-    app.runFor(150ms)
+    setOff(app, far, 150ms)
     let before = app.carriedFrames
     work.ms = 250
     begin()

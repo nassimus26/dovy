@@ -12,7 +12,8 @@
 // `dovy` carries the kit's files in itself. `dovyc` is given its standard
 // library as a directory (`--std`, `DOVY_STD`), and reads the kit from
 // the same place: the repository or the installation that holds `std`,
-// with `spec`, `docs` and `tests/porting` beside it. The tracer is
+// with `spec`, `docs` and `tests/porting` beside it (in the repository,
+// beside the `src` that holds it). The tracer is
 // `py_profile.py`, the same file as the one of src/compiler-rs/dovy_cli/src.
 
 import fs
@@ -127,6 +128,16 @@ fun migrateWrite(result: Result<Unit, fs.IoError>, what: String): Result<Unit, S
     Err(e) -> Err("$what: ${e.message}")
 }
 
+// The directory that holds the specification and the guides: the one of
+// `std` in an installation, the one above it in the repository, whose
+// `std` is in `src`.
+fun kitHome(std: String): String {
+    let parent = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
+    let beside = if parent == "" then "." else parent
+    let above = fs.join(beside, "..")
+    return if not fs.exists(fs.join(beside, "SPEC.md")) and fs.exists(fs.join(above, "SPEC.md")) then above else beside
+}
+
 // The files of a language's kit, with its index first: each one's path in
 // the kit and its text.
 internal fun kitFiles(language: String): Result<List<(String, String)>, String> {
@@ -139,8 +150,7 @@ internal fun kitFiles(language: String): Result<List<(String, String)>, String> 
     }
     let request = buildRequest(["build", "."])?
     let std = request.std
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let base = if home == "" then "." else home
+    let base = kitHome(std)
     var files: List<(String, String)> = [("README.md", PYTHON_README.replace("{version}", VERSION))]
     // The specification, the guide, the compatibility library, the pairs:
     // where each is read, and where the kit holds it.
@@ -1098,8 +1108,7 @@ fun unitNamed(units: List<PyUnit>, name: String): Int {
 fun kitGuide(): Result<String, String> {
     let request = buildRequest(["build", "."])?
     let std = request.std
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let path = fs.join(fs.join(if home == "" then "." else home, "docs"), "05-dovy-for-python-developers.md")
+    let path = fs.join(fs.join(kitHome(std), "docs"), "05-dovy-for-python-developers.md")
     return match fs.readText(path) {
         Ok(t)  -> Ok(t)
         Err(_) -> Err("the guide for Python developers is read beside the standard library ($std), and $path is not there: run `dovyc` with the `std` of a Dovy repository or installation")

@@ -353,6 +353,11 @@ internal fun splitCell(cell: String, number: Int): Result<CellParts, String> {
     return Ok(parts)
 }
 
+// An `import` line as two cells' are compared: a package of Dovy's is the
+// same with and without its root, `import dovy.fs` and `import fs`.
+internal fun sameImport(line: String): String =
+    if line.startsWith("import dovy.") then "import ${line.drop(12)}" else line
+
 // The script of the kept cells and a new one.
 internal fun notebookScript(cells: List<String>, new: String): Result<String, String> {
     var imports = ["import jupyter"]
@@ -366,7 +371,8 @@ internal fun notebookScript(cells: List<String>, new: String): Result<String, St
     while i < texts.count {
         let parts = splitCell(texts[i], i + 1)?
         for line in parts.imports {
-            if not imports.contains(line) {
+            let known = imports.any { sameImport(it) == sameImport(line) }
+            if not known {
                 imports.add(line)
             }
         }

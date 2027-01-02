@@ -165,6 +165,52 @@ fn an_application_is_signed_for_an_iphone_and_packed_for_the_app_store() {
     assert!(said.contains("devicectl device install app --device D0C2A7B1-3F5E-4A6B-9C8D-0123456789AB"), "{said}");
 }
 
+/// The example's own check on a phone: what its log says decides, with the
+/// line ends a phone's console has.
+#[test]
+fn the_example_s_check_on_an_iphone_is_read_from_its_log() {
+    if !have("python3") {
+        eprintln!("skipped: needs python3");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let shell = dir.path().join("ui/shell-ios");
+    let app = dir.path().join("ui/examples/hello-ios");
+    for d in [&bin, &shell, &app] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for tool in ["uname", "xcrun", "security", "codesign", "sw_vers", "xcodebuild", "PlistBuddy", "dovy"] {
+        std::os::unix::fs::symlink(root().join("tests/ui-store/apple.py"), bin.join(tool)).unwrap();
+    }
+    // Copies, so that the example of the repository is not built over.
+    for name in ["device.sh", "bundle.sh"] {
+        std::fs::copy(root().join("products/ui/shell-ios").join(name), shell.join(name)).unwrap();
+    }
+    std::fs::write(app.join("dovy.toml"), "[package]\nname = \"helloios\"\n").unwrap();
+    let dev = profile(&dir.path().join("dev.mobileprovision"), "cc.dovy.helloios", true);
+    let run = |levels: &str, verdict: &str| {
+        let o = Command::new(shell.join("device.sh"))
+            .args(["run", "-t", "ABCDE12345", "-p", &dev])
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
+            .env("CALLS", dir.path().join("calls"))
+            .env("PLISTBUDDY", bin.join("PlistBuddy"))
+            .env_remove("BUNDLE_ID")
+            .env_remove("DEVICE")
+            .env("LEVELS", levels)
+            .env("VERDICT", verdict)
+            .output()
+            .unwrap();
+        (o.status.success(), text(&o.stdout), text(&o.stderr))
+    };
+    let (ok, out, err) = run("1", "passed");
+    assert!(ok && out.ends_with("device.sh: ok\n") && !out.contains('\r'), "{out}{err}");
+    let (ok, out, err) = run("12", "passed");
+    assert!(!ok && err.contains("more than two levels off the reference"), "{out}{err}");
+    let (ok, out, err) = run("0", "failed");
+    assert!(!ok && err.contains("the example's check did not pass"), "{out}{err}");
+}
+
 #[test]
 fn a_bundle_for_google_play_is_signed_with_the_key_given() {
     if !have("keytool") || !have("jarsigner") || !have("python3") {

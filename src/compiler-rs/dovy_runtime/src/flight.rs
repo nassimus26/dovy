@@ -17,6 +17,7 @@
 //! for one run, as `DOVY_DIAGNOSTICS=off` does, and `on` turns it back on.
 
 use crate::diag::{DEPTH, Text};
+use crate::ring::{Event, Ring};
 use crate::{fiber, sys};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -34,8 +35,8 @@ const WAITS_A_SECOND: u64 = 1000;
 /// says enough.
 const WORTH: u64 = 10_000_000_000;
 
-/// The words of the ring, 2 MiB unless `size` says another power of two.
-const ROOM: usize = 1 << 18;
+/// The bytes of the ring, 2 MiB unless `size` says another power of two.
+const ROOM: usize = 1 << 21;
 
 /// What an event is; the kinds of waits follow those of `watch`.
 pub(crate) const CPU: usize = 0;
@@ -49,55 +50,15 @@ const KINDS: [&[u8]; 9] =
 static ON: AtomicBool = AtomicBool::new(false);
 /// Guards the ring; held for a few hundred instructions.
 static BUSY: AtomicBool = AtomicBool::new(false);
-static mut RING: Ring = Ring { words: core::ptr::null_mut(), room: ROOM, first: 0, end: 0 };
+static mut RING: Ring = Ring { bytes: core::ptr::null_mut(), room: ROOM, first: 0, end: 0 };
 static STARTED: AtomicU64 = AtomicU64::new(0);
 /// The second of the last wait, and how many waits it had.
 static SECOND: AtomicU64 = AtomicU64::new(0);
 static WAITS: AtomicU64 = AtomicU64::new(0);
 
-/// Events one after the other: a word with the length and the kind, the
-/// time, a value, then the words of a stack or more figures. `first` and
-/// `end` count words since the start and are taken modulo `room`.
-struct Ring {
-    words: *mut u64,
-    room: usize,
-    first: usize,
-    end: usize,
-}
-
-const HEAD: usize = 3;
-
-impl Ring {
-    fn word(&self, at: usize) -> u64 {
-        // SAFETY: `words` holds `room` words.
-        unsafe { *self.words.add(at & (self.room - 1)) }
-    }
-
-    fn set(&mut self, at: usize, v: u64) {
-        // SAFETY: as above.
-        unsafe { *self.words.add(at & (self.room - 1)) = v };
-    }
-
-    fn add(&mut self, kind: usize, value: u64, rest: &[usize]) {
-        if self.words.is_null() {
-            self.words = sys::alloc(self.room * 8).cast();
-            if self.words.is_null() {
-                ON.store(false, Ordering::Relaxed);
-                return;
-            }
-        }
-        let len = HEAD + rest.len();
-        while self.end + len - self.first > self.room {
-            self.first += (self.word(self.first) >> 8) as usize;
-        }
-        self.set(self.end, (len as u64) << 8 | kind as u64);
-        self.set(self.end + 1, sys::now());
-        self.set(self.end + 2, value);
-        for (i, v) in rest.iter().enumerate() {
-            self.set(self.end + HEAD + i, *v as u64);
-        }
-        self.end += len;
-    }
+/// An address of the program's code, which every stack is counted from.
+fn near() -> usize {
+    init as *const () as usize
 }
 
 /// Start with the program, unless the environment or `dovy.toml` says not to.
@@ -116,7 +77,7 @@ pub(crate) fn init() {
         }
         if size != 0 {
             // SAFETY: nothing else uses the ring yet.
-            unsafe { (*(&raw mut RING)).room = 1 << (16 + size) };
+            unsafe { (*(&raw mut RING)).room = 1 << (19 + size) };
         }
         STARTED.store(sys::now(), Ordering::Relaxed);
         ON.store(true, Ordering::Relaxed);
@@ -133,7 +94,15 @@ pub(crate) fn on() -> bool {
 pub(crate) fn note(kind: usize, value: u64, stack: &[usize]) {
     fiber::short_lock(&BUSY);
     // SAFETY: `BUSY` is held.
-    unsafe { (*(&raw mut RING)).add(kind, value, stack) };
+    let ring = unsafe { &mut *(&raw mut RING) };
+    if ring.bytes.is_null() {
+        ring.bytes = sys::alloc(ring.room);
+    }
+    if ring.bytes.is_null() {
+        ON.store(false, Ordering::Relaxed);
+    } else {
+        ring.add(kind, sys::now() - STARTED.load(Ordering::Relaxed), value, stack, near());
+    }
     BUSY.store(false, Ordering::Release);
 }
 
@@ -290,30 +259,26 @@ pub(crate) fn since(after: u64, out: &mut Text) -> bool {
     if !on() {
         return false;
     }
-    let after = STARTED.load(Ordering::Relaxed).saturating_add(after);
     fiber::short_lock(&BUSY);
     let now = sys::now();
     // SAFETY: `BUSY` is held.
     let ring = unsafe { &*(&raw const RING) };
     let mut first = ring.first;
-    while first < ring.end && ring.word(first + 1) <= after {
-        first += (ring.word(first) >> 8) as usize;
+    while let Some(e) = ring.read(first, &mut [], near()).filter(|e| e.time <= after) {
+        first = e.next;
     }
     let len = ring.end - first;
     let room = len.next_power_of_two();
-    let words: *mut u64 = if len == 0 { core::ptr::null_mut() } else { sys::alloc(room * 8).cast() };
-    let mut copy = Ring { words, room, first, end: first };
-    if !words.is_null() {
-        for at in first..ring.end {
-            copy.set(at, ring.word(at));
-        }
-        copy.end = ring.end;
+    let bytes: *mut u8 = if len == 0 { core::ptr::null_mut() } else { sys::alloc(room) };
+    let mut copy = Ring { bytes, room, first, end: first };
+    if !bytes.is_null() {
+        ring.copy(first, &mut copy);
     }
     BUSY.store(false, Ordering::Release);
     write_ring(&copy, now, out);
-    if !words.is_null() {
+    if !bytes.is_null() {
         // SAFETY: from `sys::alloc`, and no longer used.
-        unsafe { sys::dealloc(words.cast()) };
+        unsafe { sys::dealloc(bytes) };
     }
     true
 }
@@ -324,30 +289,26 @@ fn write(out: &mut Text) {
 }
 
 fn write_ring(ring: &Ring, now: u64, out: &mut Text) {
+    let now = now - STARTED.load(Ordering::Relaxed);
     out.push(b"flight ");
-    out.int(now - STARTED.load(Ordering::Relaxed));
+    out.int(now);
     out.push(b" ");
     out.int(crate::counters::total(crate::counters::C::WaitsNotNoted));
     out.push(b" ");
     out.int(EVERY.load(Ordering::Relaxed));
     out.push(b"\n");
     let mut at = ring.first;
-    while at < ring.end {
-        let head = ring.word(at);
-        let (len, kind) = ((head >> 8) as usize, (head & 0xff) as usize);
-        if len < HEAD || len > HEAD + DEPTH || kind >= KINDS.len() {
+    let mut rest = [0usize; DEPTH];
+    while let Some(Event { next, kind, time, value, count }) = ring.read(at, &mut rest, near()) {
+        if kind >= KINDS.len() {
             return;
         }
         out.push(KINDS[kind]);
         out.push(b" ");
-        out.int(now.saturating_sub(ring.word(at + 1)));
+        out.int(now.saturating_sub(time));
         out.push(b" ");
-        out.int(ring.word(at + 2));
-        let mut rest = [0usize; DEPTH];
-        for (i, r) in rest[..len - HEAD].iter_mut().enumerate() {
-            *r = ring.word(at + HEAD + i) as usize;
-        }
-        let rest = &rest[..len - HEAD];
+        out.int(value);
+        let rest = &rest[..count];
         match kind {
             CYCLES | FIGURES => {
                 for v in rest {
@@ -359,7 +320,7 @@ fn write_ring(ring: &Ring, now: u64, out: &mut Text) {
             _ => crate::sampler::frames_of(rest, out),
         }
         out.push(b"\n");
-        at += len;
+        at = next;
     }
 }
 

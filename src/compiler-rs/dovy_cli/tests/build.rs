@@ -447,6 +447,65 @@ fn a_release_build_in_parts_links_its_objects_one_by_one() {
     assert!(!listed(), "a whole build kept the list of an earlier one");
 }
 
+/// The trace tables of a release build in parts: only the first names every
+/// function, the others those of their own code, and each says where its
+/// code lies just before its header. A failure shows the same stack as in a
+/// build in one piece, whichever parts its frames are in.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_trace_tables_of_a_build_in_parts_repeat_nothing() {
+    use object::{Object, ObjectSection, ObjectSymbol};
+    if Command::new("clang").arg("--version").output().is_err() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut program = String::from("@NoInline\nfun step0(xs: List<Int>, i: Int): Int = xs[i]\n\n");
+    for k in 1..30 {
+        let inline = if k % 3 == 0 { "" } else { "@NoInline\n" };
+        program += &format!(
+            "{inline}fun step{k}(xs: List<Int>, i: Int): Int {{\n    let a = step{}(xs, i)\n    return a ^ {k}\n}}\n\n",
+            k - 1
+        );
+    }
+    program += "fun main() {\n    print(step29([1, 2], 1))\n    print(step29([1, 2], 7))\n}\n";
+    write_tree(root, &[("parts.dovy", &program)]);
+    let build = |parts: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        c.current_dir(root).args(["build", "--release", "parts.dovy", "-o", "parts"]);
+        let out = c.env("DOVY_UNIT_MIN", "2").env("DOVY_UNITS", parts).output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        let run = Command::new(root.join("parts")).output().unwrap();
+        assert!(!run.status.success());
+        stderr(&run)
+    };
+    let whole = build("1");
+    assert!(whole.contains("step0") && whole.contains("step15") && whole.contains("step29"), "{whole}");
+    assert_eq!(build("3"), whole);
+
+    let bytes = std::fs::read(root.join("parts")).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let table = |name: &str| {
+        let at = file.symbol_by_name(name).unwrap_or_else(|| panic!("no {name}")).address();
+        let section = file.sections().find(|s| s.address() <= at && at < s.address() + s.size()).unwrap();
+        (section.data().unwrap(), (at - section.address()) as usize)
+    };
+    let word = |(data, at): (&[u8], usize), i: usize| {
+        u32::from_le_bytes(data[at + i * 4..at + i * 4 + 4].try_into().unwrap()) as usize
+    };
+    let first = table("dovy_trace_table");
+    for name in ["dovy_trace_table$1", "dovy_trace_table$2"] {
+        let t = table(name);
+        assert!(word(t, 0) * 4 < word(first, 0) * 3, "{name}: {} of {} entries", word(t, 0), word(first, 0));
+        // Two ends for each section of its code, each a distance from there.
+        let ends = word(t, 5);
+        assert!(ends >= 2 && ends.is_multiple_of(2), "{name}: {ends} ends");
+        for i in 1..=ends {
+            assert!(word((t.0, t.1 - i * 16), 2) > 0, "{name}: an end without code");
+        }
+    }
+}
+
 fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_dovy"))
         .args(args)

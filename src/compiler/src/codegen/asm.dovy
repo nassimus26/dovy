@@ -538,12 +538,32 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
     let ROW = 16
     let INLINE = 16
     var names = StringBuilder()
+    var bySymbol: Map<String, Int> = [:]
+    for (i, f) in program.functions.indexed() {
+        bySymbol[textOf(f.symbol)] = i
+    }
+    // The first table names every function, in order: a failure gives the
+    // runtime its function's number. Another part's table has only those
+    // whose code it holds and those inlined there.
+    var listed: Set<Int> = Set()
+    for c in info.codes {
+        let f = bySymbol[c.symbol] ?? bySymbol[c.symbol.split(".")[0]]
+        if f != null {
+            listed.add(f)
+        }
+    }
+    for inl in info.inlined {
+        let f = inl.function
+        if f != null {
+            listed.add(f)
+        }
+    }
     // Glue the runtime calls has no name, so traces leave it out; a drop
     // function's tells the runtime which type it is of.
     var funcNames: List<(Int, Int)> = []
-    for f in program.functions {
+    for (i, f) in program.functions.indexed() {
         let name = textOf(f.name)
-        if f.abi == Abi.C and not name.startsWith("drop ") {
+        if list == null and not listed.contains(i) or f.abi == Abi.C and not name.startsWith("drop ") {
             funcNames.add((0, 0))
         } else {
             funcNames.add((names.byteCount, name.byteCount))
@@ -560,27 +580,25 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
         fileNames.add((names.byteCount, h.byteCount + 8))
         names.append("<hidden>$h")
     }
-    var bySymbol: Map<String, Int> = [:]
-    var i = 0
-    for f in program.functions {
-        bySymbol[textOf(f.symbol)] = i
-        i += 1
-    }
-    // One entry per MIR function, in order; then one without a name, for
+    // One entry per MIR function listed, in order; then one without a name, for
     // inlined functions the debug information does not name; then one per
     // other piece of code: a clone LLVM made (`f.constprop.0`, named as
     // `f`), or code with no MIR function (`dovy_entry`).
-    let nMir = program.functions.count
-    let nameless = nMir
+    var number: List<Int> = []
     var entries: List<TraceEntry> = []
-    for (off, len) in funcNames {
-        entries.add(TraceEntry(off, len, null))
+    for (i, (off, len)) in funcNames.indexed() {
+        number.add(entries.count)
+        if list != null or listed.contains(i) {
+            entries.add(TraceEntry(off, len, null))
+        }
     }
+    let nameless = entries.count
     entries.add(TraceEntry(0, 0, null))
     for c in info.codes {
         let f = bySymbol[c.symbol]
-        if f != null and entries[f].code == null {
-            entries[f] = TraceEntry(entries[f].nameOff, entries[f].nameLen, c)
+        let at = if f == null then -1 else number[f]
+        if at >= 0 and entries[at].code == null {
+            entries[at] = TraceEntry(entries[at].nameOff, entries[at].nameLen, c)
         } else {
             let base = c.symbol.split(".")[0]
             let g = bySymbol[base]
@@ -599,11 +617,11 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
         totalRows += e.code?.rows?.count ?? 0
     }
     let inlinesOff = rowsOff + totalRows * ROW
-    let handlersOff = inlinesOff + info.inlined.count * INLINE
-    // On ELF, in the place of the handlers: for each section of the code,
-    // which the linker keeps in one piece, its first and its last entry by
+    let namesOff = inlinesOff + info.inlined.count * INLINE
+    // On ELF, just before the table: for each section of the code, which
+    // the linker keeps in one piece, its first and its last piece of code by
     // address, from which the runtime knows where the code lies without
-    // reading every entry.
+    // reading the entries.
     var ends: List<(Int, Int, Int)> = []
     if out.distances {
         for (i, e) in entries.indexed() {
@@ -627,13 +645,8 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
             }
         }
     }
-    let namesOff = handlersOff + ends.count * 8
 
     out.section()
-    out.label(symbol)
-    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, handlersOff, inlinesOff, built + program.recorder * 256] {
-        out.long(v)
-    }
     // On ELF an address is written as its distance from its entry, which
     // the entry's last word says: an absolute one is a relocation, for
     // which the loader writes to the page of every entry as the program
@@ -643,21 +656,35 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
     for e in program.exports {
         exported.add(e.func)
     }
+    let distances = out.distances
+    fun near(symbol: String): Bool {
+        let f = bySymbol[symbol] ?? bySymbol[symbol.split(".")[0]]
+        return distances and f != null and not exported.contains(f)
+    }
+    out.align()
+    for (_, low, high) in ends {
+        for i in [low, high] {
+            let c = entries[i].code
+            if c != null {
+                let distance = out.address(c.symbol, near(c.symbol))
+                out.long(c.size)
+                out.long(distance)
+            }
+        }
+    }
+    out.label(symbol)
+    for v in [n, fileNames.count, filesOff, rowsOff, namesOff, ends.count * 2, inlinesOff, built + program.recorder * 256] {
+        out.long(v)
+    }
     var firstRow = 0
     for e in entries {
         let c = e.code
         if c != null {
-            let f = bySymbol[c.symbol] ?? bySymbol[c.symbol.split(".")[0]]
-            let near = out.distances and f != null and not exported.contains(f)
-            if near {
-                out.quadDistance(c.symbol)
-            } else {
-                out.quadSymbol(c.symbol)
-            }
+            let distance = out.address(c.symbol, near(c.symbol))
             // A part LLVM split off as cold (`f.cold.1`) runs in a frame
             // of its own, called from its function: traces fold the two.
             let cold = if c.symbol.contains(".cold.") then 1 else 0
-            for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, if near then 1 else 0] {
+            for v in [c.size, e.nameOff, e.nameLen, firstRow, c.rows.count, cold, 0, distance] {
                 out.long(v)
             }
             firstRow += c.rows.count
@@ -684,15 +711,12 @@ internal fun writeTraceTable(program: Program, info: DebugInfo, out: inout Table
         }
     }
     for inl in info.inlined {
-        let function = inl.function ?? nameless
+        let of = inl.function
+        let function = if of == null then nameless else number[of]
         out.long(function)
         out.long(inl.file)
         out.long(inl.line)
         out.long(inl.parent)
-    }
-    for (_, low, high) in ends {
-        out.long(low)
-        out.long(high)
     }
     let text = names.build()
     if text.byteCount > 0 {
@@ -726,6 +750,17 @@ internal class TableSink(binary: Bool, darwin: Bool, coff: Bool) {
         text.append("\t.quad\t${quotedSymbol(symbol, darwin)}-.\n")
     }
 
+    // The address of `symbol`, as its distance from here when it is `near`:
+    // 1 for a distance, which the table says next to it.
+    internal fun address(symbol: String, near: Bool): Int {
+        if near {
+            quadDistance(symbol)
+            return 1
+        }
+        quadSymbol(symbol)
+        return 0
+    }
+
     internal fun section() {
         if binary {
             return
@@ -736,6 +771,12 @@ internal class TableSink(binary: Bool, darwin: Bool, coff: Bool) {
             text.append("\t.section\t.rdata\$dovy_trace_table,\"dr\"\n")
         } else {
             text.append("\t.section\t.data.rel.ro.dovy_trace_table,\"aw\",@progbits\n")
+        }
+    }
+
+    internal fun align() {
+        if not binary {
+            text.append("\t.p2align\t3\n")
         }
     }
 

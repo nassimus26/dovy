@@ -3498,6 +3498,10 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     assert!(err.contains("(cell 3, line 1)"), "{err}");
     assert_eq!(cell("cell", "print(1 / (x - x))\n").0, Some(1));
     assert_eq!(cell("cell", "  \n"), (Some(0), String::new(), String::new()));
+    // The package of every notebook, and one of an earlier cell, by their
+    // names with the root and without.
+    let (_, script, _) = cell("script", "import dovy.jupyter\nimport dovy.text\nimport text\nx\n");
+    assert!(script.starts_with("import jupyter\nimport dovy.text\n\n"), "{script}");
     // A declaration made again replaces the earlier one in the cells run
     // again too; imports, types and extensions are kept.
     let (code, out, err) = cell("cell", "import math\nfun twice(n: Int): Int = n * 3\n\"${twice(x)}\"\n");
