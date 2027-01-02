@@ -197,7 +197,8 @@ fn the_dovy_compiler_writes_the_same_kernels_through_mlir() {
         programs.extend(MORE_PROGRAMS);
     }
     let dir = tempfile::tempdir().unwrap();
-    let first = root().join(programs[0]);
+    // The messages name it as each system writes a path.
+    let first = programs[0].split('/').fold(root(), |p, part| p.join(part));
     let out = dovy_build_by(dir.path(), &first, &dir.path().join("r"), None, Some("mlir"));
     if text(&out.stderr).contains("needs `mlir-opt` and `mlir-translate`") {
         let refused = dovyc_build_by(dir.path(), &first, &dir.path().join("d"), None, Some("mlir"));

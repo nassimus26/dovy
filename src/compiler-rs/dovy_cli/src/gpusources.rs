@@ -136,7 +136,9 @@ fn hip(source: &Path, config: &GpuConfig, includes: &[PathBuf], dir: &Path) -> R
         let output = dir.join(format!("kernels.{arch}.hsaco"));
         let mut c = Command::new(&clang);
         c.args(["-x", "hip", "--cuda-device-only", "--no-gpu-bundle-output", "-nogpuinc", "-nogpulib"]);
-        c.args(["-fdeclspec", "-O3", &format!("--offload-arch={arch}"), "-include"]).arg(&words);
+        // Without the number clang makes from the folder it works in, so
+        // that the same source gives the same code.
+        c.args(["-fuse-cuid=none", "-fdeclspec", "-O3", &format!("--offload-arch={arch}"), "-include"]).arg(&words);
         for i in includes {
             c.arg("-I").arg(i);
         }

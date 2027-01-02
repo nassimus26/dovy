@@ -66,7 +66,7 @@ fun withoutToolkit(source: String, said: String, headers: List<String>, needs: S
         for h in headers {
             if l.contains("'$h") or l.contains("<$h") {
                 let parts = l.split("error: ")
-                return Ok(noCode(source, "it needs $needs: ${parts[parts.count - 1]}"))
+                return Ok(noCode(source, "it needs $needs: ${parts[parts.count - 1].trimEnd()}"))
             }
         }
     }
@@ -112,7 +112,9 @@ fun hipSource(source: String, path: String, p: GpuSources, includes: List<String
     var objects: List<AmdObject> = []
     for arch in p.rocm {
         let output = fs.join(dir, "kernels.$arch.hsaco")
-        var args = ["-x", "hip", "--cuda-device-only", "--no-gpu-bundle-output", "-nogpuinc", "-nogpulib", "-fdeclspec", "-O3", "--offload-arch=$arch", "-include", fs.join(words, "hip.h")]
+        // Without the number clang makes from the folder it works in, so that
+        // the same source gives the same code.
+        var args = ["-x", "hip", "--cuda-device-only", "--no-gpu-bundle-output", "-nogpuinc", "-nogpulib", "-fuse-cuid=none", "-fdeclspec", "-O3", "--offload-arch=$arch", "-include", fs.join(words, "hip.h")]
         args.addAll(includes)
         args.addAll(["-o", output, path])
         match ranTool(clang, args) {
