@@ -1,327 +1,175 @@
-# Copyright (c) 2026 Nassim MOUALEK
-# SPDX-License-Identifier: MIT OR Apache-2.0
-
+# A trial of the release's builds: release.yml's own steps, with nothing
+# published. On a branch of its own, never merged.
 name: CI
-
-# Every push to every branch, once: a pull request's branch is already
-# tested by its pushes. A push to main, or a run started by hand
-# (`workflow_dispatch`, on any branch), runs everything; a push to another
-# branch runs the quick check: the linux-x64 job alone, so lanes are not
-# held up behind the macOS and Windows queues. Main is fixed forward when
-# the full run finds what the quick one did not. Pushes that change only the site, its pictures or
-# recorded benchmark results test nothing here (`deploy-site` publishes
-# them).
 on:
-  push:
-    paths-ignore:
-      - 'site/**'
-      - 'assets/**'
-      - 'bench/results/**'
-      - 'deploy.sh'
-      - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
-    inputs:
-      probe:
-        description: >-
-          A command to run on one runner instead of the suite (bash, from the
-          repository's root, after `cargo build -p dovy_cli`), to look into
-          a failure seen on that system only. Empty runs everything.
-        default: ''
-      target:
-        description: The runner for `probe`
-        default: windows-x64
-        type: choice
-        options: [windows-x64, windows-arm64, macos-arm64, macos-x64, linux-x64, linux-arm64]
-
-# A newer push to a branch cancels the run still going for an older one:
-# only the newest commit's result matters, and a free account runs 20 jobs
-# at once (5 on macOS), which superseded runs would otherwise hold while
-# the site deploy and other branches wait. On main a run is never
-# cancelled: lanes push to main more often than a full run takes (about
-# an hour), so cancelling left main with no finished run at all. A run
-# goes on to its end and only the newest of the pushes made meanwhile
-# waits for it (GitHub keeps one pending run per group), so main gets a
-# full result at least every run's length.
-# A probe has a group of its own, so it neither cancels nor waits for the
-# suite.
-concurrency:
-  group: ci-${{ github.ref }}${{ inputs.probe && '-probe' || '' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
+permissions:
+  contents: read
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  TAG: v0.5.8
 
 jobs:
-  test:
-    name: ${{ matrix.target }}${{ startsWith(matrix.part, 'selfhost') && format(' {0}', matrix.part) || '' }}
+  dovy:
+    name: dovy ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    # A hang fails the job before GitHub's six hours do: the tests alone take
-    # three on Linux and on the Arm Mac, and more on the others. The Intel
-    # Mac takes three and a half on a good machine, over five on a slow one.
-    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        # The native tier-1 targets of chapter 23.2. WebAssembly joins when
-        # the LLVM backend exists (Phase 3).
-        # A probe runs on the one runner it names.
-        # On main and by hand each system has two jobs, since its tests take
-        # longer than one job may: `selfhost` runs those of the compiler
-        # written in Dovy (`selfhost*.rs`), `main` all the others. On the
-        # Intel Mac `selfhost-check` takes the longest of them, `selfhost.rs`,
-        # since all of them no longer fit in one job there. A push to another
-        # branch runs everything in one.
-        include: ${{ fromJSON(inputs.probe != '' && format('[{{"target":"{0}","os":"{1}"}}]', inputs.target, fromJSON('{"macos-arm64":"macos-latest","macos-x64":"macos-15-intel","linux-x64":"ubuntu-latest","linux-arm64":"ubuntu-24.04-arm","windows-x64":"windows-latest","windows-arm64":"windows-11-arm"}')[inputs.target]) || (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && '[{"target":"macos-arm64","os":"macos-latest","part":"main"},{"target":"macos-arm64","os":"macos-latest","part":"selfhost"},{"target":"macos-x64","os":"macos-15-intel","part":"main"},{"target":"macos-x64","os":"macos-15-intel","part":"selfhost"},{"target":"macos-x64","os":"macos-15-intel","part":"selfhost-check"},{"target":"linux-x64","os":"ubuntu-latest","part":"main"},{"target":"linux-x64","os":"ubuntu-latest","part":"selfhost"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"main"},{"target":"linux-arm64","os":"ubuntu-24.04-arm","part":"selfhost"},{"target":"windows-x64","os":"windows-latest","part":"main"},{"target":"windows-x64","os":"windows-latest","part":"selfhost"},{"target":"windows-arm64","os":"windows-11-arm","part":"main"},{"target":"windows-arm64","os":"windows-11-arm","part":"selfhost"}]' || '[{"target":"linux-x64","os":"ubuntu-latest"}]') }}
+        include:
+          - { target: macos-arm64, os: macos-latest }
+          - { target: macos-x64, os: macos-15-intel }
+          - { target: linux-x64, os: ubuntu-22.04 }
+          - { target: linux-arm64, os: ubuntu-22.04-arm }
+          - { target: windows-x64, os: windows-latest }
+          - { target: windows-arm64, os: windows-11-arm }
     steps:
       - uses: actions/checkout@v4
+      # Every release carries the Android runtimes too (chapter 23.4), so any
+      # host builds Android apps with only the NDK installed, and the page's
+      # (`wasm32-web`, 23.5), which needs only LLVM's clang and wasm-ld.
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      # GNU ld on the Arm runner has crashed (SIGSEGV) linking big mixed
-      # builds; `dovy` links again with lld when the linker dies of a signal.
-      - name: lld
-        if: matrix.target == 'linux-arm64'
-        run: sudo apt-get install -y lld
-      # The GPU tests' drivers: lavapipe (Mesa's Vulkan on the CPU) with
-      # spirv-val, Chromium for WebGPU on SwiftShader, and naga's tool of the
-      # version the compiler links, with which dovyc writes SPIR-V
-      # (selfhost_gpu.rs). librdkafka is for the Kafka client and what uses
-      # it (products/db/replicate-stream). The Test step names the drivers in
-      # DOVY_GPU_REQUIRED, so a GPU test that would skip for want of them fails.
-      - name: GPU test drivers
-        if: matrix.target == 'linux-x64' && !inputs.probe
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mesa-vulkan-drivers libvulkan-dev spirv-tools librdkafka-dev >/dev/null
-          sudo apt-get install -y -qq libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev >/dev/null
-          npm install -g playwright@1
-          playwright install --with-deps chromium
-          cargo install naga-cli --version 31.0.1 --locked
-      - name: Format
-        if: matrix.target == 'linux-x64' && !startsWith(matrix.part, 'selfhost') && !inputs.probe
-        run: cargo fmt --all --check
-      - name: Lint
-        if: ${{ !inputs.probe && !startsWith(matrix.part, 'selfhost') }}
-        run: cargo clippy --workspace --all-targets
-      - name: Test
-        if: ${{ !inputs.probe }}
-        # Every failing test binary in one run, not only the first.
-        # The Intel Mac is the slowest runner, and these four, which take
-        # about three hours on it, run nothing the processor changes: the
-        # other five systems run them.
-        shell: bash
-        run: |
-          skip=""
-          if [ "${{ matrix.target }}" = macos-x64 ]; then
-            skip="--skip the_interpreter_runs_the_conformance_suite --skip incremental_check_equals_a_check_from_scratch --skip the_dovy_compiler_warns_as_the_rust_compiler_does --skip the_dovy_compiler_checks_incrementally_as_from_scratch"
-            echo "::notice::macos-x64: SKIPPED, run on the other systems: the interpreter's conformance suite, the incremental check of every program by dovy and by dovyc, the comparison of the two compilers' warnings"
-          fi
-          failed=0
-          case "${{ matrix.part }}" in
-            selfhost)
-              tests='selfhost*'
-              if [ "${{ matrix.target }}" = macos-x64 ]; then tests='selfhost_*'; fi
-              cargo test --workspace --no-fail-fast --test "$tests" -- $skip || failed=1 ;;
-            selfhost-check)
-              cargo test --workspace --no-fail-fast --test selfhost -- $skip || failed=1 ;;
-            main)
-              others=()
-              for f in src/compiler-rs/*/tests/*.rs; do
-                name="$(basename "$f" .rs)"
-                case "$name" in selfhost*) ;; *) others+=(--test "$name") ;; esac
-              done
-              cargo test --workspace --no-fail-fast --lib --bins "${others[@]}" -- $skip || failed=1
-              cargo test --workspace --no-fail-fast --doc || failed=1 ;;
-            *)
-              cargo test --workspace --no-fail-fast -- $skip || failed=1 ;;
-          esac
-          exit $failed
-        # Where clang is known to be installed, a missing clang fails the
-        # release and mixed conformance runs instead of skipping them.
-        # A test build verifies the MIR of every program it compiles,
-        # standard library included, which took the suite past GitHub's six
-        # hours: the suite runs without it, and the step after it verifies
-        # the MIR of the conformance programs on linux-x64.
-        # The whole conformance suite, in its three kinds of build, takes
-        # more than the three hours of a job on these machines: this job
-        # runs one sixth of it on every system, and the `conformance` job
-        # below runs the other five on linux-x64.
-        env:
-          DOVY_CONFORMANCE: ${{ (matrix.target == 'linux-x64' || matrix.target == 'macos-arm64') && 'required' || '' }}
-          DOVY_GPU_REQUIRED: ${{ matrix.target == 'linux-x64' && 'vulkan,webgpu,clang,naga' || '' }}
-          DOVY_VERIFY_MIR: "0"
-          DOVY_CONFORMANCE_SHARD: 0/6
-      # Kernels through MLIR (chapter 21.8), by both compilers: with the LLVM
-      # of the toolchain component, with the first one that reads the
-      # dialect's declaration in its present spelling, and with the newest
-      # one Ubuntu has. The tests skip where MLIR's tools are missing, and
-      # fail here.
-      - name: Kernels through MLIR
-        if: matrix.target == 'linux-x64' && startsWith(matrix.part, 'selfhost') && !inputs.probe
-        run: tools/ci/mlir-kernels.sh 18 20 22
-      - name: Verify MIR
-        if: matrix.target == 'linux-x64' && !startsWith(matrix.part, 'selfhost') && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
-        timeout-minutes: 90
-        run: cargo test -p dovy_cli --test conformance programs_run_as_specified
-        env:
-          DOVY_CONFORMANCE_SHARD: 0/6
-      # The Phase 0 milestone: a native binary produced by `dovy build`
-      # prints a line.
-      - name: Probe
-        if: ${{ inputs.probe }}
-        shell: bash
-        # The command comes through the environment, never pasted into the
-        # script, so that its text is not read as workflow syntax.
-        env:
-          PROBE: ${{ inputs.probe }}
-        run: |
-          cargo build -p dovy_cli
-          export PATH="$PWD/target/debug:$PATH"
-          bash -c "$PROBE"
-      - name: Hello world
-        if: ${{ !inputs.probe && !startsWith(matrix.part, 'selfhost') }}
-        shell: bash
-        run: |
-          cargo build -p dovy_cli
-          dovy="$PWD/target/debug/dovy"
-          cd "$RUNNER_TEMP"
-          "$dovy" new hello
-          cd hello
-          "$dovy" build
-          ./target/dev/hello | tee out.txt
-          test "$(tr -d '\r' < out.txt)" = "Hello, Dovy"
-
-  # The rest of the conformance suite (chapter 19): five more sixths, each
-  # in a job of its own, with the MIR of its programs verified.
-  conformance:
-    name: conformance ${{ matrix.shard }} of 6 on linux-x64
-    if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5]
-    env:
-      DOVY_CONFORMANCE_SHARD: ${{ matrix.shard }}/6
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Test
-        run: cargo test -p dovy_cli --test conformance --no-fail-fast
-        env:
-          DOVY_CONFORMANCE: required
-          DOVY_VERIFY_MIR: "0"
-      - name: Verify MIR
-        timeout-minutes: 120
-        run: cargo test -p dovy_cli --test conformance programs_run_as_specified
-
-  # Dovy-UI (chapter 30): each member's own tests, on this machine. The
-  # Linux shell's run against a real X server and Wayland compositor (sway,
-  # with a headless output), driven by their input; the page's in Chromium
-  # and Firefox; the Windows shell's and Direct3D's under Wine; the GPU's
-  # on Mesa's Vulkan on the CPU.
-  ui:
-    name: Dovy-UI on linux-x64
-    if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      DOVY_RUNTIME_TARGETS: x86_64-pc-windows-gnu
-      DOVY_WEB_REQUIRED: "1"
-      # The machine's own Firefox, as people have it.
-      DOVY_FIREFOX: /usr/bin/firefox
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
-      - uses: Swatinem/rust-cache@v2
-      - name: Tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld llvm mingw-w64 wine64 mesa-vulkan-drivers libvulkan-dev libgl1-mesa-dri \
-            libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev libdbus-1-dev \
-            xvfb sway grim xclip dbus python3-gi zip >/dev/null
-          npm install -g playwright@1
-          playwright install --with-deps chromium
-          firefox --version
+          targets: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown
+      # `wasm32-wasi` is new and must not hold a release back: without its
+      # runtime the release goes out all the same, with a warning.
+      - name: WASI target
+        continue-on-error: true
+        run: rustup target add wasm32-wasip2
       - name: Build
-        run: cargo build --release -p dovy_cli
-      - name: Displays
-        run: |
-          Xvfb :99 -screen 0 1280x1024x24 +extension GLX >/dev/null 2>&1 &
-          mkdir -m 700 "$RUNNER_TEMP/wayland"
-          printf 'output * resolution 1280x720\nfocus_follows_mouse no\nxwayland disable\n' > "$RUNNER_TEMP/sway.conf"
-          XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland" WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
-            sway -c "$RUNNER_TEMP/sway.conf" >"$RUNNER_TEMP/sway.log" 2>&1 &
-          for i in $(seq 50); do [ -S "$RUNNER_TEMP/wayland/wayland-1" ] && break; sleep 0.2; done
-          test -S "$RUNNER_TEMP/wayland/wayland-1"
-          echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
-          echo "DISPLAY=:99" >> "$GITHUB_ENV"
-          echo "$PWD/target/release" >> "$GITHUB_PATH"
-      - name: The toolkit and the Vulkan renderer
-        run: |
-          (cd products/ui/core && dovy test)
-          (cd products/ui/vulkan && dovy test)
-      - name: The Linux shell
-        run: cd products/ui/shell-linux && XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland" WAYLAND_DISPLAY=wayland-1 dovy test
-      - name: The page
-        if: ${{ !cancelled() }}
-        run: cd products/ui/shell-web && dovy test
-      # Wine 9 aborts at start when TMPDIR is set.
-      - name: The Windows shell and Direct3D 12 under Wine
-        if: ${{ !cancelled() }}
+        shell: bash
         env:
-          DOVY_TEST_RUNNER: env -u TMPDIR WINEDEBUG=-all /usr/lib/wine/wine64
+          DOVY_RUNTIME_TARGETS: aarch64-linux-android,x86_64-linux-android,wasm32-unknown-unknown,wasm32-wasip2
         run: |
-          (cd products/ui/d3d12 && dovy test --target windows-x64-gnu)
-          (cd products/ui/shell-windows && dovy test --target windows-x64-gnu)
-      - name: Signing and packing for phones
-        if: ${{ !cancelled() }}
-        run: cargo test --release -p dovy_cli --test ui_store
+          cargo build --release --locked -p dovy_cli || {
+            echo "::warning::the build failed with the wasm32-wasi runtime; building without it"
+            DOVY_RUNTIME_TARGETS="${DOVY_RUNTIME_TARGETS%,wasm32-wasip2}" cargo build --release --locked -p dovy_cli
+          }
+      - name: Smoke test
+        shell: bash
+        run: |
+          exe=dovy; [ "$RUNNER_OS" = Windows ] && exe=dovy.exe
+          dovy="$PWD/target/release/$exe"
+          "$dovy" --version
+          # The Android and web runtimes are carried: only the NDK, clang or
+          # wasm-ld may be missing.
+          "$dovy" targets > "$RUNNER_TEMP/targets.txt" 2>&1 || true
+          if grep -E "^(android-(arm64|x64)|wasm32-web) .*does not carry" "$RUNNER_TEMP/targets.txt"; then exit 1; fi
+          if grep -E "^wasm32-wasi .*does not carry" "$RUNNER_TEMP/targets.txt"; then echo "::warning::no wasm32-wasi runtime in this release"; fi
+          cd "$RUNNER_TEMP" && "$dovy" new hello && cd hello && "$dovy" check
+      # `dovy-monitor` is a release build, which needs clang 15 or later;
+      # Ubuntu 22.04, kept for its older glibc, has 14 by default.
+      - name: clang 15
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-15 >/dev/null
+          clang-15 --version
+          echo "DOVY_CLANG=$(command -v clang-15)" >> "$GITHUB_ENV"
+      - name: Package
+        shell: bash
+        run: |
+          name="dovy-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "dist/$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/dovy.exe "dist/$name/"
+            (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
+            echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
+          else
+            cp target/release/dovy "dist/$name/"
+            # `dovy monitor` and `dovy profile`, beside `dovy`.
+            target/release/dovy build --release tools/monitor -o "dist/$name/dovy-monitor"
+            strip "dist/$name/dovy-monitor"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+            echo "ASSET=dist/$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null
+          version="${TAG#v}"
+          case "${{ matrix.target }}" in
+            linux-x64) deb=amd64 rpm=x86_64 ;;
+            linux-arm64) deb=arm64 rpm=aarch64 ;;
+          esac
+          tools/packaging/build-deb.sh "$version" "$deb" target/release/dovy dist/pkg
+          tools/packaging/build-rpm.sh "$version" "$rpm" target/release/dovy dist/pkg
+          # The package installs and runs.
+          sudo dpkg -i dist/pkg/dovy_*.deb
+          /usr/bin/dovy --version
+          sudo dpkg -r dovy
+          ls -l dist/pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/pkg/*
 
-  # Builds for other targets (chapter 23.4): a dovy carrying the runtimes
-  # of 64-bit Arm Linux, musl and MinGW builds programs and C libraries
-  # for them, run under qemu and Wine, and one carrying the page's
-  # (`wasm32-web`, 23.5) and WASI's builds programs run in Node and Chrome.
-  cross:
-    name: cross builds from linux-x64
-    if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
-    runs-on: ubuntu-24.04
-    env:
-      DOVY_RUNTIME_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown,wasm32-wasip2
+  mlir:
+    name: MLIR tools ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, os: ubuntu-24.04 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: macos-arm64, os: macos-15 }
+          - { target: macos-x64, os: macos-15-intel }
+          - { target: windows-x64, os: windows-2022 }
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Package
+        shell: bash
+        run: tools/packaging/get-mlir.sh ${{ matrix.target }} dist
+      - uses: actions/upload-artifact@v4
         with:
-          targets: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown,wasm32-wasip2
-      - uses: Swatinem/rust-cache@v2
-      - name: Toolchains
+          name: mlir-${{ matrix.target }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            dist/dovy-mlir-*
+
+  musl:
+    name: static ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-22.04 }
+          - { arch: arm64, os: ubuntu-22.04-arm }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build on Alpine
+        run: docker run --rm -v "$PWD":/src -w /src rust:1-alpine tools/packaging/build-musl.sh dist
+      - name: The servers start on an empty image
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm cmake meson ninja-build gcc-aarch64-linux-gnu qemu-user musl-tools mingw-w64 wine64 xvfb mesa-vulkan-drivers libgl1-mesa-dri
-      - name: Test
-        run: cargo test -p dovy_cli --test cross -- --nocapture
-      # Node 26 is the first whose fibers park (JavaScript Promise
-      # Integration), which the programs that wait need.
-      - uses: actions/setup-node@v4
-        if: ${{ !cancelled() }}
+          sudo chown -R "$(id -u)" dist
+          # The broker's name was dovy-stream before 0.6, and its archive keeps
+          # that name beside the new one.
+          broker=dovy-broker
+          [ -f "dist/dovy-broker-linux-${{ matrix.arch }}.tar.gz" ] || broker=
+          for name in dovy-db dovy-cache $broker dovy-stream dovy-serve; do
+            mkdir -p "ctx/$name" && tar -xzf "dist/$name-linux-${{ matrix.arch }}.tar.gz" -C "ctx/$name" --strip-components 1
+            printf 'FROM scratch\nCOPY %s /s\nENTRYPOINT ["/s"]\n' "$name" > "ctx/$name.Dockerfile"
+            docker build -q -t "smoke-$name" -f "ctx/$name.Dockerfile" "ctx/$name"
+            # It starts and answers: its usage, or (a release older than
+            # --help on every server) its refusal of an unknown option.
+            out="$(docker run --rm "smoke-$name" --help 2>&1)" || true
+            echo "$name: $(printf '%s\n' "$out" | head -n 1)"
+            printf '%s\n' "$out" | grep -qiE 'usage|unknown option'
+          done
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: 26
-      - name: Web
-        if: ${{ !cancelled() }}
-        # A missing wasm-ld, Node, Chrome or Firefox fails the tests
-        # instead of skipping them. Firefox draws with a GPU (here Mesa's
-        # drivers on the CPU) only in a window, so there is a display.
-        env:
-          DOVY_WEB_REQUIRED: "1"
-        run: |
-          wasm-ld --version
-          node --version
-          google-chrome --version
-          firefox --version
-          xvfb-run -a -s "-screen 0 1280x1024x24" cargo test --release -p dovy_cli --test web --test wasi --test selfhost_wasm -- --nocapture
+          name: static-${{ matrix.arch }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
