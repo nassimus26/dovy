@@ -4,6 +4,7 @@
 package dev.dovy.intellij
 
 import com.intellij.codeInsight.completion.CompletionType
+import com.intellij.codeInsight.daemon.impl.HighlightInfo
 import com.intellij.codeInsight.lookup.LookupManager
 import com.intellij.codeInsight.template.impl.TemplateManagerImpl
 import com.intellij.lang.annotation.HighlightSeverity
@@ -17,6 +18,7 @@ import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.testFramework.fixtures.impl.CodeInsightTestFixtureImpl
 import java.io.File
 
 /**
@@ -58,7 +60,7 @@ class DovyServerTest : BasePlatformTestCase() {
         until("the server runs") {
             LspClientManager.getInstance(project).getClients(DovyLspServerSupportProvider::class.java).any { it.state == LspServerState.Running }
         }
-        myFixture.doHighlighting()
+        highlights()
         return true
     }
 
@@ -83,6 +85,10 @@ class DovyServerTest : BasePlatformTestCase() {
             Thread.sleep(20)
         }
     }
+
+    /** What is highlighted now; the server's answers may arrive meanwhile. */
+    private fun highlights(): List<HighlightInfo> =
+        CodeInsightTestFixtureImpl.instantiateAndRun(myFixture.file, myFixture.editor, IntArray(0), true)
 
     private val text get() = myFixture.editor.document.text
 
@@ -140,10 +146,10 @@ class DovyServerTest : BasePlatformTestCase() {
 
     fun testProblemsAndTheirFixes() {
         if (!open("enum Mood {\n    Calm\n    Angry\n}\n\nfun said(m: Mood): String = match |m {\n    Mood.Calm -> \"calm\"\n}\n\nfun main() {\n    print(said(Mood.Calm))\n}\n")) return
-        until("the error") { myFixture.doHighlighting().any { it.description?.contains("does not handle every case") == true } }
+        until("the error") { highlights().any { it.description?.contains("does not handle every case") == true } }
         myFixture.launchAction(myFixture.findSingleIntention("Add the missing arms"))
         until("the arm") { "    Mood.Angry ->" in text }
-        until("no error") { myFixture.doHighlighting().none { it.severity == HighlightSeverity.ERROR } }
+        until("no error") { highlights().none { it.severity == HighlightSeverity.ERROR } }
     }
 
     fun testGoingToTheDeclarationAndFolding() {
@@ -151,7 +157,7 @@ class DovyServerTest : BasePlatformTestCase() {
         myFixture.performEditorAction(IdeActions.ACTION_GOTO_DECLARATION)
         until("the caret is on the declaration") { text.startsWith("add(first", myFixture.editor.caretModel.offset) }
         until("main folds") {
-            myFixture.doHighlighting()
+            highlights()
             myFixture.editor.foldingModel.allFoldRegions.any { text.substring(it.startOffset, it.endOffset).contains("print(add(3, 4))") }
         }
     }
