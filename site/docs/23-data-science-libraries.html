@@ -143,11 +143,12 @@
 <tr><td>pandas</td><td><code>python.pandas</code></td><td><code>DataFrame</code>, <code>Series</code> and <code>GroupBy</code>: typed columns, filters with <code>&amp;</code> <code>\|</code> <code>~</code>, group-by, joins, queries, CSV, Parquet and JSON</td><td>✅ Bound and tested</td></tr>
 <tr><td>Polars</td><td><code>python.polars</code></td><td><code>DataFrame</code>, <code>LazyFrame</code>, <code>Series</code> and expressions (<code>col</code>, <code>lit</code>, <code>ifElse</code>) with Dovy's operators; lazy queries over CSV and Parquet scans</td><td>✅ Bound and tested</td></tr>
 <tr><td>matplotlib</td><td><code>python.matplotlib</code></td><td><code>Figure</code> and <code>Axes</code>: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks</td><td>✅ Bound and tested</td></tr>
-<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from <code>dovy lsp</code></td><td>✅ Working: cells run once, in one process kept between them (macOS, Linux)</td></tr>
+<tr><td>Plotly</td><td><code>plotly</code></td><td>A native package, with no Python: lines, bars, distributions, heat maps, 3-D, maps, markets and more, drawn by plotly.js; grids, second axes, themes; saved as a web page, shown in notebooks (<a href="#interactive-charts">Interactive charts</a>)</td><td>✅ Native, checked against Plotly for Python 7.3</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Library</th><th>Dovy package</th><th>What is typed</th><th>Status</th></tr>
+<tr><td>Jupyter</td><td><code>dovy jupyter</code>, <code>jupyter</code></td><td>A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from <code>dovy lsp</code></td><td>✅ Working: cells run once, in one process kept between them (macOS, Linux)</td></tr>
 <tr><td>SciPy</td><td><code>python.scipy</code></td><td><code>optimize</code> (with Dovy closures as objectives, models and integrands), <code>stats</code>, <code>sparse</code>, <code>signal</code>, <code>integrate</code></td><td>✅ Bound and tested</td></tr>
 <tr><td>XGBoost</td><td><code>python.xgboost</code>, and <code>xgboost</code> over its C API</td><td><code>Matrix</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>xgboost</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
 <tr><td>LightGBM</td><td><code>python.lightgbm</code>, and <code>lightgbm</code> over its C API</td><td><code>Dataset</code>, typed <code>Params</code>, training with early stopping, <code>Booster</code> predictions, importances, saving and loading; the <code>lightgbm</code> package does the same with no Python</td><td>✅ Bound and tested</td></tr>
@@ -215,6 +216,35 @@ fun main() {
     fig.close()
 }</code></pre></div>
 <p>Figures are drawn without a window, so the same code runs on a server. <code>fig.svg()</code> and <code>fig.png()</code> give the figure as text or bytes, and the last expression of a notebook cell that is a figure is drawn under the cell.</p>
+<h2 id="interactive-charts">Interactive charts</h2>
+<p>The <code>plotly</code> package (<code>src/packages/plotly</code>) makes charts that zoom, pan and answer the pointer. A Plotly figure is a JSON document that the plotly.js library draws in the browser; the package writes that document in Dovy, so neither the program nor its machine needs Python. Add it with a <code>path</code> dependency on this repository's <code>src/packages/plotly</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.plotly
+import dovy.plotly.{Dash}
+
+fun main() {
+    let days = ["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04"]
+    let fig = plotly.subplots(1, 2, titles = ["Orders", "By country"])
+        .add(plotly.bar(days, [12, 18, 9, 21], name = "Orders"))
+        .add(plotly.line(days, [10.0, 12.5, 12.0, 15.0], name = "Average").stroke(dash = Dash.Dotted, width = 3))
+        .add(plotly.pie(["France", "Spain", "Italy"], [30, 18, 12], hole = 0.4), col = 2)
+        .title("The week")
+        .yaxis(title = "Orders")
+    _ = fig.save("week.html")
+}</code></pre></div>
+<ul>
+<li><strong>Charts.</strong> <code>line</code>, <code>scatter</code>, <code>area</code>, <code>bar</code>, <code>waterfall</code>, <code>funnel</code>; <code>histogram</code>, <code>histogram2d</code>, <code>box</code>, <code>violin</code>; <code>heatmap</code>, <code>contour</code>; <code>surface</code>, <code>scatter3d</code>, <code>mesh3d</code>; <code>pie</code>, <code>sunburst</code>, <code>treemap</code>, <code>sankey</code>; <code>candlestick</code>, <code>ohlc</code>; <code>polar</code>, <code>geo</code>, <code>streetMap</code>, <code>choropleth</code>; <code>table</code>, <code>indicator</code>. <code>scatter(..., gl = true)</code> draws on the graphics card, for tens of thousands of points.</li>
+<li><strong>Everything else of plotly.js</strong> is reached by its name in <a href="https://plotly.com/javascript/reference/">Plotly's reference</a>: <code>plotly.trace("icicle")</code> makes any kind of chart, and <code>set("marker.line.width", 2)</code> on a chart or a figure sets any attribute. These names are not checked by the compiler.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
+<li><strong>Places.</strong> <code>subplots(rows, cols)</code> has the places of Python's <code>make_subplots</code>. In plotly.js's names a place keeps its number in the grid, so the axes of row 2, column 1 of a 2 by 2 figure are always <code>xaxis3</code> and <code>yaxis3</code>. <code>add(chart, secondary = true)</code> draws on a second y axis.</li>
+<li><strong>Pages.</strong> <code>save</code> and <code>html</code> make a whole page, and <code>fragment</code> a part to put in a page of yours, where several figures load plotly.js once. plotly.js comes from Plotly's servers, checked against its hash.<details class="more"><summary>Read more</summary>
+<p>For a page that needs no network, give it the file: <code>fig.save("week.html", plotly.script("plotly.min.js")?)</code>, which adds about 5 MB.</p>
+</details></li>
+<li><strong>Images.</strong> The package writes no PNG, SVG or PDF: plotly.js draws only in a browser, where the camera button of a figure saves a PNG. For images made by a program, use <code>python.matplotlib</code>.</li>
+</ul>
+<p>In a notebook, a figure that ends a cell is drawn under it.</p>
+</details>
 <h2 id="notebooks">Notebooks</h2>
 <p><code>dovy jupyter install</code> registers the Dovy kernel with Jupyter (JupyterLab, Notebook, VS Code), for the Python that <code>DOVY_PYTHON</code> names, or <code>python3</code>; <code>--prefix</code> installs it into a virtual environment instead. The kernel needs <code>ipykernel</code>.</p>
 <p>The kernel owns one process for the notebook. Each cell is compiled with Cranelift into a library that this process loads, so a cell runs once, and functions, types and values carry from cell to cell:</p>
@@ -368,6 +398,7 @@ fun main() {
 <li><a href="#installing-the-libraries">Installing the libraries</a></li>
 <li><a href="#dataframes">Dataframes</a></li>
 <li><a href="#plotting">Plotting</a></li>
+<li><a href="#interactive-charts">Interactive charts</a></li>
 <li><a href="#notebooks">Notebooks</a></li>
 <li><a href="#scipy">SciPy</a></li>
 <li><a href="#scikit-learn">scikit-learn</a></li>
