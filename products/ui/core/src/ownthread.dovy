@@ -30,6 +30,20 @@ pub fun giveThread(taken: Bool) {
     }
 }
 
+/// `takeThread` until the block it is used in ends, also when its fiber is
+/// cancelled there, as a window's drawing fiber is when the window closes:
+/// `use own = OwnThread()`.
+pub class OwnThread : Closeable {
+    var taken: Bool = takeThread()
+
+    pub fun close() {
+        if taken {
+            taken = false
+            giveThread(true)
+        }
+    }
+}
+
 /// The thread the running fiber took, for `joinThread`; 0 when it has none.
 pub fun takenThread(): Int = unsafe { ownThreadNow() }
 

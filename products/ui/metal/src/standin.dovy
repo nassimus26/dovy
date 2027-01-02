@@ -6,7 +6,7 @@
 // the first time the program is late, so a program that never is pays
 // nothing. Two fibers never draw at once: the stage gives turns.
 
-import ui.{Stage, StageTurn, Image, after, takeThread, giveThread}
+import ui.{Stage, StageTurn, Image, after, OwnThread}
 
 internal class StandIn(internal gpu: Gpu, internal renderer: Renderer, internal surface: Surface) {
     internal var pictures: Map<Int, Image> = [:]
@@ -54,7 +54,7 @@ unsafe fun closeQueue(q: c.Int): c.Int
 // second late, to save power, which here is a frame not shown; a timer
 // marked critical is left alone. It holds its thread, which is the fiber's
 // own (`takeThread`).
-internal class Waits {
+internal class Waits : Closeable {
     var queue: c.Int = unsafe { kqueue() }
     // A `kevent64_s`.
     var event: Ptr<u8>? = unsafe { calloc(1, 48) }
@@ -77,7 +77,7 @@ internal class Waits {
         }
     }
 
-    internal fun close() {
+    pub fun close() {
         unsafe {
             if Int(queue) >= 0 {
                 closeQueue(queue)
@@ -89,13 +89,23 @@ internal class Waits {
     }
 }
 
+// What the fiber draws with, closed however it ends.
+internal class Desk : Closeable {
+    internal var hand: StandIn? = null
+
+    pub fun close() {
+        hand?.close()
+        hand = null
+    }
+}
+
 /// Draws on the CAMetalLayer at address `layer` for `stage` until the
 /// window closes. Runs in a task of its own.
 pub fun drawWhileBusy(stage: Stage, layer: Int) {
     // A busy program keeps the pool's carriers too.
-    let own = takeThread()
-    let waits = Waits()
-    var hand: StandIn? = null
+    use own = OwnThread()
+    use waits = Waits()
+    use desk = Desk()
     var failed = false
     while not failed and stage.awaitMotion() {
         let step = clamp(stage.interval, 1, 1000000000)
@@ -109,18 +119,15 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
         var shown = false
         // The turn is given back whatever happens.
         let failure = catchFailure {
-            hand = hand ?? StandIn.open(layer)
-            shown = hand?.draw(turn, stage.density) ?? false
+            desk.hand = desk.hand ?? StandIn.open(layer)
+            shown = desk.hand?.draw(turn, stage.density) ?? false
         }
-        failed = failure is Err or hand == null
+        failed = failure is Err or desk.hand == null
         stage.drew(turn, shown)
         let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
         let left = step - spent
         waits.sleepFor(max(left, step / 4))
     }
-    hand?.close()
-    waits.close()
-    giveThread(own)
 }
 
 /// The address of an object, for a fiber that may not hold it.
