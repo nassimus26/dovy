@@ -326,7 +326,14 @@ fn cyclic(blocks: &[Block], index: &HashMap<&str, usize>) -> Vec<Option<usize>> 
 
 /// Every check, count and allocation left in a loop of the optimized
 /// module `ir`. `program_file` says whether a file is the program's own.
-pub(crate) fn find(ir: &str, program_file: &dyn Fn(&str) -> bool) -> Vec<Residue> {
+/// With a sample profile, `seen` are the lines where the time went, by their
+/// function's symbol: weights would not tell, since those the code came
+/// with stay.
+pub(crate) fn find(
+    ir: &str,
+    program_file: &dyn Fn(&str) -> bool,
+    seen: Option<&std::collections::BTreeSet<(String, u32)>>,
+) -> Vec<Residue> {
     let debug = Debug::read(ir);
     // Branch-weight nodes: `!N = !{!"branch_weights", i32 a, i32 b}`.
     let mut prof: HashMap<u32, u64> = HashMap::new();
@@ -448,8 +455,12 @@ pub(crate) fn find(ir: &str, program_file: &dyn Fn(&str) -> bool) -> Vec<Residue
                     }
                 }
                 let Some((file, line, function)) = place else { continue };
-                let hot_in_profile =
-                    debug.hot_count.is_some_and(|h| h > 0 && nest_weight.get(&nest).copied().unwrap_or(0) >= h);
+                let hot_in_profile = match seen {
+                    Some(seen) => frames.first().is_some_and(|(scope, line)| {
+                        debug.subs.get(scope).is_some_and(|(_, symbol, _)| seen.contains(&(symbol.clone(), *line)))
+                    }),
+                    None => debug.hot_count.is_some_and(|h| h > 0 && nest_weight.get(&nest).copied().unwrap_or(0) >= h),
+                };
                 out.push(Residue { kind, what, file, line, function, via, chain, hot_in_profile });
             }
         }
@@ -497,7 +508,7 @@ exit:
 
     #[test]
     fn finds_what_is_left_in_loops() {
-        let r = find(IR, &|f| f.ends_with(".dovy"));
+        let r = find(IR, &|f| f.ends_with(".dovy"), None);
         assert_eq!(r.len(), 2, "{r:?}");
         assert_eq!((r[0].kind, r[0].what.as_str(), r[0].line), (Kind::Check, "overflow check", 4));
         assert_eq!(r[0].via.as_deref(), Some("List.get<Int>"));
@@ -509,15 +520,15 @@ exit:
     fn the_profile_says_which_loops_are_hot() {
         let summary = "!20 = !{!\"DetailedSummary\", !21}\n!21 = !{!22, !23}\n!22 = !{i32 10000, i64 900, i32 1}\n!23 = !{i32 990000, i64 500, i32 3}\n";
         let hot = IR.replace("i32 1, i32 2000}", "i32 1, i32 600}") + summary;
-        assert!(find(&hot, &|f| f.ends_with(".dovy")).iter().all(|r| r.hot_in_profile));
+        assert!(find(&hot, &|f| f.ends_with(".dovy"), None).iter().all(|r| r.hot_in_profile));
         let cold = IR.replace("i32 1, i32 2000}", "i32 1, i32 400}") + summary;
-        assert!(find(&cold, &|f| f.ends_with(".dovy")).iter().all(|r| !r.hot_in_profile));
+        assert!(find(&cold, &|f| f.ends_with(".dovy"), None).iter().all(|r| !r.hot_in_profile));
     }
 
     #[test]
     fn a_loop_on_itself_is_a_cycle() {
         let ir = "define void @\"f\"() {\nentry:\n  br label %l\nl:\n  call void @dovy_rt_alloc(ptr null, ptr null), !dbg !8\n  br i1 %c, label %l, label %e\ne:\n  ret void\n}\n!1 = !DIFile(filename: \"a.dovy\", directory: \"\")\n!4 = distinct !DISubprogram(name: \"f\", linkageName: \"f\", file: !1, line: 1)\n!8 = !DILocation(line: 2, column: 1, scope: !4)\n";
-        let r = find(ir, &|f| f.ends_with(".dovy"));
+        let r = find(ir, &|f| f.ends_with(".dovy"), None);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].kind, Kind::Alloc);
     }

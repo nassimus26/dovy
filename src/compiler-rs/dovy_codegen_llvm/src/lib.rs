@@ -37,6 +37,7 @@ mod explain;
 mod lent;
 mod profile;
 mod residue;
+mod sampled;
 mod wasm;
 mod wide;
 
@@ -46,11 +47,12 @@ use std::fmt::Write as _;
 use dovy_codegen::{Backend, Capabilities, ENTRY_SYMBOL, Error, Options, PREEMPT_SYMBOL, Triple, cabi};
 use dovy_mir::{
     Abi, Base, BinOp, BlockId, Callee, Const, DbgTy, Function, LayoutId, Loc, MTy, Num, Operand, PROVED, Place,
-    Program, RuntimeFn, Rvalue, Site, Stmt, Terminator, TrapKind, UnOp, VTABLE_HEADER_WORDS,
+    Program, RuntimeFn, Rvalue, Site, Stmt, Terminator, TrapKind, UnOp,
 };
 
 pub use asm::{DotFeatures, cpu_features, cpu_flag, dot_features, find_clang};
 pub use profile::merge_profiles;
+pub use sampled::{Mapped, Recording, map};
 
 /// The release backend.
 pub struct Llvm;
@@ -368,8 +370,11 @@ struct Module<'p> {
     /// Locations, by subprogram, line and column.
     locs: HashMap<(usize, u32, u32), usize>,
     /// The scope of the code of a function that is written in another
-    /// file than the function, by (subprogram, file).
-    file_scopes: HashMap<(usize, u32), usize>,
+    /// file than the function, or that a sample profile tells apart, by
+    /// (subprogram, file, discriminator).
+    file_scopes: HashMap<(usize, u32, u32), usize>,
+    /// Whether the build follows a recording of the CPU profiler.
+    sampled: bool,
     /// Branch weights for a path taken almost never.
     unlikely: usize,
     /// Branch weights for a fast path almost always taken.
@@ -647,6 +652,7 @@ impl<'p> Module<'p> {
             sub_ty: 0,
             locs: HashMap::new(),
             file_scopes: HashMap::new(),
+            sampled: matches!(options.profile, dovy_codegen::Profile::Samples { .. }),
             unlikely: 0,
             likely: 0,
             fixed_field: 0,
@@ -724,13 +730,19 @@ impl<'p> Module<'p> {
 
     /// The scope of code of the subprogram `sp` that is written in `file`,
     /// another file than the subprogram's: what an annotation's `quote`
-    /// generates beside a type of another file (13.9).
-    fn file_scope(&mut self, sp: usize, file: u32) -> usize {
-        if let Some(id) = self.file_scopes.get(&(sp, file)) {
+    /// generates beside a type of another file (13.9). And that of code a
+    /// sample profile tells apart from the rest of its line by `apart`
+    /// ([`sampled`]), which DWARF writes as its double.
+    fn file_scope(&mut self, sp: usize, file: u32, apart: u32) -> usize {
+        if let Some(id) = self.file_scopes.get(&(sp, file, apart)) {
             return *id;
         }
-        let id = self.md(format!("!DILexicalBlockFile(scope: !{sp}, file: !{}, discriminator: 0)", self.file_md(file)));
-        self.file_scopes.insert((sp, file), id);
+        let id = self.md(format!(
+            "!DILexicalBlockFile(scope: !{sp}, file: !{}, discriminator: {})",
+            self.file_md(file),
+            apart * 2
+        ));
+        self.file_scopes.insert((sp, file, apart), id);
         id
     }
 
@@ -1683,7 +1695,7 @@ impl<'p> Module<'p> {
             let mut fields = vec![format!("i64 {}", vt.type_id as i64), format!("i64 {}", vt.obj_offset)];
             fields.extend(vt.funcs.iter().map(|f| format!("ptr {}", sym(&p.function(*f).symbol))));
             let tys: Vec<&str> = fields.iter().map(|f| f.split(' ').next().unwrap()).collect();
-            debug_assert_eq!(VTABLE_HEADER_WORDS, 2);
+            debug_assert_eq!(dovy_mir::VTABLE_HEADER_WORDS, 2);
             let _ = writeln!(
                 self.data,
                 "{} = {linkage} constant <{{ {} }}> <{{ {} }}>, align 8",
@@ -1799,6 +1811,7 @@ impl<'p> Module<'p> {
         } else {
             "nounwind uwtable \"frame-pointer\"=\"all\" \"disable-tail-calls\"=\"true\""
         };
+        let base = if self.sampled { format!("{base} \"use-sample-profile\"") } else { base.to_string() };
         let _ = writeln!(out, "attributes #0 = {{ {base} }}");
         out += "attributes #1 = { cold nounwind }\n";
         // On the calls that make a failure: two of them are never merged
@@ -1890,6 +1903,12 @@ struct FnGen<'m, 'p> {
     /// The current source position.
     dbg: usize,
     sp: usize,
+    /// In a build that follows a recording: what tells the code of one line
+    /// apart.
+    shape: Option<sampled::Shape>,
+    /// The position last set, and the block being generated.
+    at: Loc,
+    block: usize,
     /// The handler of failures the statement being generated raises.
     unwind: Option<BlockId>,
     /// The hidden parameter an aggregate result is written through.
@@ -2065,7 +2084,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
     fn run(m: &'m mut Module<'p>, func: &'p Function, index: u32, form: Form) -> Result<(), Error> {
         let held = m.part.as_ref().is_none_or(|(fs, _)| fs[index as usize]) || m.copies(func, index);
         let sp = if held { m.subprogram(func) } else { 0 };
-        let dbg = if held { m.loc(sp, func.loc.line, func.loc.col) } else { 0 };
+        let shape = (held && m.sampled).then(|| sampled::Shape::of(m.program, func));
+        let dbg = match &shape {
+            // What a function does first is done once, its line or not.
+            Some(s) if s.lines.get(&func.loc.line).is_some_and(|d| *d > 0) => {
+                let scope = m.file_scope(sp, func.loc.file, sampled::ELSEWHERE);
+                m.loc(scope, func.loc.line, func.loc.col)
+            }
+            _ if held => m.loc(sp, func.loc.line, func.loc.col),
+            _ => 0,
+        };
         let c_plan = m.c_plan_of(func)?;
         let mut g = FnGen {
             m,
@@ -2075,6 +2103,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
             next: 0,
             dbg,
             sp,
+            shape,
+            at: func.loc,
+            block: 0,
             unwind: None,
             sret: None,
             c_plan,
@@ -2151,9 +2182,29 @@ impl<'m, 'p> FnGen<'m, 'p> {
 
     fn set_loc(&mut self, loc: Loc) {
         if loc.line != 0 {
-            let scope = if loc.file == self.func.loc.file { self.sp } else { self.m.file_scope(self.sp, loc.file) };
-            self.dbg = self.m.loc(scope, loc.line, loc.col);
+            self.at = loc;
+            let apart = self.shape.as_ref().map_or(0, |s| s.place(loc.line, self.block));
+            self.place(apart);
         }
+    }
+
+    /// Give the code that follows the position last set, told apart from
+    /// the rest of its line by `apart` (0: not) for a sample profile.
+    fn place(&mut self, apart: u32) {
+        let loc = self.at;
+        let own = loc.file == self.func.loc.file && apart == 0;
+        let scope = if own { self.sp } else { self.m.file_scope(self.sp, loc.file, apart) };
+        self.dbg = self.m.loc(scope, loc.line, loc.col);
+    }
+
+    /// The same when the build follows a recording, and nothing otherwise:
+    /// the position to go back to ([`Self::dbg`]).
+    fn mark(&mut self, apart: u32) -> usize {
+        let before = self.dbg;
+        if self.shape.is_some() && self.at.line != 0 {
+            self.place(apart);
+        }
+        before
     }
 
     fn local(l: dovy_mir::LocalId) -> String {
@@ -2372,8 +2423,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
             let (bad, ok) = (self.label(), self.label());
             self.term_line(format!("br i1 {full}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
             self.start(&bad);
+            let here = self.mark(sampled::NEVER);
             self.emit(format!("call void @dovy_rt_stack_overflow(ptr {fp}) #7"));
             self.term_line("unreachable".into());
+            self.dbg = here;
             self.start(&ok);
         }
         // Every scalar starts at zero, so no path reads an undefined one.
@@ -2441,6 +2494,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let seldom = wide::seldom(func, self.m.program.entry == Some(dovy_mir::FuncId(self.index)));
         for (i, block) in func.blocks.iter().enumerate() {
             self.start(&format!("b{i}"));
+            self.block = i;
             self.counts_called = seldom[i];
             let mut stmts = block.stmts.iter().peekable();
             while let Some(s) = stmts.next() {
@@ -2458,6 +2512,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
             self.unwind = block.unwind;
             self.term(&block.term)?;
         }
+        self.mark(sampled::ELSEWHERE);
         if !self.exits.is_empty() {
             let t = func.ret.expect("a pair result");
             let rt = dovy_ret(Some(t));
@@ -2883,7 +2938,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let (bad, ok) = (self.label(), self.label());
         self.term_line(format!("br i1 {failed}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
         self.start(&bad);
+        let here = self.mark(sampled::NEVER);
         self.raise(failure);
+        self.dbg = here;
         self.start(&ok);
     }
 
@@ -2935,7 +2992,9 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let (bad, ok) = (self.label(), self.label());
         self.term_line(format!("br i1 {cond}, label %{bad}, label %{ok}, !prof !{}", self.m.unlikely));
         self.start(&bad);
+        let here = self.mark(sampled::NEVER);
         self.trap(kind, site);
+        self.dbg = here;
         self.start(&ok);
     }
 
@@ -2948,8 +3007,10 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let (slow, go) = (self.label(), self.label());
         self.term_line(format!("br i1 {set}, label %{slow}, label %{go}, !prof !{}", self.m.unlikely));
         self.start(&slow);
+        let here = self.mark(sampled::NEVER);
         self.emit(format!("call void {}()", sym(RuntimeFn::Poll.symbol())));
         self.term_line(format!("br label %{go}"));
+        self.dbg = here;
         self.start(&go);
     }
 
@@ -3017,42 +3078,30 @@ impl<'m, 'p> FnGen<'m, 'p> {
     /// optimizer inlines it. Any other address is called as before. False
     /// when the call is not such a call, and nothing was written.
     fn devirtualize(&mut self, slot: Place, dest: Option<Place>, args: &[Operand]) -> bool {
-        const MOST: usize = 4;
         let p = self.m.program;
-        let Base::Deref(l) = slot.base else { return self.known_values(slot, dest, args) };
-        let Some(key) = self.func.vcalls.get(&l).copied() else { return false };
-        let Some(index) = (slot.offset / p.ptr_bytes).checked_sub(VTABLE_HEADER_WORDS) else { return false };
-        let mut targets: Vec<dovy_mir::FuncId> = Vec::new();
-        for vt in p.vtables.iter().filter(|vt| vt.dyn_key == key) {
-            let Some(f) = vt.funcs.get(index as usize).copied() else { return false };
-            if !targets.contains(&f) {
-                targets.push(f);
-            }
+        if !matches!(slot.base, Base::Deref(_)) {
+            return self.known_values(slot, dest, args);
         }
-        if targets.is_empty() || targets.len() > MOST {
-            return false;
-        }
-        // The arguments must fit each function as they fit the call.
-        let ret = dest.map(|d| d.ty);
-        for f in &targets {
-            let func = p.function(*f);
-            if func.params.len() != args.len() || func.ret != ret {
-                return false;
-            }
-        }
+        let Some(targets) = sampled::table_targets(p, self.func, slot, dest, args) else { return false };
         let address = self.load(slot).text;
         let join = self.label();
+        let here = self.dbg;
         for f in targets {
             let (direct, next) = (self.label(), self.label());
             let same = self.ins(format!("icmp eq ptr {address}, {}", sym(&p.function(f).symbol)));
             self.term_line(format!("br i1 {same}, label %{direct}, label %{next}"));
             self.start(&direct);
+            let ran = self.shape.as_ref().map_or(0, |s| s.target(self.at.line, f));
+            self.mark(ran);
             self.dovy_call(&Callee::Func(f), dest, args);
             self.term_line(format!("br label %{join}"));
             self.start(&next);
+            self.mark(sampled::ELSEWHERE);
         }
+        self.mark(sampled::NEVER);
         self.dovy_call(&Callee::Indirect(slot), dest, args);
         self.term_line(format!("br label %{join}"));
+        self.dbg = here;
         self.start(&join);
         true
     }
@@ -3083,22 +3132,27 @@ impl<'m, 'p> FnGen<'m, 'p> {
         };
         let address = self.load(slot).text;
         let join = self.label();
+        let here = self.dbg;
         for f in targets {
             let (direct, next) = (self.label(), self.label());
             let same = self.ins(format!("icmp eq ptr {address}, {}", sym(&p.function(f).symbol)));
             self.term_line(format!("br i1 {same}, label %{direct}, label %{next}, !prof !{}", self.m.likely));
             self.start(&direct);
+            self.dbg = here;
             self.dovy_call(&Callee::Func(f), dest, args);
             self.term_line(format!("br label %{join}"));
             self.start(&next);
+            self.mark(sampled::ELSEWHERE);
         }
         // An argument in memory is given as a copy here: its own address
         // then goes only to the functions above, and once they are inlined
         // it stays in registers.
         self.apart = true;
+        self.mark(sampled::NEVER);
         self.dovy_call(&Callee::Indirect(slot), dest, args);
         self.apart = false;
         self.term_line(format!("br label %{join}"));
+        self.dbg = here;
         self.start(&join);
         true
     }
@@ -3860,12 +3914,16 @@ impl<'m, 'p> FnGen<'m, 'p> {
             Terminator::Return => self.ret(),
             Terminator::Fail { message, site } => {
                 self.m.runtime("dovy_rt_fail_value", &["ptr", "ptr", "i64", "ptr", "i32"], Some("ptr"), true);
+                self.mark(sampled::NEVER);
                 let m = self.operand(message);
                 let args = self.site_args(*site);
                 let f = self.ins(format!("call nonnull ptr @dovy_rt_fail_value(ptr {}, {args}) #2", m.text));
                 self.raise(&f);
             }
-            Terminator::Trap { kind, site } => self.trap(*kind, *site),
+            Terminator::Trap { kind, site } => {
+                self.mark(sampled::NEVER);
+                self.trap(*kind, *site);
+            }
             Terminator::Unreachable => self.term_line("unreachable".into()),
         }
         Ok(())

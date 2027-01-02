@@ -117,6 +117,10 @@ pub enum Profile {
     Record(std::path::PathBuf),
     /// Optimize with this merged profile (`.profdata`).
     Use(std::path::PathBuf),
+    /// Optimize with this sample profile, made of recordings of the CPU
+    /// profiler for the sources as they are. The lines, by their function's
+    /// symbol, where much of the time went are `hot`.
+    Samples { data: std::path::PathBuf, hot: std::collections::BTreeSet<(String, u32)> },
 }
 
 impl Options {

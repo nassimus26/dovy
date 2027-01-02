@@ -249,7 +249,7 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         output: None,
         cpu: None,
         explain: false,
-        pgo: None,
+        pgo: Vec::new(),
         prerender: None,
         size_report: false,
         timings: false,
