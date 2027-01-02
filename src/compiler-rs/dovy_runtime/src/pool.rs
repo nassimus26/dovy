@@ -1444,6 +1444,10 @@ unsafe fn spill_class(pool: *mut Pool, class: usize, idle: bool) {
     // SAFETY: guaranteed by the caller: the pool and its lists are this
     // thread's, and every block on them is free and of its class.
     unsafe {
+        // Nothing listed and nothing aside, as in most classes.
+        if (*pool).heads[class].is_null() && (!idle || (*pool).aside[class].is_null()) {
+            return;
+        }
         let blocks = listed(pool, class);
         let long = blocks * size > KEEP_BYTES as u64;
         if !long && !idle {
