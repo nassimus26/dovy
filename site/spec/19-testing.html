@@ -631,7 +631,11 @@ bench "map lookups" {
 <p>The benchmark runs once for each value, and with several parameters for each combination, as <code>sorting[size=100]</code>. A filter picks one run by that name, or all of them by the benchmark's. Several <code>measure</code> blocks in one benchmark are compared in one table.</p>
 </details></li>
 <li><strong>Forks.</strong> <code>dovy bench --forks N</code>, or <code>[bench] forks = N</code> in <code>dovy.toml</code>, runs each benchmark in N new processes, one after the other, and joins their rows: the median of the medians, the mean of the means, the largest p99. Without it one process runs every benchmark.</li>
-<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, and peak live bytes. Lock waits, their time and the cycle collector's are totals of the row, shown when there are some.</li>
+<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, and peak live bytes.<details class="more"><summary>Read more</summary>
+<p>Lock waits, their time and the cycle collector's are totals of the row, shown when there are some.</p>
+<p>So are the processor's own counts for a run, where the system tells them: instructions and cycles, with how many of the one in the other, cache misses and mispredicted branches.</p>
+<p>They are those of the thread that runs the block, less what timing costs, and <code>Measurement.hardware</code> has them, null where nothing is known; <code>measureFibers</code> gives none, since the threads that look for work would count too.</p>
+</details></li>
 <li><code>dovy bench --save NAME</code> saves the results in <code>target/bench/NAME.tsv</code>. <code>--compare NAME</code> shows what changed since, with the 95% confidence interval of the mean's change.</li>
 <li><strong>A branch as the baseline.</strong> When no results are saved as <code>NAME</code>, <code>--compare NAME</code> takes it as a branch or a commit: its benchmarks are built and run in a Git working tree under <code>target/bench/</code>, removed after, and then those of the working files.</li>
 <li><strong><code>--check</code></strong> fails when a median rose by more than <code>--regress</code> percent, or <code>[bench] regress</code> of <code>dovy.toml</code>, or 5, and the interval is above zero; and when a run allocates more, which is exact. Without <code>--compare</code> it checks against the results saved as <code>baseline</code>.</li>

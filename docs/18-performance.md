@@ -42,6 +42,18 @@ It prints the functions and lines that cost the most, and writes the recording (
 | What is all this memory, and what keeps it alive? | `dovy profile heap`, twice, then `dovy profile diff` on the two recordings |
 | Which line of this function? | `dovy profile show profile-4711.dovyrec --source .` prints the source with the weight of each line |
 
+A recording also says what the processor counted meanwhile: `3.9 G instructions, 0.9 per cycle`. Few instructions per cycle mean that it waits, mostly for memory. On Linux, `--event` then finds the lines that make it wait:
+
+```text
+dovy profile cpu --event cache-misses -- ./app input    # or branch-misses, instructions, cycles, page-faults
+```
+
+| System | What the processor's counters give |
+|---|---|
+| Linux | Instructions, cycles, cache misses and mispredicted branches, and `--event`. Ubuntu and some others close them to programs: `sudo sysctl kernel.perf_event_paranoid=2` opens them until the next start. Most virtual machines and containers hide them, and `dovy` says so; `page-faults` works there too |
+| macOS | Instructions and cycles, the system's work for the program included; none in a virtual machine |
+| Windows | Cycles |
+
 `dovy monitor 4711` shows the same live, in the terminal or with `--web` as a page.
 
 ## What the optimizer did: `--explain`

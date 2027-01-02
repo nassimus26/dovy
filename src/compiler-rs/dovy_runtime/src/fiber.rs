@@ -1236,6 +1236,9 @@ pub struct Worker {
     switches: u64,
     /// It reached a poll since.
     polled: AtomicBool,
+    /// Its counters of the processor ([`crate::hardware`]).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    hardware: crate::hardware::Place,
 }
 
 /// A deterministic simulation (chapter 19.9): a carrier of its own whose
@@ -1540,6 +1543,8 @@ pub fn init() {
     unsafe {
         sys::worker_set(WORKERS.cast());
         (*WORKERS).thread.store(sys::thread_id(), Ordering::Relaxed);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        crate::hardware::thread_starts(&(*WORKERS).hardware);
     }
     INIT.store(2, Ordering::Release);
     publish_pool();
@@ -1838,6 +1843,8 @@ unsafe fn new_worker(w: *mut Worker) {
             reading: false,
             switches: 0,
             polled: AtomicBool::new(false),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            hardware: crate::hardware::Place::new(),
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -4527,6 +4534,8 @@ fn worker_main(w: *mut u8) {
     unsafe {
         (*w.cast::<Worker>()).own_stack = true;
         (*w.cast::<Worker>()).thread.store(sys::thread_id(), Ordering::Release);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        crate::hardware::thread_starts(&(*w.cast::<Worker>()).hardware);
     }
     publish_pool();
     // Its own fiber is never made ready, so this never returns.
@@ -7627,6 +7636,28 @@ fn each_worker_free(mut f: impl FnMut(&Worker)) {
 /// Call `f` on the profiler's look at every carrier.
 pub(crate) fn each_sample(mut f: impl FnMut(&crate::sampler::Sample)) {
     each_worker_free(|w| f(&w.sample));
+}
+
+/// Call `f` on the counters of every carrier.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn each_place(mut f: impl FnMut(&crate::hardware::Place)) {
+    each_worker_free(|w| f(&w.hardware));
+}
+
+/// Call `f` on the counters of this carrier.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn my_place(f: impl FnOnce(&crate::hardware::Place)) {
+    let w = worker();
+    if !w.is_null() {
+        // SAFETY: this thread's worker, which lives as long as the program.
+        f(unsafe { &(*w).hardware });
+    }
+}
+
+/// Call `f` on the profiler's look at every carrier, and on its counters.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn each_sample_and_place(mut f: impl FnMut(&crate::sampler::Sample, &crate::hardware::Place)) {
+    each_worker_free(|w| f(&w.sample, &w.hardware));
 }
 
 /// Interrupt every carrier that runs something, for a look at its stack;

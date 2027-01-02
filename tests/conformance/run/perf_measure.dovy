@@ -4,7 +4,7 @@
 // The `perf` package (19.14): what a block costs, counted exactly, and
 // timed.
 
-import perf.{measure, measureFor, measureEach, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+import perf.{measure, measureFor, measureEach, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta, whyNotCounted}
 
 class Point(pub x: Int, pub y: Int)
 
@@ -97,6 +97,18 @@ fun main() {
         cleanup = { xs -> left += xs.count },
     ) { xs -> consume(xs.count) }
     print("each: ${each.runs} runs, $made made, $left left, ${each.allocationsPerRun} allocations per run")
+
+    // What the processor counted, where the system tells it: 2,000 rounds of
+    // a loop are more than as many instructions, and less than a million.
+    let counted = measure("rounds", runs = 20) {
+        var x = 1
+        for i in 0..<2000 {
+            x = (x * 31 + i) % 1000003
+        }
+        consume(x)
+    }
+    let n = counted.hardware.instructions
+    print("counted: ${n == null or (n > 2000 and n < 1000000)}, ${n == null or whyNotCounted() != "all"}")
 
     // From several fibers at once, whose own costs are taken off.
     let sum4 = Total()

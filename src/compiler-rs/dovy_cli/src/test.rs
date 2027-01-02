@@ -1000,6 +1000,9 @@ struct Measured {
     lock_waits: i64,
     lock_nanos: i64,
     cycle_nanos: i64,
+    /// For one run, what the processor counted: instructions, cycles, cache
+    /// misses and mispredicted branches; -1 for what the system does not tell.
+    hardware: [i64; 4],
     /// Half of the 95% confidence interval of the mean.
     half: f64,
 }
@@ -1021,6 +1024,7 @@ impl Measured {
             lock_waits: n(9),
             lock_nanos: n(10),
             cycle_nanos: n(11),
+            hardware: [12, 13, 14, 15].map(|i| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(-1)),
             half: 2.0 * n(4) as f64 / (n(8).max(1) as f64).sqrt(),
         }
     }
@@ -1060,6 +1064,10 @@ impl Measured {
             lock_waits: sum(&|m| m.lock_waits),
             lock_nanos: sum(&|m| m.lock_nanos),
             cycle_nanos: sum(&|m| m.cycle_nanos),
+            hardware: [0, 1, 2, 3].map(|i| {
+                let known = all.iter().all(|m| m.hardware[i] >= 0);
+                if known { sum(&|m| m.hardware[i]) / n } else { -1 }
+            }),
             half: (t * (between / n as f64).sqrt()).max(2.0 * spread / (samples.max(1) as f64).sqrt()),
         }
     }
@@ -1079,7 +1087,11 @@ impl Measured {
             self.lock_nanos,
             self.cycle_nanos,
         ];
-        all.iter().map(i64::to_string).chain([format!("{:.2}", self.half)]).collect()
+        all.iter()
+            .map(i64::to_string)
+            .chain([format!("{:.2}", self.half)])
+            .chain(self.hardware.iter().map(i64::to_string))
+            .collect()
     }
 }
 
@@ -1126,6 +1138,14 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> (Strin
         let mut head = vec!["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"];
         head.extend(if waits { &["lock waits", "waited"][..] } else { &[] });
         head.extend(cycles.then_some("cycle collector"));
+        // What the processor counted, where the system tells it.
+        let known = [0, 1, 2, 3].map(|i| rows.iter().any(|m| m.hardware[i] >= 0));
+        let per_cycle = known[0] && known[1];
+        for (i, name) in ["instructions/run", "cycles/run", "cache misses/run", "branch misses/run"].iter().enumerate()
+        {
+            head.extend(known[i].then_some(*name));
+            head.extend((i == 1 && per_cycle).then_some("per cycle"));
+        }
         let mut table: Vec<Vec<String>> = vec![head.iter().map(|h| h.to_string()).collect()];
         for m in &rows {
             results.push_str(&crate::baseline::line(&file.to_string(), &t.name, &m.label, &m.fields()));
@@ -1143,6 +1163,17 @@ fn bench_table(stdout: &str, tests: &[TestDecl], unit: &project::Unit) -> (Strin
                 row.extend([m.lock_waits.to_string(), duration_text(m.lock_nanos)]);
             }
             row.extend(cycles.then(|| duration_text(m.cycle_nanos)));
+            for (i, n) in m.hardware.iter().enumerate() {
+                row.extend(known[i].then(|| if *n < 0 { "-".into() } else { n.to_string() }));
+                if i == 1 && per_cycle {
+                    let (done, cycles) = (m.hardware[0], m.hardware[1]);
+                    row.push(if done < 0 || cycles <= 0 {
+                        "-".into()
+                    } else {
+                        format!("{:.2}", done as f64 / cycles as f64)
+                    });
+                }
+            }
             table.push(row);
         }
         let widths: Vec<usize> =

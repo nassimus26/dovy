@@ -22,7 +22,10 @@ usage:
   dovy monitor PID --web [--port N] the console as a page, for this machine only
   dovy profile cpu PID [--for 30s] [--hz 99] [-o NAME.dovyrec]
                                     record where the processor's time goes
-                                    (with --wall, where it waits too)
+                                    (with --wall, where it waits too); with
+                                    --event cache-misses, or instructions,
+                                    cycles, branch-misses or page-faults, what
+                                    causes those (Linux)
   dovy profile wall PID [--for 30s] [--hz 10] [-o NAME.dovyrec]
                                     record where every fiber is, waiting ones too
   dovy profile locks PID [--for 30s] [-o NAME.html]
@@ -252,6 +255,8 @@ internal value Plan(
     pub top: Int,
     pub quiet: Bool,
     pub out: String?,
+    // The counter that takes the stacks, in place of the clock.
+    pub event: String? = null,
 ) {
     // What the runtime calls it.
     pub get topic: String = match kind {
@@ -261,7 +266,7 @@ internal value Plan(
     }
 
     pub get start: String = match kind {
-        "cpu"   -> "cpu start $hz"
+        "cpu"   -> if event == null { "cpu start $hz" } else { "cpu start $hz event ${event ?? ""}" }
         "wall"  -> "cpu start $hz wall"
         "locks" -> "waits start"
         else    -> if all { "memory start 1" } else { "memory start" }
@@ -273,6 +278,10 @@ internal fun planOf(what: String, a: Args): Result<Plan, any Error> {
     let kind = if what == "cpu" and a.has("--wall") { "wall" } else { what }
     let wall = what == "wall"
     let time = a.options.get("--for")
+    let event = a.options.get("--event")
+    if event != null and (kind != "cpu" or not EVENTS.contains(event)) {
+        return Err(ToolError("--event goes with `dovy profile cpu` and takes one of ${EVENTS.join(", ")}"))
+    }
     return Ok(
         Plan(
             kind,
@@ -282,12 +291,14 @@ internal fun planOf(what: String, a: Args): Result<Plan, any Error> {
             numberOf(a, "--top", 15, 100000)?,
             a.has("--quiet"),
             a.options.get("-o"),
+            event = event,
         ),
     )
 }
 
 const FLAGS: List<String> = ["--all", "--quiet", "--wall"]
-const VALUED: List<String> = ["--for", "--hz", "-o", "--top", "--format", "--against", "--source", "--remote", "--token-file", "--ca", "--cert", "--key"]
+const EVENTS: List<String> = ["instructions", "cycles", "cache-misses", "branch-misses", "page-faults"]
+const VALUED: List<String> = ["--for", "--hz", "--event", "-o", "--top", "--format", "--against", "--source", "--remote", "--token-file", "--ca", "--cert", "--key"]
 
 internal fun isKind(what: String): Bool = ["cpu", "wall", "locks", "memory", "heap"].contains(what)
 
@@ -303,6 +314,10 @@ internal fun begin(p: Plan, program: Attached): Result<Unit, any Error> {
     if p.kind == "wall" and not answer.contains("wall") {
         program.ask("cpu stop")?
         return Err(ToolError("${program.name} was built with a Dovy that does not record the fibers that wait"))
+    }
+    if p.event != null and not answer.contains("event") {
+        program.ask("cpu stop")?
+        return Err(ToolError("${program.name} was built with a Dovy that does not read the processor's counters"))
     }
     return Ok(Unit)
 }
@@ -445,7 +460,12 @@ fun launch(args: List<String>): Result<Int, any Error> {
         }
     }
     let build = buildOf(program)?
-    begin(p, program)?
+    let refused = begin(p, program).err()
+    if refused != null {
+        // It has not begun: it is not to run unrecorded.
+        child.kill()?
+        return Err(refused)
+    }
     printError("recording ${command[0]} ($build), process ${child.id}")
     program.ask("go")?
     let start = Instant.now()
@@ -612,7 +632,11 @@ fun profile(args: List<String>): Result<Unit, any Error> {
             return Ok(Unit)
         }
         var rows: List<List<String>> = []
-        for (name, x, y) in difference(load(a.words[1])?, load(a.words[2])?).take(numberOf(a, "--top", 30, 100000)?) {
+        let (old, now) = (load(a.words[1])?, load(a.words[2])?)
+        if old.event != now.event {
+            return Err(ToolError("one is of ${measureOf(old)} and the other of ${measureOf(now)}"))
+        }
+        for (name, x, y) in difference(old, now).take(numberOf(a, "--top", 30, 100000)?) {
             rows.add([signed(y - x), "${tenth(x)}%", "${tenth(y)}%", name])
         }
         print(term.table(rows, header = ["change", "before", "after", "function"], border = term.Border.None))
@@ -624,8 +648,9 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         let format = a.options.get("--format") ?? "html"
         let other = a.options.get("--against")
         let before = if other == null { null } else { graphsOf(fs.readText(other)?, other)? }
-        if before != null and before.kind != all.kind {
-            return Err(ToolError("${other ?? ""} is a recording of the kind `${before.kind}`, and ${a.words[1]} of `${all.kind}`"))
+        if before != null and (before.kind != all.kind or before.graphs[0].unit != all.graphs[0].unit) {
+            let of = { g: Graphs -> if g.graphs[0].unit == "samples" or g.kind != "cpu" { g.kind } else { g.graphs[0].unit } }
+            return Err(ToolError("${other ?? ""} is a recording of the kind `${of(before)}`, and ${a.words[1]} of `${of(all)}`"))
         }
         if before != null and format != "html" and format != "json" {
             return Err(ToolError("--against goes with the formats html and json"))
@@ -730,16 +755,24 @@ fun flight(f: Flight, top: Int) {
     report(f.cpu, top)
 }
 
-fun tenth(v: f64): String {
+internal fun tenth(v: f64): String {
     let n = Int((v.abs() * 10.0).round())
     return "${n / 10}.${n % 10}"
 }
+
+fun measureOf(r: Recording): String = if r.event.isEmpty { "time" } else { r.event }
 
 fun signed(v: f64): String = "${if v < 0.0 { "-" } else { "+" }}${tenth(v)}%"
 
 // The functions that take the most time, then the lines.
 fun report(r: Recording, top: Int) {
-    print("${r.samples} samples in ${brief(r.nanos)}${if r.lost > 0 { ", ${r.lost} of them without room for their stacks" } else { "" }}\n")
+    let counted = if r.event.isEmpty { "samples" } else { r.event }
+    print("${r.samples} $counted in ${brief(r.nanos)}${if r.lost > 0 { ", ${r.lost} of them without room for their stacks" } else { "" }}")
+    let counters = r.counters?.summary() ?? ""
+    if not counters.isEmpty {
+        print(counters)
+    }
+    print("")
     for (title, key) in [("function", { f: Frame -> f.name }), ("line", { f: Frame -> f.place })] {
         var rows: List<List<String>> = []
         for s in shares(r, key).take(top) {

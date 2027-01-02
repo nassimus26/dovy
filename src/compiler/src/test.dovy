@@ -1363,11 +1363,15 @@ value Measured(
     internal get lockWaits: Int = figures[8]
     internal get lockNanos: Int = figures[9]
     internal get cycleNanos: Int = figures[10]
+    // For one run, what the processor counted: instructions, cycles, cache
+    // misses and mispredicted branches; -1 for what the system does not tell.
+    internal get hardware: List<Int> = figures.drop(11)
 
     // Its figures as `--save` keeps them.
     internal fun fields(): List<String> {
-        var out = figures.map({ n -> "$n" })
+        var out = figures.take(11).map({ n -> "$n" })
         out.add("${half:.2}")
+        out.addAll(hardware.map({ n -> "$n" }))
         return out
     }
 }
@@ -1377,6 +1381,9 @@ fun measuredOf(f: List<String>, nth: Int): Measured {
     var figures: List<Int> = []
     for i in 1..11 {
         figures.add(if i < f.count then f[i].toInt(10) ?? 0 else 0)
+    }
+    for i in 12..15 {
+        figures.add(if i < f.count then f[i].toInt(10) ?? -1 else -1)
     }
     let half = 2.0 * f64(figures[3]) / f64(max(figures[7], 1)).sqrt()
     return Measured(if f[0] == "" then "#$nth" else f[0], figures, half)
@@ -1413,7 +1420,10 @@ fun joinedRuns(all: List<Measured>): Measured {
     let t = if n - 2 < student.count then student[n - 2] else 2.1
     let spread = (between + within).sqrt()
     let half = max(t * (between / f64(n)).sqrt(), 2.0 * spread / f64(max(sum(7), 1)).sqrt())
-    let figures = [sum(0), medians[(n - 1) / 2], mean, Int(spread.floor()), most(4), most(5), most(6), sum(7), sum(8), sum(9), sum(10)]
+    var figures = [sum(0), medians[(n - 1) / 2], mean, Int(spread.floor()), most(4), most(5), most(6), sum(7), sum(8), sum(9), sum(10)]
+    for i in 11..14 {
+        figures.add(if all.all({ m -> m.figures[i] >= 0 }) then sum(i) / n else -1)
+    }
     return Measured(all[0].label, figures, half)
 }
 
@@ -1474,6 +1484,17 @@ fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String,
         if cycles {
             head.add("cycle collector")
         }
+        // What the processor counted, where the system tells it.
+        let known = [0, 1, 2, 3].map({ i -> rows.any({ m -> m.hardware[i] >= 0 }) })
+        let names = ["instructions/run", "cycles/run", "cache misses/run", "branch misses/run"]
+        for i in 0..<4 {
+            if known[i] {
+                head.add(names[i])
+            }
+            if i == 1 and known[0] and known[1] {
+                head.add("per cycle")
+            }
+        }
         var table = [head]
         for m in rows {
             saved.append(resultLine(file, t.name, m.label, m.fields()))
@@ -1489,6 +1510,15 @@ fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String,
             }
             if cycles {
                 row.add(durationText("${m.cycleNanos}"))
+            }
+            for i in 0..<4 {
+                if known[i] {
+                    row.add(if m.hardware[i] < 0 then "-" else "${m.hardware[i]}")
+                }
+                if i == 1 and known[0] and known[1] {
+                    let perCycle = f64(m.hardware[0]) / f64(max(m.hardware[1], 1))
+                    row.add(if m.hardware[0] < 0 or m.hardware[1] <= 0 then "-" else "${perCycle:.2}")
+                }
             }
             table.add(row)
         }

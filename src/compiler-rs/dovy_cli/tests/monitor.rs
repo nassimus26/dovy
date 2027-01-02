@@ -355,6 +355,36 @@ fn a_new_program_keeps_its_socket(program: &Path, tool: &Path, tmp: &Path) {
 
 /// `dovy profile KIND -- PROGRAM`: the recording starts with the program and
 /// holds it to its end, however it ends, and the program is not changed.
+/// What the system tells of the processor's counters is in a recording, and
+/// on Linux one of them can take the stacks: page faults where the machine
+/// hides those of the processor, unless the administrator closed them all.
+fn the_processor_counts(run: &dyn Fn(&[&str]) -> (Option<i32>, String), program: &str, kept: &str) {
+    let line = kept.lines().nth(2).unwrap_or("");
+    if let Some(counts) = line.strip_prefix("counters ") {
+        let counts: Vec<u64> = counts.split(' ').map(|n| n.parse().unwrap()).collect();
+        // 150 rounds of 3 million, each of several instructions.
+        assert!(counts.len() == 4 && (counts[0] == 0 || counts[0] > 450_000_000), "{line}");
+        assert!(counts.iter().any(|n| *n > 0), "{line}");
+    } else if cfg!(windows) {
+        panic!("Windows tells the cycles: {kept}");
+    }
+    let (status, text) = run(&["cpu", "--event", "page-faults", "-o", "faults.dovyrec", "--", program, "3", "x"]);
+    let open = std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid").ok().and_then(|n| n.trim().parse().ok());
+    if open.is_some_and(|level: i32| level <= 2) {
+        assert!(status == Some(3) && text.contains(" page-faults in "), "{text}");
+    } else {
+        let why = if cfg!(target_os = "linux") { "perf_event_paranoid" } else { "only Linux" };
+        assert!(status == Some(1) && text.contains(why) && !text.contains("x free"), "{text}");
+    }
+    // The same of the processor's own, or why not.
+    let (status, text) = run(&["cpu", "--event", "instructions", "-o", "counted.dovyrec", "--", program, "20", "x"]);
+    assert!(
+        status == Some(3) && text.contains(" instructions in ") && text.contains("hot") || status == Some(1),
+        "{text}"
+    );
+    assert!(run(&["cpu", "--event", "luck", "--", program, "3", "x"]).1.contains("takes one of instructions"));
+}
+
 #[test]
 fn a_program_is_recorded_from_its_start_to_its_end() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorded");
@@ -406,6 +436,7 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(text.contains("--for free 150") && text.contains("hot") && text.contains("dev/"), "{text}");
     let kept = std::fs::read_to_string(tmp.join("all.dovyrec")).unwrap();
     assert!(kept.starts_with("dovyrec 1 99 cpu dev/"), "{kept}");
+    the_processor_counts(&run, program, &kept);
     // One that ends at once is held until its recording is read.
     let (status, text) = run(&["cpu", "--quiet", "-o", "none.dovyrec", "--", program, "0", "x"]);
     assert_eq!(status, Some(3), "{text}");

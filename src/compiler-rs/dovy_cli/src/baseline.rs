@@ -162,7 +162,9 @@ fn rows(text: &str) -> Vec<Row> {
     for line in text.lines() {
         // file, benchmark, label, runs, median, mean, spread, p99,
         // allocations, bytes, samples, lock waits, their time, the time of
-        // the cycle collector, half of the interval; 0.5.8 wrote none of the last four
+        // the cycle collector, half of the interval, and what the
+        // processor counted for a run: instructions, cycles, cache misses,
+        // mispredicted branches; 0.5.8 wrote none of the last eight
         let f: Vec<&str> = line.split('\t').collect();
         if f.len() < 11 {
             continue;

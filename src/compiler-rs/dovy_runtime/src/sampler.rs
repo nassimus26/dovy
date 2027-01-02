@@ -113,6 +113,11 @@ impl Sample {
         self.state.load(Ordering::Acquire) != FREE
     }
 
+    /// It is not to be taken any more, if it was not yet.
+    fn disarm(&self) {
+        _ = self.state.compare_exchange(ASKED, FREE, Ordering::AcqRel, Ordering::Relaxed);
+    }
+
     /// The signal could not be sent.
     pub(crate) fn unask(&self) {
         self.state.store(FREE, Ordering::Release);
@@ -310,6 +315,14 @@ struct Cpu {
     /// The samples since the last look at them, and when the next may be.
     since: u64,
     look_at: u64,
+    /// The name of the counter that drives it in place of the clock, or
+    /// empty: a stack's sum is then how many of its events it stands for.
+    event: &'static [u8],
+    /// The same of the recording, which stays once it stopped.
+    by: &'static [u8],
+    /// The processor's counters when it started, and how far they went.
+    before: crate::hardware::Counts,
+    counted: crate::hardware::Counts,
 }
 
 static mut CPU: Cpu = Cpu {
@@ -324,6 +337,10 @@ static mut CPU: Cpu = Cpu {
     off: Stacks::new(),
     since: 0,
     look_at: 0,
+    event: b"",
+    by: b"",
+    before: [None; crate::hardware::KINDS],
+    counted: [None; crate::hardware::KINDS],
 };
 
 /// The recording.
@@ -375,7 +392,12 @@ pub(crate) fn tick() {
     // Samples missed are not made up for: they would all be of one moment.
     c.next = (c.next + c.every).max(sys::now());
     collect();
-    fiber::interrupt_carriers(true);
+    if c.event.is_empty() {
+        fiber::interrupt_carriers(true);
+    } else {
+        // The counter interrupts them.
+        arm(true);
+    }
     if c.wall {
         c.since += 1;
         let now = sys::now();
@@ -409,9 +431,86 @@ fn look_at_waiting(now: u64) {
     c.look_at = ended + (ended - now) * REST;
 }
 
+/// The events that can drive the profiler: see [`crate::hardware`].
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod driven {
+    use super::{DEPTH, cpu};
+    use crate::{fiber, hardware};
+
+    /// The event of that name, and what the program calls it.
+    pub(super) fn event(name: &[u8]) -> Option<(usize, &'static [u8])> {
+        hardware::name_of(name)
+    }
+
+    pub(super) fn start(event: usize, hz: u64) -> bool {
+        hardware::follow_event(event, hz)
+    }
+
+    pub(super) fn stop() {
+        hardware::stop_event();
+    }
+
+    /// Add the stacks the event took, each for the events since the one
+    /// before it on its carrier.
+    pub(super) fn collect() {
+        let c = cpu();
+        fiber::each_sample_and_place(|s, at| {
+            let mut stack = [0; DEPTH];
+            if let Some(n) = s.read(&mut stack) {
+                let events = hardware::events_taken(at);
+                if events > 0 {
+                    c.samples += events;
+                    if c.stacks.add(&stack[..n], events as usize) == 0 {
+                        c.lost += events;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Only Linux has a counter interrupt the thread that reached it.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+mod driven {
+    pub(super) fn event(_: &[u8]) -> Option<(usize, &'static [u8])> {
+        None
+    }
+
+    pub(super) fn start(_: usize, _: u64) -> bool {
+        false
+    }
+
+    pub(super) fn stop() {}
+
+    pub(super) fn collect() {}
+}
+
+/// Have the next event of each carrier take its stack or, without `on`, none.
+fn arm(on: bool) {
+    fiber::each_sample(|s| {
+        if on {
+            s.ask();
+        } else {
+            s.disarm();
+        }
+    });
+}
+
+/// A look at every carrier is to come, which signals ask for: a counter that
+/// drives the profiler takes none meanwhile.
+fn make_way() {
+    if !cpu().event.is_empty() {
+        arm(false);
+    }
+}
+
 /// Add the samples the carriers have taken to the recording.
 fn collect() {
     let c = cpu();
+    if !c.event.is_empty() {
+        driven::collect();
+        return;
+    }
     fiber::each_sample(|s| {
         let mut stack = [0; DEPTH];
         if let Some(n) = s.read(&mut stack) {
@@ -439,6 +538,14 @@ pub(crate) fn stop() {
     if c.every != 0 {
         c.ran = sys::now() - c.started;
         c.every = 0;
+        let now = crate::hardware::read();
+        c.counted = core::array::from_fn(|i| now[i].zip(c.before[i]).map(|(now, before)| now.saturating_sub(before)));
+        if !c.event.is_empty() {
+            collect();
+            arm(false);
+            driven::stop();
+            c.event = b"";
+        }
     }
 }
 
@@ -452,6 +559,7 @@ pub(crate) fn restart() {
         c.stacks.clear();
         c.off.clear();
         (c.samples, c.lost, c.since, c.look_at) = (0, 0, 0, 0);
+        c.before = crate::hardware::read();
         c.started = sys::now();
         c.next = c.started + c.every;
     }
@@ -533,11 +641,36 @@ fn request(line: &[u8], out: &mut Text) {
             c.stacks.clear();
             c.off.clear();
             (c.samples, c.lost, c.ran, c.since, c.look_at) = (0, 0, 0, 0, 0);
-            c.wall = words.next() == Some(b"wall");
+            c.by = b"";
+            let (how, event) = (words.next(), words.next().unwrap_or(b""));
+            c.wall = how == Some(b"wall");
+            if how == Some(b"event") {
+                let Some((at, name)) = driven::event(event) else {
+                    out.push(
+                        b"!only Linux lets a counter of the processor take the stacks; without --event \
+                        a recording says the instructions and cycles of the whole, where the system tells them\n",
+                    );
+                    return;
+                };
+                if !driven::start(at, hz) {
+                    driven::stop();
+                    out.push(b"!");
+                    out.push(crate::hardware::why());
+                    out.push(b"\n");
+                    return;
+                }
+                (c.event, c.by) = (name, name);
+            }
+            c.before = crate::hardware::read();
             c.started = sys::now();
             c.every = 1_000_000_000 / hz;
             c.next = c.started;
-            out.push(if c.wall { b"ok wall\n" } else { b"ok\n" });
+            out.push(if c.wall { b"ok wall" } else { b"ok" });
+            if !c.by.is_empty() {
+                out.push(b" event ");
+                out.push(c.by);
+            }
+            out.push(b"\n");
         }
         (b"cpu", b"stop") => {
             if records_waiting() {
@@ -562,9 +695,12 @@ fn number(word: &[u8]) -> Option<u64> {
         .try_fold(0u64, |n, b| b.is_ascii_digit().then(|| n.saturating_mul(10).saturating_add(u64::from(b - b'0'))))
 }
 
-/// The recording: a line `cpu NANOS SAMPLES LOST`, then one for each stack:
-/// its count, and its frames, innermost first, after a tab each:
-/// `function` or `function file:line`.
+/// The recording: a line `cpu NANOS SAMPLES LOST`, with the name of the
+/// counter that drove it after them, if one did; then
+/// `counters INSTRUCTIONS CYCLES CACHE-MISSES BRANCH-MISSES`, 0 for what is not
+/// known, once it stopped; then a line for each stack: its count, and its
+/// frames, innermost first, after a tab each: `function` or
+/// `function file:line`.
 fn recording(out: &mut Text) {
     let c = cpu();
     out.push(b"cpu ");
@@ -573,9 +709,21 @@ fn recording(out: &mut Text) {
     out.int(c.samples);
     out.push(b" ");
     out.int(c.lost);
+    if !c.by.is_empty() {
+        out.push(b" ");
+        out.push(c.by);
+    }
     out.push(b"\n");
-    c.stacks.each(|_, stack, count, _| {
-        out.int(count as u64);
+    if c.every == 0 && c.counted.iter().any(Option::is_some) {
+        out.push(b"counters");
+        for n in c.counted {
+            out.push(b" ");
+            out.int(n.unwrap_or(0));
+        }
+        out.push(b"\n");
+    }
+    c.stacks.each(|_, stack, count, sum| {
+        out.int(if c.by.is_empty() { count } else { sum } as u64);
         frames_from(stack, out);
         out.push(b"\n");
     });
@@ -645,6 +793,7 @@ pub(crate) fn look_at_all() {
     if !sys::handle_profile(fiber::on_profile) {
         return;
     }
+    make_way();
     fiber::each_sample(|s| {
         s.read(&mut [0; DEPTH]);
     });
@@ -731,6 +880,7 @@ fn each_fiber(f: &mut dyn FnMut(usize, &[u8], &[usize])) -> usize {
     if sys::handle_profile(fiber::on_profile) {
         // A look taken before, by the flight recorder, is in the way. The
         // profiler, when it runs, loses the samples read here.
+        make_way();
         fiber::each_sample(|s| {
             s.read(&mut [0; DEPTH]);
         });

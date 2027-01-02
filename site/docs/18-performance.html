@@ -160,7 +160,17 @@ dovy profile cpu -- ./app input    # starts the program and records all of it</c
 <tr><td>What is all this memory, and what keeps it alive?</td><td><code>dovy profile heap</code>, twice, then <code>dovy profile diff</code> on the two recordings</td></tr>
 <tr><td>Which line of this function?</td><td><code>dovy profile show profile-4711.dovyrec --source .</code> prints the source with the weight of each line</td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
+<p>A recording also says what the processor counted meanwhile: <code>3.9 G instructions, 0.9 per cycle</code>. Few instructions per cycle mean that it waits, mostly for memory. On Linux, <code>--event</code> then finds the lines that make it wait:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy profile cpu --event cache-misses -- ./app input    # or branch-misses, instructions, cycles, page-faults</code></pre></div>
+<div class="table"><table>
+<tr><th>System</th><th>What the processor's counters give</th></tr>
+<tr><td>Linux</td><td>Instructions, cycles, cache misses and mispredicted branches, and <code>--event</code>.<details class="more"><summary>Read more</summary><ul><li>Ubuntu and some others close them to programs: <code>sudo sysctl kernel.perf_event_paranoid=2</code> opens them until the next start.</li><li>Most virtual machines and containers hide them, and <code>dovy</code> says so; <code>page-faults</code> works there too</li></ul></details></td></tr>
+<tr><td>macOS</td><td>Instructions and cycles, the system's work for the program included; none in a virtual machine</td></tr>
+<tr><td>Windows</td><td>Cycles</td></tr>
+</table></div>
 <p><code>dovy monitor 4711</code> shows the same live, in the terminal or with <code>--web</code> as a page.</p>
+</details>
 <h2 id="what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></h2>
 <p><code>--explain</code> writes, by source line, what the optimizer did and what it left: calls inlined, loops vectorized, and the checks, reference-count operations and allocations left inside loops, each with the reason.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun saxpy(a: f32, x: List&lt;f32&gt;, y: List&lt;f32&gt;): List&lt;f32&gt; {

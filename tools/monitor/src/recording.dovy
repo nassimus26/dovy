@@ -21,9 +21,49 @@ pub value Recording(
     pub lost: Int,
     pub hz: Int,
     pub stacks: List<Stack>,
+    // The counter of the processor that took the stacks, such as
+    // `cache-misses`, and then the samples are its events; empty for time.
+    pub event: String = "",
+    // What the processor counted meanwhile, or null where nothing is known.
+    pub counters: Counters? = null,
 ) {
     // The samples whose stacks are here.
     pub get kept: Int = samples - lost
+}
+
+// The processor's own counters over a recording; 0 for what the system does
+// not tell a program.
+pub value Counters(
+    pub instructions: Int,
+    pub cycles: Int,
+    pub cacheMisses: Int,
+    pub branchMisses: Int,
+) {
+    // In one line: `3.2 G instructions, 1.4 per cycle, 25.1 M cache misses`.
+    pub fun summary(): String {
+        var parts: List<String> = []
+        if instructions > 0 {
+            parts.add("${short(instructions)} instructions")
+        }
+        if cycles > 0 {
+            parts.add(
+                if instructions > 0 { "${tenth(f64(instructions) / f64(cycles))} per cycle" } else { "${short(cycles)} cycles" },
+            )
+        }
+        if cacheMisses > 0 {
+            parts.add("${short(cacheMisses)} cache misses")
+        }
+        if branchMisses > 0 {
+            parts.add("${short(branchMisses)} branch misses")
+        }
+        return parts.join(", ")
+    }
+}
+
+// A count with one decimal: `950`, `1.2 k`, `3.4 M`, `5.6 G`.
+pub fun short(n: Int): String {
+    let v = f64(n)
+    return if n < 1000 { "$n" } else if n < 1000000 { "${tenth(v / 1.0e3)} k" } else if n < 1000000000 { "${tenth(v / 1.0e6)} M" } else { "${tenth(v / 1.0e9)} G" }
 }
 
 pub const HEAD: String = "dovyrec 1"
@@ -36,8 +76,16 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
         return Err(ToolError("not a recording of the CPU profiler"))
     }
     var stacks: List<Stack> = []
+    var counters: Counters? = null
     for i in 1..<lines.count {
         let parts = lines[i].split("\t")
+        if parts[0].startsWith("counters ") {
+            let n = parts[0].split(" ").drop(1).map { it.toInt() ?? 0 }
+            if n.count >= 4 {
+                counters = Counters(n[0], n[1], n[2], n[3])
+            }
+            continue
+        }
         let count = parts[0].toInt() ?? continue
         let frames = framesOf(parts)
         if frames.count > 0 {
@@ -45,7 +93,15 @@ pub fun parseRecording(text: String, hz: Int): Result<Recording, any Error> {
         }
     }
     return Ok(
-        Recording(head[1].toInt() ?? 0, head[2].toInt() ?? 0, head[3].toInt() ?? 0, hz, stacks),
+        Recording(
+            head[1].toInt() ?? 0,
+            head[2].toInt() ?? 0,
+            head[3].toInt() ?? 0,
+            hz,
+            stacks,
+            event = if head.count > 4 { head[4] } else { "" },
+            counters = counters,
+        ),
     )
 }
 
@@ -290,7 +346,11 @@ pub value Graphs(
     pub lost: Int,
     pub hz: Int,
     pub graphs: List<Graph>,
+    pub counters: Counters? = null,
 )
+
+// `Cache misses` for `cache-misses`.
+pub fun eventTitle(event: String): String = "${event.take(1).upper()}${event.drop(1).replace("-", " ")}"
 
 pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
     let end = text.__find("\n", 0)
@@ -344,7 +404,14 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
             r.samples,
             r.lost,
             r.hz,
-            [Graph(if wall { "Every fiber" } else { "Processor time" }, "samples", r)],
+            [
+                if r.event.isEmpty {
+                    Graph(if wall { "Every fiber" } else { "Processor time" }, "samples", r)
+                } else {
+                    Graph(eventTitle(r.event), r.event, r)
+                },
+            ],
+            counters = r.counters,
         ),
     )
 }

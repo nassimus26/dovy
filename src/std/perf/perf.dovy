@@ -124,6 +124,83 @@ pub fun consume<T>(value: T) {
     let _ = value
 }
 
+// What the processor itself counted while a block ran: instructions, cycles,
+// misses of the last cache and mispredicted branches; null for what the
+// system does not tell a program. Linux tells all four, unless the machine is
+// virtual or its administrator closed them, macOS the first two, Windows the
+// cycles.
+pub value HardwareCounts(
+    pub instructions: Int? = null,
+    pub cycles: Int? = null,
+    pub cacheMisses: Int? = null,
+    pub branchMisses: Int? = null,
+) {
+    // Instructions in a cycle, or null where one of them is not known.
+    pub get perCycle: f64? {
+        let (done, passed) = (instructions ?? return null, cycles ?? return null)
+        return if passed > 0 { f64(done) / f64(passed) } else { null }
+    }
+
+    // These, less `of`, and never under 0: what timing the block cost.
+    internal fun less(of: HardwareCounts): HardwareCounts =
+        HardwareCounts(
+            lessOf(instructions, of.instructions),
+            lessOf(cycles, of.cycles),
+            lessOf(cacheMisses, of.cacheMisses),
+            lessOf(branchMisses, of.branchMisses),
+        )
+
+    internal fun joined(more: HardwareCounts): HardwareCounts =
+        HardwareCounts(
+            sumOf(instructions, more.instructions),
+            sumOf(cycles, more.cycles),
+            sumOf(cacheMisses, more.cacheMisses),
+            sumOf(branchMisses, more.branchMisses),
+        )
+
+    // The same for one of `runs` runs.
+    internal fun each(runs: Int): HardwareCounts {
+        let one = { n: Int? -> if n == null or runs == 0 { n } else { (n + runs / 2) / runs } }
+        return HardwareCounts(one(instructions), one(cycles), one(cacheMisses), one(branchMisses))
+    }
+}
+
+fun lessOf(a: Int?, b: Int?): Int? {
+    let left = (a ?? return null) - (b ?? return null)
+    return if left > 0 { left } else { 0 }
+}
+
+fun sumOf(a: Int?, b: Int?): Int? = if a == null or b == null { null } else { a + b }
+
+// What the processor counted so far, for the whole program and for the thread
+// that reads it (`hardware::text` of the runtime).
+value Reading(let all: HardwareCounts, let here: HardwareCounts, let thread: String) {
+    // What it counted since `earlier`: for this thread alone, where nothing
+    // else ran the block, and not for what the program's others did meanwhile.
+    internal fun since(earlier: Reading, alone: Bool): HardwareCounts =
+        if alone and thread == earlier.thread and here.cycles != null and earlier.here.cycles != null {
+            here.less(earlier.here)
+        } else {
+            all.less(earlier.all)
+        }
+}
+
+// The function of macOS that counts for one thread; no other system needs it.
+const THREAD_COUNTER: String = "thread_selfcounts"
+
+fun hardwareNow(): Reading {
+    let lines = __fs(84, THREAD_COUNTER, "").split("\n")
+    let counts = { n: List<String> ->
+        if n.count < 4 { HardwareCounts() } else { HardwareCounts(n[0].toInt(), n[1].toInt(), n[2].toInt(), n[3].toInt()) }
+    }
+    let here = (if lines.count > 1 { lines[1] } else { "" }).split(" ")
+    return Reading(counts(lines[0].split(" ")), counts(here.drop(1)), here[0])
+}
+
+// Why some of the processor's counters are not known here, or null when all
+// are.
+pub fun whyNotCounted(): String? = __fs(84, "", "").split("\n").drop(2).first
+
 // The times and costs of `runs` runs of a block, after `warmup` runs
 // that are not counted.
 pub value Measurement(
@@ -132,6 +209,8 @@ pub value Measurement(
     pub times: List<Duration>,
     // What all the runs cost together.
     pub costs: Costs,
+    // What the processor counted for one run.
+    pub hardware: HardwareCounts = HardwareCounts(),
 ) {
     pub get min: Duration = if times.isEmpty { Duration(0) } else { times[0] }
 
@@ -231,13 +310,39 @@ pub fun measure<T>(label: String = "", runs: Int = 100, warmup: Int = 10, body: 
     // within its capacity allocates nothing.
     var nanos: List<Int> = []
     nanos.reserve(runs)
+    let timing = timingCost(runs, 0)
+    let counted = hardwareNow()
     let before = costsNow(false)
     for _ in 0..<runs {
         let start = __monotonicNanos()
         body()
         nanos.add(__monotonicNanos() - start)
     }
-    return measured(label, runs, nanos, minus(costsNow(false).since(before), o))
+    let costs = minus(costsNow(false).since(before), o)
+    return measured(label, runs, nanos, costs, hardwareNow().since(counted, costs.fibersStarted == 0).less(timing))
+}
+
+// What the processor counts for timing `samples` runs, or as many batches of
+// `batch` runs, of a block that does nothing.
+fun timingCost(samples: Int, batch: Int): HardwareCounts {
+    let empty = { -> Unit }
+    var nanos: List<Int> = []
+    nanos.reserve(samples)
+    let counted = hardwareNow()
+    _ = costsNow(false)
+    for _ in 0..<samples {
+        let start = __monotonicNanos()
+        if batch == 0 {
+            empty()
+        } else {
+            for _ in 0..<batch {
+                empty()
+            }
+        }
+        nanos.add(__monotonicNanos() - start)
+    }
+    _ = costsNow(false)
+    return hardwareNow().since(counted, true)
 }
 
 // Runs `body` `runs` times as `measure` does, each time on a value of its own
@@ -261,16 +366,24 @@ pub fun measureEach<S, T>(
     var nanos: List<Int> = []
     nanos.reserve(runs)
     var costs = Costs()
+    // The last of a few: what runs for the first time costs more.
+    var timing = timingCost(1, 0)
+    for _ in 0..<8 {
+        timing = timingCost(1, 0)
+    }
+    var hardware = timing.less(timing)
     for _ in 0..<runs {
         let value = setup()
+        let counted = hardwareNow()
         let before = costsNow(false)
         let start = __monotonicNanos()
         body(value)
         nanos.add(__monotonicNanos() - start)
         costs = plus(costs, minus(costsNow(false).since(before), o))
+        hardware = hardware.joined(hardwareNow().since(counted, true).less(timing))
         cleanup(value)
     }
-    return measured(label, runs, nanos, costs)
+    return measured(label, runs, nanos, costs, hardware)
 }
 
 // Runs `body` for about `time`, after `warmup`, however short one run is:
@@ -295,6 +408,7 @@ pub fun measureFor<T>(
     let o = overhead(false)
     var nanos: List<Int> = []
     nanos.reserve(samples)
+    let counted = hardwareNow()
     let before = costsNow(false)
     let begun = __monotonicNanos()
     while nanos.count < samples and (nanos.isEmpty or __monotonicNanos() - begun < time.nanos) {
@@ -305,12 +419,14 @@ pub fun measureFor<T>(
         nanos.add((__monotonicNanos() - start) / batch)
     }
     let costs = minus(costsNow(false).since(before), o)
-    return measured(label, nanos.count * batch, nanos, costs)
+    let hardware = hardwareNow().since(counted, costs.fibersStarted == 0)
+    return measured(label, nanos.count * batch, nanos, costs, hardware.less(timingCost(nanos.count, batch)))
 }
 
 // Runs `body` `runs` times in all from `fibers` fibers at once: what a lock
 // or a shared cache costs under load. The time of a run includes its waits.
-// What the fibers themselves allocate is taken off.
+// What the fibers themselves allocate is taken off. The processor's counters
+// are not given: they would count the threads that look for work too.
 pub fun measureFibers<T>(
     fibers: Int,
     runs: Int = 1000,
@@ -329,7 +445,8 @@ pub fun measureFibers<T>(
     let o = costsNow(false).since(before)
     let start = costsNow(false)
     let nanos = fromFibers(fibers, each, { -> consume(body()) })
-    return measured(label, nanos.count, nanos, minus(costsNow(false).since(start), o))
+    let costs = minus(costsNow(false).since(start), o)
+    return measured(label, nanos.count, nanos, costs, HardwareCounts())
 }
 
 // The times of `each` runs of `body` in each of `fibers` fibers.
@@ -357,15 +474,18 @@ fun fromFibers(fibers: Int, each: Int, body: shared () -> Unit): List<Int> {
 }
 
 // The measurement of `nanos`, reported when `dovy bench` runs it.
-fun measured(label: String, runs: Int, nanos: List<Int>, costs: Costs): Measurement {
+fun measured(label: String, runs: Int, nanos: List<Int>, costs: Costs, hardware: HardwareCounts): Measurement {
     var times: List<Duration> = []
     for n in nanos.sorted() {
         times.add(Duration(n))
     }
-    let m = Measurement(runs, times, costs)
+    let m = Measurement(runs, times, costs, hardware.each(runs))
     if reporting.enabled {
         let name = label.replace("\t", " ").replace("\n", " ")
-        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}\t${m.times.count}\t${m.lockWaits}\t${m.lockWaitTime.nanos}\t${m.cycleTime.nanos}")
+        // -1 for what the system does not tell.
+        let h = m.hardware
+        let counted = [h.instructions, h.cycles, h.cacheMisses, h.branchMisses].map({ n -> "${n ?? -1}" }).join("\t")
+        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}\t${m.times.count}\t${m.lockWaits}\t${m.lockWaitTime.nanos}\t${m.cycleTime.nanos}\t$counted")
     }
     return m
 }

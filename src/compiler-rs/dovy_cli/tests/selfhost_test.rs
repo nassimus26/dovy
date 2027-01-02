@@ -419,29 +419,34 @@ impl Sides {
 fn bench_shape(text: &str) -> String {
     let mut out = String::new();
     for line in text.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
+        let cells = bench_cells(line);
         if line.starts_with("bench \"") {
             out.push_str(line);
-        } else if words.first() == Some(&"runs") || words.len() < 7 {
-            // The header's spacing follows the widths of the times.
-            out.push_str(&words.join(" "));
+        } else if cells.first() == Some(&"runs") || cells.len() < 8 {
+            // The header's spacing follows the widths of the times, and its
+            // last columns what the system tells.
+            out.push_str(&cells[..cells.len().min(7)].join(" "));
         } else {
-            // label, runs, then four times of two words, then two counts.
-            let label = words[..words.len() - 11].join(" ");
-            let n = words.len();
-            out.push_str(&format!("{label} {} {}", words[n - 11], words[n - 2]));
+            // label, runs, then four times, then two counts.
+            out.push_str(&format!("{} {} {}", cells[0], cells[1], cells[6]));
         }
         out.push('\n');
     }
     out
 }
 
+/// The cells of a line of `dovy bench`'s tables: two spaces or more are between
+/// two of them.
+fn bench_cells(line: &str) -> Vec<&str> {
+    line.split("  ").map(str::trim).filter(|c| !c.is_empty()).collect()
+}
+
 /// The bytes per run of each row of `dovy bench`'s tables, in order.
 fn bench_bytes(text: &str) -> Vec<u64> {
     text.lines()
-        .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .filter(|w| w.len() >= 12 && w.first() != Some(&"runs"))
-        .filter_map(|w| w[w.len() - 1].parse().ok())
+        .map(bench_cells)
+        .filter(|c| c.len() >= 8 && c.first() != Some(&"runs"))
+        .filter_map(|c| c[7].parse().ok())
         .collect()
 }
 
@@ -1483,6 +1488,19 @@ fn benchmarks_take_parameters_and_tests_are_profiled() {
         assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
     }
     assert_eq!(tables.matches("bench \"").count(), 5, "{tables}");
+    // What the processor counted, as both compilers' commands show it: the
+    // columns the system has, or none.
+    let (want, got) = sides.command("bench", "measured", &["emptying", "--dev", "--save", "counted"]);
+    for (side, out) in [(&sides.rust, want), (&sides.dovy, got)] {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let saved = std::fs::read_to_string(side.join("measured/target/bench/counted.tsv")).unwrap();
+        let fields: Vec<i64> = saved.lines().next().unwrap().split('\t').skip(15).map(|f| f.parse().unwrap()).collect();
+        assert_eq!(fields.len(), 4, "{saved}");
+        let names = ["instructions/run", "cycles/run", "cache misses/run", "branch misses/run"];
+        for (name, n) in names.iter().zip(&fields) {
+            assert_eq!(text.contains(name), *n >= 0, "{name}: {text}\n{saved}");
+        }
+    }
     let one = sides.bench("measured", &["sorting[size=10, order=up]", "--dev", "--forks", "3"]);
     assert!(bench_shape(&one).contains("sorted 60 ") && one.matches("bench \"").count() == 1, "{one}");
 

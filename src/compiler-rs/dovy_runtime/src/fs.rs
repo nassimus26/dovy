@@ -74,6 +74,9 @@ const RECORDED: i64 = 82;
 /// records itself (`perf.profile`, `runtime.profile`). The result is what
 /// the tool would read; it starts with `!` when it cannot be done.
 const ASK_OWN: i64 = 83;
+/// The processor's own counters, for `perf.measure` (19.14): what
+/// `hardware::text` writes, with the name of the system's function in `a`.
+const HARDWARE: i64 = 84;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -511,7 +514,7 @@ fn recorded(op: i64, flags: i64) -> Recorded {
     match op {
         READ | ENV if flags & SECRET != 0 => Recorded::Input(crate::record::SECRET, true),
         ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED
-        | ASK_OWN => Recorded::Input(SYSTEM, true),
+        | ASK_OWN | HARDWARE => Recorded::Input(SYSTEM, true),
         HUGE_PAGES => Recorded::Input(SYSTEM, false),
         TARGET => Recorded::Computed,
         _ if crate::crypto::owns(op) => {
@@ -742,6 +745,10 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             }
             job.push(&digits);
         }
+    } else if op == HARDWARE {
+        let mut text = crate::diag::Text::new();
+        crate::hardware::text(a, &mut text);
+        job.push(text.bytes());
     } else if op == RECORDED {
         let after = a.iter().fold(0u64, |n, b| n.wrapping_mul(10).wrapping_add(u64::from(b.wrapping_sub(b'0'))));
         let mut text = crate::diag::Text::new();

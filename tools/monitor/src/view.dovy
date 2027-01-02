@@ -194,10 +194,14 @@ fun summary(all: Graphs): String {
         "locks"  -> ["Locks and waits", "${all.samples} waits in $time"]
         "wall"   -> ["Wall time", "${all.samples} samples in $time, ${all.hz} a second"]
         "flight" -> ["Flight recorder", "${all.samples} samples in $time, ${all.hz} a second"]
-        else     -> ["Processor time", "${all.samples} samples in $time, ${all.hz} a second"]
+        else     -> if all.graphs[0].unit == "samples" { ["Processor time", "${all.samples} samples in $time, ${all.hz} a second"] } else { [all.graphs[0].name, "${all.samples} in $time"] }
     }
     if all.lost > 0 {
         parts.add("${all.lost} of them without room for their stacks")
+    }
+    let counted = all.counters?.summary() ?? ""
+    if not counted.isEmpty {
+        parts.add(counted)
     }
     let build = all.build.split("/")
     if build.count == 3 {
