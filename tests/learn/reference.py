@@ -415,6 +415,66 @@ def cluster():
     return out
 
 
+@topic
+def preprocess():
+    from sklearn import preprocessing as p, impute as im, compose, feature_selection as f, linear_model as lm, tree
+    x, y = data(24, 3, 41)
+    new, _ = data(5, 3, 42)
+    out = {"X": x, "Y": y, "NEW": new}
+    def both(name, m, back=True):
+        m.fit(x)
+        out[name] = np.concatenate([np.ravel(m.transform(x)), np.ravel(m.transform(new))])
+        if back:
+            out[name + "_BACK"] = m.inverse_transform(m.transform(x))
+    both("MIN_MAX", p.MinMaxScaler((-1, 2)))
+    both("MAX_ABS", p.MaxAbsScaler())
+    both("ROBUST", p.RobustScaler())
+    both("ROBUST_WIDE", p.RobustScaler(with_centering=False, quantile_range=(10.0, 80.0)))
+    for name in ["l1", "l2", "max"]:
+        both("NORM_" + name.upper(), p.Normalizer(norm=name), back=False)
+    both("POLY", p.PolynomialFeatures(3), back=False)
+    both("CROSS", p.PolynomialFeatures(2, interaction_only=True, include_bias=False), back=False)
+    for name in ["uniform", "quantile", "kmeans"]:
+        both("BINS_" + name.upper(), p.KBinsDiscretizer(4, encode="ordinal", strategy=name), back=False)
+    both("BINS_HOT", p.KBinsDiscretizer(3, encode="onehot-dense"), back=False)
+    # 9 quantiles, so that their ranks are exact in floating point.
+    both("QUANTILE", p.QuantileTransformer(n_quantiles=9))
+    both("QUANTILE_NORMAL", p.QuantileTransformer(n_quantiles=24, output_distribution="normal"))
+    both("POWER", p.PowerTransformer())
+    out["POWER_LAMBDAS"] = p.PowerTransformer().fit(x).lambdas_
+    plus = np.abs(x) + 0.5
+    m = p.PowerTransformer("box-cox", standardize=False).fit(plus)
+    out["BOX_COX"], out["BOX_COX_LAMBDAS"] = m.transform(plus), m.lambdas_
+    holes = x.copy()
+    holes[::5, 0] = np.nan
+    holes[2::6, 2] = np.nan
+    holes[10, 1] = np.nan
+    out["HOLES"] = holes
+    out["FILL_MEAN"] = im.SimpleImputer(add_indicator=True).fit_transform(holes)
+    out["FILL_MEDIAN"] = im.SimpleImputer(strategy="median").fit_transform(holes)
+    out["FILL_NEAR"] = im.KNNImputer(n_neighbors=3).fit_transform(holes)
+    out["FILL_NEAR_WEIGHTED"] = im.KNNImputer(n_neighbors=4, weights="distance").fit_transform(holes)
+    c = compose.ColumnTransformer([("a", p.StandardScaler(), [0, 2]), ("b", p.KBinsDiscretizer(3, encode="ordinal"), [1])], remainder="passthrough")
+    out["COLUMNS"] = c.fit_transform(np.hstack([x, x[:, :1]]))
+    s = f.f_classif(x, y)
+    out["F_CLASS"], out["F_CLASS_P"] = s
+    out["CHI2"], out["CHI2_P"] = f.chi2(plus, y)
+    t = x[:, 0] * 2 + x[:, 1]
+    t = np.round(t + np.round(np.random.RandomState(5).normal(size=24), 6), 6)
+    out["T"] = t
+    out["F_LINE"], out["F_LINE_P"] = f.f_regression(x, t)
+    out["INFO_CLASS"] = f.mutual_info_classif(x, y, random_state=0)
+    # With 2 or 3 neighbours, scikit-learn counts one sample whose distance
+    # is the limit itself, from rounding; with 5, none is that close.
+    out["INFO_LINE"] = f.mutual_info_regression(x, t, n_neighbors=5, random_state=0)
+    out["BEST"] = f.SelectKBest(f.f_regression, k=2).fit(x, t).get_support(True)
+    out["PERCENT"] = f.SelectPercentile(f.f_classif, percentile=40).fit(x, y).get_support(True)
+    r = f.RFE(lm.LinearRegression(), n_features_to_select=1).fit(x, t)
+    out["RANKING"] = r.ranking_
+    out["FROM_MODEL"] = f.SelectFromModel(lm.LinearRegression()).fit(x, t).get_support(True)
+    return out
+
+
 if __name__ == "__main__":
     import sklearn
     if not sklearn.__version__.startswith("1.10"):

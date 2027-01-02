@@ -31,6 +31,9 @@ pub trait Transformer {
         fit(x)
         return transform(x)
     }
+    // `fit` for a transformer that also learns from the targets, as a
+    // choice of features does; the others do without them.
+    fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) { fit(x) }
 }
 
 // A model of targets from samples.
@@ -78,7 +81,8 @@ pub class Pipeline(pub steps: List<any Transformer>, pub model: any Estimator) :
     pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
         var z = x
         for s in steps {
-            z = s.fitTransform(z)
+            s.fitTargets(z, y)
+            z = s.transform(z)
         }
         model.fit(z, y)
     }
