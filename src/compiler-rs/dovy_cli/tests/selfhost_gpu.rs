@@ -367,7 +367,9 @@ fn the_dovy_compiler_says_what_this_one_says_of_a_vendors_source() {
             assert_eq!(ran("d"), ran("r"), "{sources}");
         } else {
             // The words each compiler gives clang are in a folder of its own.
-            assert_eq!(text(&got.stderr), text(&want.stderr), "{sources}");
+            // On Windows, Dovy joins a path with `/` and Rust with `\`.
+            let said = |out: &std::process::Output| text(&out.stderr).replace('\\', "/");
+            assert_eq!(said(&got), said(&want), "{sources}");
         }
     }
 }
