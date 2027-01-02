@@ -20,6 +20,7 @@ usage:
   dovy monitor PID --web [--port N] the same as a page, for this machine only
   dovy profile cpu PID [--for 30s] [--hz 99] [-o NAME.dovyrec]
                                     record where the processor's time goes
+                                    (with --wall, where it waits too)
   dovy profile wall PID [--for 30s] [--hz 10] [-o NAME.dovyrec]
                                     record where every fiber is, waiting ones too
   dovy profile locks PID [--for 30s] [-o NAME.html]
@@ -226,18 +227,21 @@ value Plan(
 
     pub get start: String = match kind {
         "cpu"    -> "cpu start $hz"
+        "wall"   -> "cpu start $hz wall"
         "locks"  -> "waits start"
         else     -> if all { "memory start 1" } else { "memory start" }
     }
 }
 
-fun planOf(kind: String, a: Args): Result<Plan, any Error> {
-    let wall = kind == "wall"
+fun planOf(what: String, a: Args): Result<Plan, any Error> {
+    // `cpu --wall` is `wall` as often as the processor is looked at.
+    let kind = if what == "cpu" and a.has("--wall") { "wall" } else { what }
+    let wall = what == "wall"
     let time = a.options.get("--for")
     return Ok(
         Plan(
             kind,
-            numberOf(a, "--hz", if wall { 10 } else { 99 }, if wall { 100 } else { 10000 })?,
+            numberOf(a, "--hz", if wall { 10 } else { 99 }, if kind == "wall" { 1000 } else { 10000 })?,
             a.has("--all"),
             if time == null { null } else { timeOf(time)? },
             numberOf(a, "--top", 15, 100000)?,
@@ -247,7 +251,7 @@ fun planOf(kind: String, a: Args): Result<Plan, any Error> {
     )
 }
 
-const FLAGS: List<String> = ["--all", "--quiet"]
+const FLAGS: List<String> = ["--all", "--quiet", "--wall"]
 const VALUED: List<String> = ["--for", "--hz", "-o", "--top", "--format", "--against"]
 
 fun isKind(what: String): Bool = ["cpu", "wall", "locks", "memory", "heap"].contains(what)
@@ -258,12 +262,21 @@ fun buildOf(program: Attached): Result<String, any Error> {
     return Ok("${b.profile}/${b.backend}/${b.version}")
 }
 
+// Has the program record what `p` says.
+fun begin(p: Plan, program: Attached): Result<Unit, any Error> {
+    let answer = program.ask(p.start)?
+    if p.kind == "wall" and not answer.contains("wall") {
+        program.ask("cpu stop")?
+        return Err(ToolError("process ${program.pid} was built with a Dovy that does not record the fibers that wait"))
+    }
+    return Ok(Unit)
+}
+
 // Takes what was recorded from the program, as the text of a `.dovyrec`
-// file. For `wall`, `looks` are the stacks seen in `nanos`.
-fun collect(p: Plan, program: Attached, build: String, looks: List<String>, nanos: Int): Result<String, any Error> {
+// file.
+fun collect(p: Plan, program: Attached, build: String): Result<String, any Error> {
     let text = match p.kind {
-        "wall" -> wallText(looks, nanos)
-        "cpu"  -> {
+        "cpu" | "wall" -> {
             program.ask("cpu stop")?
             program.ask("cpu read")?
         }
@@ -394,13 +407,10 @@ fun launch(args: List<String>): Result<Int, any Error> {
         }
     }
     let build = buildOf(program)?
-    if p.kind != "wall" {
-        program.ask(p.start)?
-    }
+    begin(p, program)?
     printError("recording ${command[0]} ($build), process ${child.id}")
     program.ask("go")?
     let start = Instant.now()
-    var looks: List<String> = []
     var lost: String? = null
     while true {
         let state = program.ask("state")
@@ -418,30 +428,12 @@ fun launch(args: List<String>): Result<Int, any Error> {
         if stop.asked() or (time != null and passed >= time) {
             break
         }
-        if p.kind == "wall" {
-            match program.ask("stacks") {
-                Ok(text) -> looks.add(text)
-                Err(_)   -> continue
-            }
-            let next = Duration(looks.count * 1000000000 / p.hz) - (Instant.now() - start)
-            sleep(if next.nanos > 0 { min(next, ASK_EVERY) } else { 0ms })
-            // The looks are as far from each other as asked, the questions
-            // whether it still runs closer.
-            while Instant.now() - start < Duration(looks.count * 1000000000 / p.hz) {
-                if stop.asked() or (program.ask("state").ok() ?? "").startsWith("runs") == false {
-                    break
-                }
-                sleep(min(ASK_EVERY, Duration(looks.count * 1000000000 / p.hz) - (Instant.now() - start)))
-            }
-        } else {
-            sleep(if time != null { min(ASK_EVERY, time - passed) } else { ASK_EVERY })
-        }
+        sleep(if time != null { min(ASK_EVERY, time - passed) } else { ASK_EVERY })
     }
-    let span = (Instant.now() - start).nanos
     let text: Result<String, any Error> = if lost != null {
         Err(ToolError(lost ?? ""))
     } else {
-        collect(p, program, build, looks, span)
+        collect(p, program, build)
     }
     // The program goes on from here, or ends.
     program.close()
@@ -507,25 +499,12 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         let time = if atOnce { 0ms } else { p.time ?? 30s }
         let program = attach(pid)?
         let build = buildOf(program)?
-        if what != "wall" and not atOnce {
-            program.ask(p.start)?
+        if not atOnce {
+            begin(p, program)?
         }
         print(if atOnce { "reading the heap of process $pid" } else { "recording process $pid for ${brief(time.nanos)}" })
-        let start = Instant.now()
-        var looks: List<String> = []
-        if what == "wall" {
-            while Instant.now() - start < time {
-                looks.add(program.ask("stacks")?)
-                // From one look to the next, however long a look takes.
-                let next = Duration(looks.count * 1000000000 / p.hz) - (Instant.now() - start)
-                if next.nanos > 0 {
-                    sleep(next)
-                }
-            }
-        } else {
-            sleep(time)
-        }
-        let text = collect(p, program, build, looks, (Instant.now() - start).nanos)?
+        sleep(time)
+        let text = collect(p, program, build)?
         program.close()
         return keep(p, text, "$pid")
     }

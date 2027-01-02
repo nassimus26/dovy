@@ -279,9 +279,30 @@ struct Cpu {
     samples: u64,
     lost: u64,
     stacks: Stacks,
+    /// The fibers that do not run are looked at too, as often as that takes
+    /// little of the time: a stack is where the name of what its fiber waits
+    /// for is, how long that is, and its addresses; its sum is how many
+    /// samples it stands for.
+    wall: bool,
+    off: Stacks,
+    /// The samples since the last look at them, and when the next may be.
+    since: u64,
+    look_at: u64,
 }
 
-static mut CPU: Cpu = Cpu { every: 0, next: 0, started: 0, ran: 0, samples: 0, lost: 0, stacks: Stacks::new() };
+static mut CPU: Cpu = Cpu {
+    every: 0,
+    next: 0,
+    started: 0,
+    ran: 0,
+    samples: 0,
+    lost: 0,
+    stacks: Stacks::new(),
+    wall: false,
+    off: Stacks::new(),
+    since: 0,
+    look_at: 0,
+};
 
 /// The recording.
 fn cpu() -> &'static mut Cpu {
@@ -333,6 +354,37 @@ pub(crate) fn tick() {
     c.next = (c.next + c.every).max(sys::now());
     collect();
     fiber::interrupt_carriers(true);
+    if c.wall {
+        c.since += 1;
+        let now = sys::now();
+        if now >= c.look_at {
+            look_at_waiting(now);
+        }
+    }
+}
+
+/// Add the stack of every fiber that waits, for all the samples since they
+/// were last added.
+fn look_at_waiting(now: u64) {
+    /// Between two looks passes this many times what one takes.
+    const REST: u64 = 20;
+    let c = cpu();
+    let weight = core::mem::take(&mut c.since);
+    if weight == 0 {
+        return;
+    }
+    fiber::each_parked(&mut |_, state, frames, _| {
+        let mut stack = [0; DEPTH];
+        (stack[0], stack[1]) = (state.as_ptr() as usize, state.len());
+        let n = frames.len().min(DEPTH - 2);
+        stack[2..n + 2].copy_from_slice(&frames[..n]);
+        c.samples += weight;
+        if c.off.add(&stack[..n + 2], weight as usize) == 0 {
+            c.lost += weight;
+        }
+    });
+    let ended = sys::now();
+    c.look_at = ended + (ended - now) * REST;
 }
 
 /// Add the samples the carriers have taken to the recording.
@@ -376,7 +428,8 @@ pub(crate) fn restart() {
             s.read(&mut [0; DEPTH]);
         });
         c.stacks.clear();
-        (c.samples, c.lost) = (0, 0);
+        c.off.clear();
+        (c.samples, c.lost, c.since, c.look_at) = (0, 0, 0, 0);
         c.started = sys::now();
         c.next = c.started + c.every;
     }
@@ -450,13 +503,18 @@ fn request(line: &[u8], out: &mut Text) {
             });
             let c = cpu();
             c.stacks.clear();
-            (c.samples, c.lost, c.ran) = (0, 0, 0);
+            c.off.clear();
+            (c.samples, c.lost, c.ran, c.since, c.look_at) = (0, 0, 0, 0, 0);
+            c.wall = words.next() == Some(b"wall");
             c.started = sys::now();
             c.every = 1_000_000_000 / hz;
             c.next = c.started;
-            out.push(b"ok\n");
+            out.push(if c.wall { b"ok wall\n" } else { b"ok\n" });
         }
         (b"cpu", b"stop") => {
+            if records_waiting() {
+                look_at_waiting(sys::now());
+            }
             stop();
             collect();
             out.push(b"ok\n");
@@ -493,6 +551,21 @@ fn recording(out: &mut Text) {
         frames_from(stack, out);
         out.push(b"\n");
     });
+    c.off.each(|_, stack, _, sum| {
+        out.int(sum as u64);
+        out.push(b"\t(");
+        // SAFETY: the names of the states are constants of the runtime.
+        out.push(unsafe { core::slice::from_raw_parts(stack[0] as *const u8, stack[1]) });
+        out.push(b")");
+        frames_of(&stack[2..], out);
+        out.push(b"\n");
+    });
+}
+
+/// Whether the fibers that wait are being recorded.
+fn records_waiting() -> bool {
+    let c = cpu();
+    c.every != 0 && c.wall
 }
 
 /// Write the frames of `stack`, whose first address is an interrupted one:
