@@ -502,6 +502,9 @@ mod os {
                     // `dovy dap` starts its programs so: one that only
                     // computes may never poll, and would not answer.
                     start_thread();
+                    if asked == Some(b"start") {
+                        begun();
+                    }
                 }
             }
         }
@@ -565,6 +568,23 @@ mod os {
 
     /// Somebody waits for the thread: it starts to listen at once.
     static HURRY: AtomicBool = AtomicBool::new(false);
+
+    /// The thread has begun to answer.
+    static SERVES: AtomicBool = AtomicBool::new(false);
+
+    /// Wait for the thread to answer, a tenth of a second at most: lldb
+    /// counts a breakpoint twice that is hit while a thread begins, and the
+    /// step after it goes nowhere.
+    #[cold]
+    fn begun() {
+        HURRY.store(true, Ordering::SeqCst);
+        for _ in 0..1_000 {
+            if SERVES.load(Ordering::SeqCst) || STATE.load(Ordering::SeqCst) == 3 {
+                break;
+            }
+            sys::pause(100_000);
+        }
+    }
 
     /// What it takes to listen on Windows is loaded by the thread, for a
     /// program that runs longer than most commands do.
@@ -765,6 +785,7 @@ mod os {
         if cfg!(windows) || HELD.load(Ordering::SeqCst) != FREE {
             fds[1].fd = open_socket();
         }
+        SERVES.store(true, Ordering::SeqCst);
         loop {
             // SAFETY: `fds` holds the descriptors counted; one of -1 is
             // left out.
