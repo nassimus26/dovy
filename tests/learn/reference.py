@@ -278,6 +278,78 @@ def select():
     return out
 
 
+@topic
+def ensembles():
+    from sklearn import ensemble as e, tree, linear_model as lm, naive_bayes as nb, multiclass as mc, svm, neighbors as ng
+    x, y = data(60, 4, 12, spread=1.4)
+    two = y < 2
+    xr, yr = line(60, 4, 13)
+    out = {"X": x, "Y": y, "XT": x[two], "YT": y[two], "XR": xr, "YR": yr}
+    m = tree.DecisionTreeClassifier(max_depth=3, random_state=0).fit(x, y)
+    out["TREE_GAINS"] = m.feature_importances_
+    m = tree.DecisionTreeClassifier(max_depth=3, criterion="entropy", random_state=0).fit(x, y)
+    out["ENTROPY"], out["ENTROPY_GAINS"] = m.predict_proba(x), m.feature_importances_
+    rare = np.concatenate([np.where(y == 0)[0], np.where(y == 1)[0][:6]])
+    m = tree.DecisionTreeClassifier(max_depth=2, class_weight="balanced", random_state=0).fit(x[rare], y[rare])
+    out["RARE"], out["RARE_TREE"] = rare, m.predict_proba(x[rare])
+    m = tree.DecisionTreeRegressor(max_depth=3, random_state=0).fit(xr, yr)
+    out["REGRESSION_GAINS"] = m.feature_importances_
+    m = e.GradientBoostingRegressor(n_estimators=30, max_depth=2, random_state=0).fit(xr, yr)
+    out["BOOST_R"] = m.predict(xr)
+    # Larger leaves, so that no two features cut a node the same way.
+    m = e.GradientBoostingRegressor(n_estimators=30, max_depth=2, min_samples_leaf=8, random_state=0).fit(xr, yr)
+    out["BOOST_R_GAINS"] = m.feature_importances_
+    m = e.GradientBoostingRegressor(n_estimators=30, max_depth=2, loss="huber", alpha=0.7, random_state=0).fit(xr[:, :1], yr)
+    out["BOOST_HUBER"] = m.predict(xr[:, :1])
+    # One feature: the signs of errors tie splits of different features,
+    # and scikit-learn then picks one at random.
+    m = e.GradientBoostingRegressor(n_estimators=30, max_depth=2, loss="absolute_error", random_state=0).fit(xr[:, :1], yr)
+    out["BOOST_ABSOLUTE"] = m.predict(xr[:, :1])
+    m = e.GradientBoostingRegressor(n_estimators=30, max_depth=2, loss="quantile", alpha=0.8, random_state=0).fit(xr[:, :1], yr)
+    out["BOOST_QUANTILE"] = m.predict(xr[:, :1])
+    m = e.GradientBoostingClassifier(n_estimators=20, max_depth=2, random_state=0).fit(x, y)
+    out["BOOST_C"] = m.predict_proba(x)
+    m = e.GradientBoostingClassifier(n_estimators=20, max_depth=2, learning_rate=0.3, random_state=0).fit(x[two], y[two])
+    out["BOOST_TWO"] = m.decision_function(x[two])
+    m = e.HistGradientBoostingRegressor(max_iter=25, min_samples_leaf=5, max_leaf_nodes=6).fit(xr, yr)
+    out["HIST_R"] = m.predict(xr)
+    holes = xr.copy()
+    holes[::7, 0] = np.nan
+    holes[3::11, 2] = np.nan
+    m = e.HistGradientBoostingRegressor(max_iter=25, min_samples_leaf=5, l2_regularization=0.5).fit(holes, yr)
+    out["HOLES"], out["HIST_HOLES"] = holes, m.predict(holes)
+    m = e.HistGradientBoostingClassifier(max_iter=15, min_samples_leaf=8, max_depth=3).fit(x, y)
+    out["HIST_C"] = m.predict_proba(x)
+    m = e.HistGradientBoostingClassifier(max_iter=15, min_samples_leaf=5).fit(x[two], y[two])
+    out["HIST_TWO"] = m.decision_function(x[two])
+    # Too many numbers to write down: both sides compute them.
+    i = np.arange(700)
+    wide = np.stack([(i * 7919 % 701) / 701.0, (i * 104729 % 1009) / 1009.0], axis=1)
+    yw = wide[:, 0] * wide[:, 0] + wide[:, 1]
+    m = e.HistGradientBoostingRegressor(max_iter=10).fit(wide, yw)
+    out["BINNED"] = m.predict(wide[:10])
+    m = e.AdaBoostClassifier(n_estimators=12, random_state=0).fit(x, y)
+    out["ADA"], out["ADA_WEIGHTS"], out["ADA_CHANCES"] = m.decision_function(x), m.estimator_weights_, m.predict_proba(x)
+    m = e.AdaBoostClassifier(n_estimators=12, random_state=0).fit(x[two], y[two])
+    out["ADA_TWO"], out["ADA_TWO_CHANCES"] = m.decision_function(x[two]), m.predict_proba(x[two])
+    parts = [("a", nb.GaussianNB()), ("b", ng.KNeighborsClassifier(3)), ("c", svm.SVC())]
+    out["HARD"] = e.VotingClassifier(parts).fit(x, y).predict(x)
+    m = e.VotingClassifier(parts[:2], voting="soft", weights=[2, 1]).fit(x, y)
+    out["SOFT"] = m.predict_proba(x)
+    numbers = [("a", lm.Ridge()), ("b", ng.KNeighborsRegressor(3))]
+    out["MEAN"] = e.VotingRegressor(numbers).fit(xr, yr).predict(xr)
+    m = e.StackingClassifier(parts, final_estimator=nb.GaussianNB()).fit(x, y)
+    out["STACK"] = m.predict_proba(x)
+    m = e.StackingClassifier(parts[:2], final_estimator=nb.GaussianNB(), passthrough=True).fit(x[two], y[two])
+    out["STACK_TWO"] = m.predict_proba(x[two])
+    out["STACK_R"] = e.StackingRegressor(numbers, final_estimator=lm.RidgeCV()).fit(xr, yr).predict(xr)
+    m = mc.OneVsRestClassifier(svm.SVC(tol=1e-8)).fit(x, y)
+    out["REST"], out["REST_SAID"] = m.decision_function(x), m.predict(x)
+    m = mc.OneVsOneClassifier(nb.GaussianNB()).fit(x, y)
+    out["ONE"], out["ONE_SAID"] = m.decision_function(x), m.predict(x)
+    return out
+
+
 if __name__ == "__main__":
     import sklearn
     if not sklearn.__version__.startswith("1.10"):

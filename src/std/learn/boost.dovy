@@ -1,0 +1,931 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Boosted trees: gradient boosting over exact splits, as scikit-learn's
+// `GradientBoostingClassifier` and `GradientBoostingRegressor`, over
+// binned features, as `HistGradientBoostingClassifier` and
+// `HistGradientBoostingRegressor` (much quicker past ten thousand
+// samples, and features may be missing), and AdaBoost.
+
+import tensor.{Tensor, tensor}
+
+// What a boosted regression lowers.
+pub enum RegressionLoss {
+    SquaredError
+    // Less moved by samples far off: predicts the median.
+    AbsoluteError
+    // Squared for the share `alpha` of the samples nearest, absolute for
+    // the others.
+    Huber(alpha: f64)
+    // Predicts the value below which a share `alpha` of the targets lie.
+    Quantile(alpha: f64)
+}
+
+// The smallest of `values` that at least `share` of them do not exceed.
+internal fun quantileOf(values: List<f64>, share: f64): f64 {
+    let at = Int((share * f64(values.count) - 1e-9).ceil()) - 1
+    return sortedFloats(values)[if at < 0 { 0 } else if at >= values.count { values.count - 1 } else { at }]
+}
+
+// The rows a stage is fitted on: all, or `share` of them without repeats.
+internal fun stageRows(n: Int, share: f64, random: inout Random): List<Int> {
+    if share >= 1.0 {
+        return allRows(n)
+    }
+    let count = Int(share * f64(n))
+    return random.permutation(n).slice(0, if count < 1 { 1 } else { count }).sortedBy { it }
+}
+
+// Trees added one by one, each fitted on what the ones before it leave.
+pub class GradientBoostingRegressor(pub trees: AtLeastOne = 100, pub learningRate: f64 = 0.1, pub maxDepth: Int? = 3, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub subsample: Share = 1.0, pub maxFeatures: Int = 0, pub loss: RegressionLoss = RegressionLoss.SquaredError, pub seed: Int = 0) : Estimator {
+    internal var stages: List<Tree> = []
+    // The prediction before any tree.
+    pub var base: f64 = 0.0
+    // The training loss after each tree.
+    pub var trainScore: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "GradientBoostingRegressor")
+        let t = targets(y, n, "GradientBoostingRegressor")
+        let share = match loss {
+            RegressionLoss.Quantile(alpha) -> alpha
+            else -> 0.5
+        }
+        let near = match loss {
+            RegressionLoss.Huber(alpha) -> alpha
+            else -> -1.0
+        }
+        let squared = loss == RegressionLoss.SquaredError
+        base = if squared { meanAndDeviation(t).0 } else { percentile(t, 100.0 * share) }
+        var random = Random(seed = seed)
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, false, 1)
+        var raw = repeatedF(base, n)
+        stages = []
+        trainScore = []
+        for _ in 0..<trees {
+            let off = allRows(n).map { t[it] - raw[it] }
+            let limit = if near < 0.0 { 0.0 } else { quantileOf(off.map { it.abs() }, near) }
+            let rest = off.map { if squared { it } else if near >= 0.0 { within(it, -limit, limit) } else if it >= 0.0 { share } else { share - 1.0 } }
+            let picked = stageRows(n, subsample, &random)
+            let tree = grow(v, d, rest, picked, g, &random)
+            if not squared {
+                // The leaves predict the quantile of what is left, not the
+                // mean of its signs.
+                var inLeaf: Map<Int, List<f64>> = [:]
+                for r in picked {
+                    let leaf = tree.leafOf(v, r, d)
+                    var of = inLeaf[leaf] ?? []
+                    of.add(t[r] - raw[r])
+                    inLeaf[leaf] = of
+                }
+                for (leaf, of) in inLeaf {
+                    var middle = quantileOf(of, share)
+                    if near >= 0.0 {
+                        middle += meanAndDeviation(of.map { within(it - middle, -limit, limit) }).0
+                    }
+                    tree.value[leaf] = middle
+                }
+            }
+            var total = 0.0
+            for i in 0..<n {
+                raw[i] += learningRate * tree.value[tree.leafOf(v, i, d)]
+                let e = t[i] - raw[i]
+                total += if squared { e * e } else if near >= 0.0 { if e.abs() <= limit { e * e / 2.0 } else { limit * (e.abs() - limit / 2.0) } } else if e >= 0.0 { share * e } else { (share - 1.0) * e }
+            }
+            trainScore.add(total / f64(n))
+            stages.add(tree)
+        }
+    }
+
+    pub get featureImportances: List<f64> = stageGains(stages)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "GradientBoostingRegressor")
+        return tensor(boosted(stages, v, n, d, [base], learningRate), [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// `base` plus the trees' values times `rate`: one column per base, the
+// trees taking the columns in turn.
+internal fun boosted(stages: List<Tree>, v: List<f64>, n: Int, d: Int, base: List<f64>, rate: f64): List<f64> {
+    if stages.count > 0 and stages[0].gains.count != d {
+        fail("fitted on ${stages[0].gains.count} features, given ${d}")
+    }
+    let k = base.count
+    var out: List<f64> = []
+    out.reserve(n * k)
+    for _ in 0..<n {
+        out.addAll(base)
+    }
+    for (s, tree) in stages.indexed() {
+        for r in 0..<n {
+            out[r * k + s % k] += rate * tree.value[tree.leafOf(v, r, d)]
+        }
+    }
+    return out
+}
+
+internal fun stageGains(stages: List<Tree>): List<f64> {
+    if stages.count == 0 {
+        return []
+    }
+    var sum = repeatedF(0.0, stages[0].gains.count)
+    for t in stages {
+        for j in 0..<sum.count {
+            sum[j] += t.gains[j]
+        }
+    }
+    return asShares(sum)
+}
+
+// Probabilities from scores: a sigmoid of one column, or a softmax.
+internal fun chancesOf(raw: List<f64>, n: Int, k: Int): List<f64> {
+    var out: List<f64> = []
+    for r in 0..<n {
+        if k == 1 {
+            let p = sigmoid(raw[r])
+            out.add(1.0 - p)
+            out.add(p)
+        } else {
+            let row = raw.slice(r * k, r * k + k)
+            let total = logSumExp(row)
+            for v in row {
+                out.add((v - total).exp())
+            }
+        }
+    }
+    return out
+}
+
+// The scores before any tree: the logarithm of the classes' shares, or of
+// the odds of the second of two.
+internal fun baseScores(codes: List<f64>, k: Int): List<f64> {
+    var counts = repeatedF(0.0, k)
+    for c in codes {
+        counts[Int(c)] += 1.0
+    }
+    if k == 2 {
+        return [(counts[1] / counts[0]).log()]
+    }
+    let logs = counts.map { (it / f64(codes.count)).log() }
+    let mean = meanAndDeviation(logs).0
+    return logs.map { it - mean }
+}
+
+// As `GradientBoostingRegressor` for classes, lowering the log loss: one
+// tree per stage for two classes, one per class for more.
+pub class GradientBoostingClassifier(pub trees: AtLeastOne = 100, pub learningRate: f64 = 0.1, pub maxDepth: Int? = 3, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub subsample: Share = 1.0, pub maxFeatures: Int = 0, pub seed: Int = 0) : Probabilistic, Scored {
+    pub var classes: List<Int> = []
+    internal var stages: List<Tree> = []
+    internal var base: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "GradientBoostingClassifier")
+        let labels = labelsOf(y, n, "GradientBoostingClassifier")
+        classes = severalClasses(labels, "GradientBoostingClassifier")
+        let codes = encoded(labels).0
+        let k = if classes.count == 2 { 1 } else { classes.count }
+        base = baseScores(codes, classes.count)
+        var random = Random(seed = seed)
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, false, 1)
+        var raw: List<f64> = []
+        for _ in 0..<n {
+            raw.addAll(base)
+        }
+        stages = []
+        let scale = if k == 1 { 1.0 } else { f64(k - 1) / f64(k) }
+        for _ in 0..<trees {
+            let p = chancesOf(raw, n, k)
+            let w = if k == 1 { 2 } else { k }
+            let picked = stageRows(n, subsample, &random)
+            for c in 0..<k {
+                let at = if k == 1 { 1 } else { c }
+                var rest: List<f64> = []
+                for i in 0..<n {
+                    rest.add((if Int(codes[i]) == at { 1.0 } else { 0.0 }) - p[i * w + at])
+                }
+                let tree = grow(v, d, rest, picked, g, &random)
+                // One step of Newton's method in each leaf.
+                var up = repeatedF(0.0, tree.feature.count)
+                var down = repeatedF(0.0, tree.feature.count)
+                for r in picked {
+                    let leaf = tree.leafOf(v, r, d)
+                    let q = p[r * w + at]
+                    up[leaf] += rest[r]
+                    down[leaf] += q * (1.0 - q)
+                }
+                for leaf in 0..<tree.feature.count {
+                    if tree.feature[leaf] < 0 {
+                        tree.value[leaf] = if down[leaf].abs() > 1e-150 { scale * up[leaf] / down[leaf] } else { 0.0 }
+                    }
+                }
+                for i in 0..<n {
+                    raw[i * k + c] += learningRate * tree.value[tree.leafOf(v, i, d)]
+                }
+                stages.add(tree)
+            }
+        }
+    }
+
+    pub get featureImportances: List<f64> = stageGains(stages)
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "GradientBoostingClassifier")
+        let raw = boosted(stages, v, n, d, base, learningRate)
+        return if base.count == 1 { tensor(raw, [n]) } else { tensor(raw, [n, base.count]) }
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = tensor(chancesOf(decisionFunction(x).toList(), x.shape[0], base.count), [x.shape[0], classes.count])
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// --- Binned features ---
+
+// Each feature cut into at most 255 bins, and bin 255 for missing values
+// (NaN).
+internal value Bins(internal cuts: List<List<f64>>, internal codes: List<List<u8>>, internal missing: List<Bool>)
+
+internal const MISSING = 255
+
+internal fun cutsOf(values: List<f64>, most: Int): List<f64> {
+    let sorted = sortedFloats(values.filter { not it.isNaN })
+    var distinct: List<f64> = []
+    for v in sorted {
+        if distinct.count == 0 or distinct[distinct.count - 1] != v {
+            distinct.add(v)
+        }
+    }
+    var cuts: List<f64> = []
+    if distinct.count <= most {
+        for i in 1..<distinct.count {
+            cuts.add((distinct[i - 1] + distinct[i]) / 2.0)
+        }
+        return cuts
+    }
+    for q in 1..<most {
+        let c = quantileOfSorted(sorted, q, most)
+        if cuts.count == 0 or cuts[cuts.count - 1] != c {
+            cuts.add(c)
+        }
+    }
+    return cuts
+}
+
+// The value below which `q / of` of the sorted values lie.
+internal fun quantileOfSorted(sorted: List<f64>, q: Int, of: Int): f64 {
+    let at = q * sorted.count
+    let low = at / of
+    return if at % of == 0 { (sorted[low - 1] + sorted[low]) / 2.0 } else { sorted[low] }
+}
+
+internal fun binned(v: List<f64>, n: Int, d: Int, most: Int): Bins {
+    let all = allRows(d).parMap { j -> {
+        var column: List<f64> = []
+        column.reserve(n)
+        for i in 0..<n {
+            column.add(v[i * d + j])
+        }
+        // Past 200,000 samples, every few of them are enough to place cuts.
+        let step = 1 + n / 200001
+        let cuts = cutsOf(if step == 1 { column } else { allRows(n / step).map { column[it * step] } }, most)
+        var codes: List<u8> = []
+        codes.reserve(n)
+        var missing = false
+        for e in column {
+            if e.isNaN {
+                missing = true
+                codes.add(u8(MISSING))
+                continue
+            }
+            var low = 0
+            var high = cuts.count
+            while low < high {
+                let mid = (low + high) / 2
+                if e <= cuts[mid] { high = mid } else { low = mid + 1 }
+            }
+            codes.add(u8(low))
+        }
+        (cuts, codes, missing)
+    } }
+    return Bins(all.map { it.0 }, all.map { it.1 }, all.map { it.2 })
+}
+
+// A tree over binned features: as `Tree`, with the side missing values go
+// to at each node.
+internal class BinnedTree {
+    internal var feature: List<Int> = []
+    internal var threshold: List<f64> = []
+    internal var missingLeft: List<Bool> = []
+    internal var left: List<Int> = []
+    internal var right: List<Int> = []
+    internal var value: List<f64> = []
+
+    internal fun add(of: f64): Int {
+        feature.add(-1)
+        threshold.add(0.0)
+        missingLeft.add(false)
+        left.add(-1)
+        right.add(-1)
+        value.add(of)
+        return feature.count - 1
+    }
+
+    internal fun valueOf(v: List<f64>, row: Int, d: Int): f64 {
+        var node = 0
+        while feature[node] >= 0 {
+            let e = v[row * d + feature[node]]
+            node = if (if e.isNaN { missingLeft[node] } else { e <= threshold[node] }) { left[node] } else { right[node] }
+        }
+        return value[node]
+    }
+}
+
+// Sums over the rows of a node for each bin of one feature: gradients,
+// curvatures and counts.
+internal value Histogram(internal g: List<f64>, internal h: List<f64>, internal n: List<Int>)
+
+internal value BinnedSplit(internal feature: Int, internal bin: Int, internal missingLeft: Bool, internal gain: f64, internal g: f64, internal h: f64, internal n: Int)
+
+// A leaf that may still be split.
+internal class Leaf(internal let node: Int, internal let rows: List<Int>, internal let depth: Int, internal let g: f64, internal let h: f64) {
+    internal var histograms: List<Histogram> = []
+    internal var split: BinnedSplit? = null
+}
+
+internal value BinnedGrowth(internal maxLeaves: Int, internal maxDepth: Int, internal minLeaf: Int, internal l2: f64, internal rate: f64)
+
+internal fun histogramsOf(bins: Bins, rows: List<Int>, g: List<f64>, h: List<f64>): List<Histogram> {
+    let of: shared (Int) -> Histogram = { j -> {
+        let codes = bins.codes[j]
+        var sg = repeatedF(0.0, 256)
+        var sh = repeatedF(0.0, 256)
+        var sn: List<Int> = []
+        sn.__addCopies(0, 256)
+        for r in rows {
+            let b = Int(codes[r])
+            sg[b] += g[r]
+            sh[b] += h[r]
+            sn[b] += 1
+        }
+        Histogram(sg, sh, sn)
+    } }
+    let features = allRows(bins.codes.count)
+    return if rows.count * features.count > 20000 { features.parMap(transform = of) } else { features.map(of) }
+}
+
+internal fun less(a: Histogram, b: Histogram): Histogram {
+    var g = a.g
+    var h = a.h
+    var n = a.n
+    for i in 0..<256 {
+        g[i] -= b.g[i]
+        h[i] -= b.h[i]
+        n[i] -= b.n[i]
+    }
+    return Histogram(g, h, n)
+}
+
+// The split of `leaf` that lowers the loss the most.
+internal fun bestBinned(leaf: Leaf, bins: Bins, how: BinnedGrowth): BinnedSplit? {
+    let total = leaf.rows.count
+    if total < 2 * how.minLeaf or leaf.depth >= how.maxDepth or leaf.h < 0.001 {
+        return null
+    }
+    let l2 = how.l2 + 1e-15
+    let whole = leaf.g * leaf.g / (leaf.h + l2)
+    var best: BinnedSplit? = null
+    var most = 0.0
+    for j in 0..<bins.codes.count {
+        let of = leaf.histograms[j]
+        let last = bins.cuts[j].count
+        // Missing values on the right, then on the left. When there are
+        // some, a split may also set them apart from all the others.
+        for side in 0..<(if bins.missing[j] { 2 } else { 1 }) {
+            var g = 0.0
+            var h = 0.0
+            var n = 0
+            if side == 1 {
+                g = of.g[MISSING]
+                h = of.h[MISSING]
+                n = of.n[MISSING]
+            }
+            for b in 0..<(if bins.missing[j] and side == 0 { last + 1 } else { last }) {
+                g += of.g[b]
+                h += of.h[b]
+                n += of.n[b]
+                if n < how.minLeaf or h < 0.001 {
+                    continue
+                }
+                let hr = leaf.h - h
+                if total - n < how.minLeaf or hr < 0.001 {
+                    break
+                }
+                let gr = leaf.g - g
+                let gain = g * g / (h + l2) + gr * gr / (hr + l2) - whole
+                if gain > most {
+                    most = gain
+                    best = BinnedSplit(j, b, side == 1, gain, g, h, n)
+                }
+            }
+        }
+    }
+    return best
+}
+
+// Grows a tree, splitting each time the leaf with the most to gain, and
+// adds its values, times the learning rate, to `raw`, whose column `c` of
+// `k` it serves.
+internal fun growBinned(bins: Bins, n: Int, g: List<f64>, h: List<f64>, how: BinnedGrowth, raw: inout List<f64>, k: Int, c: Int): BinnedTree {
+    let tree = BinnedTree()
+    var sg = 0.0
+    var sh = 0.0
+    for i in 0..<n {
+        sg += g[i]
+        sh += h[i]
+    }
+    let valueFor = { a: f64, b: f64 -> -a / (b + how.l2 + 1e-15) * how.rate }
+    let root = Leaf(tree.add(valueFor(sg, sh)), allRows(n), 0, sg, sh)
+    root.histograms = histogramsOf(bins, root.rows, g, h)
+    root.split = bestBinned(root, bins, how)
+    var leaves = [root]
+    while leaves.count < how.maxLeaves {
+        var at = -1
+        var most = 0.0
+        for (i, l) in leaves.indexed() {
+            let s = l.split
+            if s != null {
+                if s.gain > most {
+                    most = s.gain
+                    at = i
+                }
+            }
+        }
+        if at < 0 {
+            break
+        }
+        let parent = leaves[at]
+        let s = parent.split ?? break
+        let codes = bins.codes[s.feature]
+        var lo: List<Int> = []
+        var hi: List<Int> = []
+        for r in parent.rows {
+            let b = Int(codes[r])
+            if (if b == MISSING { s.missingLeft } else { b <= s.bin }) { lo.add(r) } else { hi.add(r) }
+        }
+        let a = Leaf(tree.add(valueFor(s.g, s.h)), lo, parent.depth + 1, s.g, s.h)
+        let b = Leaf(tree.add(valueFor(parent.g - s.g, parent.h - s.h)), hi, parent.depth + 1, parent.g - s.g, parent.h - s.h)
+        let cuts = bins.cuts[s.feature]
+        tree.feature[parent.node] = s.feature
+        tree.threshold[parent.node] = if s.bin < cuts.count { cuts[s.bin] } else { 1.0 / 0.0 }
+        // With no missing value seen, they go with the larger part.
+        tree.missingLeft[parent.node] = if bins.missing[s.feature] { s.missingLeft } else { lo.count > hi.count }
+        tree.left[parent.node] = a.node
+        tree.right[parent.node] = b.node
+        // Count the smaller part; the other is what is left of the parent.
+        let (small, large) = if lo.count <= hi.count { (a, b) } else { (b, a) }
+        small.histograms = histogramsOf(bins, small.rows, g, h)
+        var others: List<Histogram> = []
+        for (j, of) in parent.histograms.indexed() {
+            others.add(less(of, small.histograms[j]))
+        }
+        large.histograms = others
+        parent.histograms = []
+        a.split = bestBinned(a, bins, how)
+        b.split = bestBinned(b, bins, how)
+        leaves[at] = a
+        leaves.add(b)
+    }
+    for l in leaves {
+        let add = tree.value[l.node]
+        for r in l.rows {
+            raw[r * k + c] += add
+        }
+    }
+    return tree
+}
+
+internal fun boostedBinned(stages: List<BinnedTree>, v: List<f64>, n: Int, d: Int, base: List<f64>): List<f64> {
+    let k = base.count
+    var out: List<f64> = []
+    out.reserve(n * k)
+    for _ in 0..<n {
+        out.addAll(base)
+    }
+    for (s, tree) in stages.indexed() {
+        for r in 0..<n {
+            out[r * k + s % k] += tree.valueOf(v, r, d)
+        }
+    }
+    return out
+}
+
+// Whether the last `patience` losses held out bring nothing better than
+// the ones before.
+internal fun stalled(losses: List<f64>, patience: Int, tolerance: f64): Bool {
+    if losses.count <= patience {
+        return false
+    }
+    let before = losses[losses.count - patience - 1]
+    return losses.slice(losses.count - patience).all { it >= before - tolerance }
+}
+
+// Gradient boosting over features cut into 255 bins: for many samples.
+// Missing values (NaN) are allowed: each split learns which side they go
+// to. Each tree grows from its best leaf to `maxLeaves`. Training stops
+// early when a tenth of the samples, held out, no longer gain:
+// `earlyStopping` null does it past 10,000 samples.
+pub class HistGradientBoostingRegressor(pub maxIter: AtLeastOne = 100, pub learningRate: f64 = 0.1, pub maxLeaves: Int = 31, pub maxDepth: Int? = null, pub minSamplesLeaf: Int = 20, pub l2: Penalty = 0.0, pub earlyStopping: Bool? = null, pub patience: Int = 10, pub tolerance: f64 = 1e-7, pub seed: Int = 0) : Estimator {
+    internal var stages: List<BinnedTree> = []
+    internal var base: f64 = 0.0
+    var d = 0
+    // How many trees were kept.
+    pub get iterations: Int = stages.count
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v0, n0, features) = matrix(x, "HistGradientBoostingRegressor")
+        let t0 = targets(y, n0, "HistGradientBoostingRegressor")
+        d = features
+        let stop = earlyStopping ?? (n0 > 10000)
+        var v = v0
+        var t = t0
+        var n = n0
+        var hv: List<f64> = []
+        var ht: List<f64> = []
+        if stop {
+            let (train, test) = ShuffleSplit(count = 1, testSize = 0.1, seed = seed).splits(y)[0]
+            v = rows(x, train).toList()
+            t = rowsOf(y, n0, train).toList()
+            n = train.count
+            hv = rows(x, test).toList()
+            ht = rowsOf(y, n0, test).toList()
+        }
+        let bins = binned(v, n, d, 255)
+        let how = BinnedGrowth(maxLeaves, maxDepth ?? NO_LIMIT, minSamplesLeaf, l2, learningRate)
+        base = meanAndDeviation(t).0
+        var raw = repeatedF(base, n)
+        var held = repeatedF(base, ht.count)
+        let ones = repeatedF(1.0, n)
+        var losses: List<f64> = []
+        stages = []
+        for _ in 0..<maxIter {
+            var g: List<f64> = []
+            g.reserve(n)
+            for i in 0..<n {
+                g.add(raw[i] - t[i])
+            }
+            let tree = growBinned(bins, n, g, ones, how, &raw, 1, 0)
+            stages.add(tree)
+            if stop {
+                var s = 0.0
+                for i in 0..<ht.count {
+                    held[i] += tree.valueOf(hv, i, d)
+                    s += (held[i] - ht[i]) * (held[i] - ht[i]) / 2.0
+                }
+                losses.add(s / f64(ht.count))
+                if stalled(losses, patience, tolerance) {
+                    break
+                }
+            }
+        }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "HistGradientBoostingRegressor")
+        checkFitted(d, features, "HistGradientBoostingRegressor")
+        return tensor(boostedBinned(stages, v, n, d, [base]), [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// As `HistGradientBoostingRegressor` for classes, lowering the log loss.
+pub class HistGradientBoostingClassifier(pub maxIter: AtLeastOne = 100, pub learningRate: f64 = 0.1, pub maxLeaves: Int = 31, pub maxDepth: Int? = null, pub minSamplesLeaf: Int = 20, pub l2: Penalty = 0.0, pub earlyStopping: Bool? = null, pub patience: Int = 10, pub tolerance: f64 = 1e-7, pub seed: Int = 0) : Probabilistic, Scored {
+    pub var classes: List<Int> = []
+    internal var stages: List<BinnedTree> = []
+    internal var base: List<f64> = []
+    var d = 0
+    // How many rounds were kept, of one tree per class past two classes.
+    pub get iterations: Int = if base.count == 0 { 0 } else { stages.count / base.count }
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v0, n0, features) = matrix(x, "HistGradientBoostingClassifier")
+        let labels = labelsOf(y, n0, "HistGradientBoostingClassifier")
+        classes = severalClasses(labels, "HistGradientBoostingClassifier")
+        let all = encoded(labels).0
+        d = features
+        let stop = earlyStopping ?? (n0 > 10000)
+        var v = v0
+        var codes = all
+        var hv: List<f64> = []
+        var hc: List<f64> = []
+        if stop {
+            let (train, test) = StratifiedShuffleSplit(count = 1, testSize = 0.1, seed = seed).splits(y)[0]
+            v = rows(x, train).toList()
+            codes = train.map { all[it] }
+            hv = rows(x, test).toList()
+            hc = test.map { all[it] }
+        }
+        let n = codes.count
+        let k = if classes.count == 2 { 1 } else { classes.count }
+        let bins = binned(v, n, d, 255)
+        let how = BinnedGrowth(maxLeaves, maxDepth ?? NO_LIMIT, minSamplesLeaf, l2, learningRate)
+        base = baseScores(codes, classes.count)
+        var raw: List<f64> = []
+        for _ in 0..<n {
+            raw.addAll(base)
+        }
+        var held: List<f64> = []
+        for _ in hc {
+            held.addAll(base)
+        }
+        var losses: List<f64> = []
+        stages = []
+        let w = if k == 1 { 2 } else { k }
+        for _ in 0..<maxIter {
+            let p = chancesOf(raw, n, k)
+            for c in 0..<k {
+                let at = if k == 1 { 1 } else { c }
+                var g: List<f64> = []
+                var h: List<f64> = []
+                g.reserve(n)
+                h.reserve(n)
+                for i in 0..<n {
+                    let q = p[i * w + at]
+                    g.add(q - (if Int(codes[i]) == at { 1.0 } else { 0.0 }))
+                    h.add(q * (1.0 - q))
+                }
+                let tree = growBinned(bins, n, g, h, how, &raw, k, c)
+                stages.add(tree)
+                for i in 0..<hc.count {
+                    held[i * k + c] += tree.valueOf(hv, i, d)
+                }
+            }
+            if stop {
+                let q = chancesOf(held, hc.count, k)
+                var s = 0.0
+                for i in 0..<hc.count {
+                    s -= larger(q[i * w + Int(hc[i])], 1e-300).log()
+                }
+                losses.add(s / f64(hc.count))
+                if stalled(losses, patience, tolerance) {
+                    break
+                }
+            }
+        }
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "HistGradientBoostingClassifier")
+        checkFitted(d, features, "HistGradientBoostingClassifier")
+        let raw = boostedBinned(stages, v, n, d, base)
+        return if base.count == 1 { tensor(raw, [n]) } else { tensor(raw, [n, base.count]) }
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = tensor(chancesOf(decisionFunction(x).toList(), x.shape[0], base.count), [x.shape[0], classes.count])
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// --- AdaBoost ---
+
+// Small trees, each fitted with more weight on the samples the ones
+// before it got wrong, and voting by how right they are.
+pub class AdaBoostClassifier(pub trees: AtLeastOne = 50, pub learningRate: f64 = 1.0, pub maxDepth: Int = 1, pub seed: Int = 0) : Probabilistic, Scored {
+    pub var classes: List<Int> = []
+    internal var stages: List<Tree> = []
+    // How much each tree's vote counts, and how wrong it was.
+    pub var weights: List<f64> = []
+    pub var errors: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "AdaBoostClassifier")
+        let labels = labelsOf(y, n, "AdaBoostClassifier")
+        classes = severalClasses(labels, "AdaBoostClassifier")
+        let codes = encoded(labels).0
+        let k = classes.count
+        var random = Random(seed = seed)
+        let g = Growth(maxDepth, 2, 1, d, true, k)
+        var w = repeatedF(1.0 / f64(n), n)
+        stages = []
+        weights = []
+        errors = []
+        for _ in 0..<trees {
+            let tree = grow(v, d, codes, allRows(n), g, &random, w)
+            var wrong: List<Bool> = []
+            var error = 0.0
+            var total = 0.0
+            for i in 0..<n {
+                let off = likeliest(tree, tree.leafOf(v, i, d)) != Int(codes[i])
+                wrong.add(off)
+                total += w[i]
+                if off {
+                    error += w[i]
+                }
+            }
+            error /= total
+            if error <= 0.0 {
+                stages.add(tree)
+                weights.add(1.0)
+                errors.add(0.0)
+                break
+            }
+            if error >= 1.0 - 1.0 / f64(k) {
+                if stages.count == 0 {
+                    fail("AdaBoostClassifier: trees of depth ${maxDepth} do no better than chance")
+                }
+                break
+            }
+            let a = learningRate * (((1.0 - error) / error).log() + f64(k - 1).log())
+            stages.add(tree)
+            weights.add(a)
+            errors.add(error)
+            var sum = 0.0
+            for i in 0..<n {
+                if wrong[i] {
+                    w[i] *= a.exp()
+                }
+                sum += w[i]
+            }
+            for i in 0..<n {
+                w[i] /= sum
+            }
+        }
+    }
+
+    pub get featureImportances: List<f64> {
+        if stages.count == 0 {
+            return []
+        }
+        var sum = repeatedF(0.0, stages[0].gains.count)
+        for (s, t) in stages.indexed() {
+            for (j, g) in asShares(t.gains).indexed() {
+                sum[j] += weights[s] * g
+            }
+        }
+        return asShares(sum)
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "AdaBoostClassifier")
+        let k = classes.count
+        var total = 0.0
+        for a in weights {
+            total += a
+        }
+        var out: List<f64> = []
+        for i in 0..<n {
+            var votes = repeatedF(0.0, k)
+            for (s, t) in stages.indexed() {
+                let c = likeliest(t, t.leafOf(v, i, d))
+                for q in 0..<k {
+                    votes[q] += if q == c { weights[s] } else { -weights[s] / f64(k - 1) }
+                }
+            }
+            if k == 2 {
+                out.add((votes[1] - votes[0]) / total)
+            } else {
+                out.addAll(votes.map { it / total })
+            }
+        }
+        return if k == 2 { tensor(out, [n]) } else { tensor(out, [n, k]) }
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let k = classes.count
+        let s = decisionFunction(x)
+        // Half the score on each side for two classes: a sigmoid of it.
+        return tensor(chancesOf(s.toList().map { if k == 2 { it } else { it / f64(k - 1) } }, x.shape[0], if k == 2 { 1 } else { k }), [x.shape[0], k])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// The class of a leaf: the one with the most weight, the first on ties.
+internal fun likeliest(t: Tree, leaf: Int): Int {
+    var best = 0
+    for c in 1..<t.width {
+        if t.value[leaf * t.width + c] > t.value[leaf * t.width + best] {
+            best = c
+        }
+    }
+    return best
+}
+
+// AdaBoost for numbers: each tree is fitted on samples drawn more often
+// where the ones before it erred, and the prediction is the trees'
+// weighted median.
+pub class AdaBoostRegressor(pub trees: AtLeastOne = 50, pub learningRate: f64 = 1.0, pub maxDepth: Int = 3, pub seed: Int = 0) : Estimator {
+    internal var stages: List<Tree> = []
+    pub var weights: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "AdaBoostRegressor")
+        let t = targets(y, n, "AdaBoostRegressor")
+        var random = Random(seed = seed)
+        let g = Growth(maxDepth, 2, 1, d, false, 1)
+        var w = repeatedF(1.0 / f64(n), n)
+        stages = []
+        weights = []
+        for _ in 0..<trees {
+            var until: List<f64> = []
+            var sum = 0.0
+            for e in w {
+                sum += e
+                until.add(sum)
+            }
+            var drawn: List<Int> = []
+            for _ in 0..<n {
+                let u = random.unit() * sum
+                var low = 0
+                var high = n - 1
+                while low < high {
+                    let mid = (low + high) / 2
+                    if until[mid] > u { high = mid } else { low = mid + 1 }
+                }
+                drawn.add(low)
+            }
+            let tree = grow(v, d, t, drawn, g, &random)
+            var errors: List<f64> = []
+            for i in 0..<n {
+                errors.add((tree.value[tree.leafOf(v, i, d)] - t[i]).abs())
+            }
+            let most = largest(errors)
+            var loss = 0.0
+            for i in 0..<n {
+                errors[i] = if most > 0.0 { errors[i] / most } else { 0.0 }
+                loss += w[i] / sum * errors[i]
+            }
+            if loss <= 0.0 {
+                stages.add(tree)
+                weights.add(1.0)
+                break
+            }
+            if loss >= 0.5 {
+                if stages.count == 0 {
+                    stages.add(tree)
+                    weights.add(1.0)
+                }
+                break
+            }
+            let beta = loss / (1.0 - loss)
+            stages.add(tree)
+            weights.add(learningRate * (1.0 / beta).log())
+            for i in 0..<n {
+                w[i] = w[i] / sum * beta.pow((1.0 - errors[i]) * learningRate)
+            }
+        }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "AdaBoostRegressor")
+        var half = 0.0
+        for a in weights {
+            half += a / 2.0
+        }
+        var out: List<f64> = []
+        for i in 0..<n {
+            let said = stages.map { it.value[it.leafOf(v, i, d)] }
+            let order = allRows(said.count).sortedBy { said[it] }
+            var s = 0.0
+            var at = order[order.count - 1]
+            for o in order {
+                s += weights[o]
+                if s >= half {
+                    at = o
+                    break
+                }
+            }
+            out.add(said[at])
+        }
+        return tensor(out, [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
