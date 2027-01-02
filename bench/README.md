@@ -35,7 +35,7 @@ Time relative to Dovy: below 1, the language is faster than Dovy. Dovy is 0.5.8,
 ## What the figures say
 
 - **Over all programs Dovy is now in front**: C takes 1.07 of its time, Rust 1.14 and Zig 1.16. Part of that lead is three programs that measure libraries more than compilers (`regex`, `sort`, `channels`). Without them C takes 0.99, Zig 1.07 and Rust 1.08: level with C, ahead of the two others.
-- **On whole programs C is still ahead**: it takes 0.97 of Dovy's time. Rust takes 1.10 and Zig 1.09. The widest gaps to C are `parcels` (0.69), `richards` (0.74), `binary-trees` (0.74) and `inventory` (0.81).
+- **On whole programs C is still ahead**: it takes 0.97 of Dovy's time, and 0.93 in a second run with C alone on the same machine. Rust takes 1.10 and Zig 1.09. The widest gaps to C are `parcels` (0.69), `richards` (0.74), `binary-trees` (0.74) and `inventory` (0.81).
 - **On most numeric loops** Dovy, C, Rust, Zig, Mk and Blood lie within a few percent of each other. Dovy trails C in `stencil` (0.91), `fft` and `levenshtein` (0.96).
 - **Dovy is ahead of Go, C#, Java, JavaScript, PHP and Python** over all programs. Go is faster on `binary-trees`, `quantized-dot` and `parcels`; Java and C# on none.
 - **Care pays.** The plain programs take 1.18 times as long as the best ones, and about twice as long on `format`, `append`, `fft` and `spectral-norm`.
