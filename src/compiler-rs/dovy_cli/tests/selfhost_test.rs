@@ -896,7 +896,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
             .lines()
             .map(|l| {
                 let mut f: Vec<&str> = l.split('\t').collect();
-                assert_eq!(f.len(), 11, "{l}");
+                assert_eq!(f.len(), 15, "{l}");
                 if f[2] == "100 squares" {
                     f[8] = "2";
                 }
@@ -1343,6 +1343,214 @@ test "alone" {
 "#,
     ),
 ];
+
+/// Benchmarks with parameters, and tests that are recorded (19.14).
+const MEASURED: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"mp\"\nversion = \"0.1.0\"\n\n[bench]\nregress = \"100000%\"\nforks = 2\n"),
+    (".gitignore", "target\n"),
+    (
+        "src/main.dovy",
+        r#"pub fun make(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add((i * 7919) % 1009)
+    }
+    return out
+}
+
+pub fun spin(rounds: Int): Int {
+    var x = 1
+    for i in 0..<rounds {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun main() {}
+"#,
+    ),
+    (
+        "src/main_test.dovy",
+        r#"import dovy.observe.perf.{measure, measureEach, consume, profile, assertNoAllocation}
+
+@Param("size", [10, 1_000])
+@Param("order", ["up", "down"])
+bench "sorting" { size: Int, order: String ->
+    let xs = if order == "up" then make(size) else make(size).reversed()
+    measure("sorted", runs = 20) { consume(xs.sorted()) }
+}
+
+bench "emptying" {
+    measureEach({ make(100) }, label = "a new list", runs = 20) { xs -> consume(xs.count) }
+}
+
+@Profile(cpu = true, memory = true)
+test "a recorded one" {
+    for _ in 0..<5 {
+        consume(spin(20_000_000))
+    }
+    let rec = profile(memory = true) {
+        consume(make(1000))
+    }
+    assert(rec.share("spin") < 50.0)
+    assert(rec.allocations().any({ a -> a.place.startsWith("make (") }))
+}
+
+test "a block is recorded" {
+    let rec = profile { consume(spin(100_000_000)) }
+    assert(rec.share("spin") > 50.0)
+    assert((rec.hottest(1).first?.name ?? "").startsWith("spin"))
+}
+
+test "allocates" {
+    assertNoAllocation { consume(make(100)) }
+}
+"#,
+    ),
+];
+
+/// What `@Param` and `@Profile` refuse, one problem each.
+const MISMEASURED: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"mm\"\nversion = \"0.1.0\"\n"),
+    (
+        "src/main.dovy",
+        r#"import dovy.observe.perf.{measure}
+
+bench "no values" { size: Int ->
+    measure { size }
+}
+
+@Param("other", [1])
+bench "no such parameter" {
+    measure { 1 }
+}
+
+@Param("size", [1, "two"])
+bench "another type" { size: Int ->
+    measure { size }
+}
+
+@Param("size", [1])
+test "a test" {
+    assert(true)
+}
+
+@Profile(heap = true)
+test "nothing of that name" {
+    assert(true)
+}
+
+fun main() {}
+"#,
+    ),
+];
+
+/// `@Param`, `--forks`, a branch as the baseline, `[bench]` in dovy.toml,
+/// `@Profile` and `--cpu-profile`, in both compilers.
+#[test]
+fn benchmarks_take_parameters_and_tests_are_profiled() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = paths::real(dir.path());
+    let sides =
+        Sides { rust: base.join("rust"), dovy: base.join("dovy"), dovyc: dovyc(&base), runtime: runtime_dir(&base) };
+    for side in [&sides.rust, &sides.dovy] {
+        for (project, files) in [("measured", MEASURED), ("mismeasured", MISMEASURED)] {
+            for (name, text) in files {
+                let at = side.join(project).join(name);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, text).unwrap();
+            }
+        }
+        for args in [
+            &["init", "-q", "-b", "trunk"][..],
+            &["add", "-A"],
+            &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"],
+        ] {
+            let out = Command::new("git").args(args).current_dir(side.join("measured")).output().expect("runs git");
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    // One run for each combination, in two processes each.
+    let tables = bench_shape(&sides.bench("measured", &["--dev"]));
+    for expected in [
+        "bench \"sorting[size=10, order=up]\" (src/main_test.dovy)",
+        "bench \"sorting[size=10, order=down]\" (src/main_test.dovy)",
+        "bench \"sorting[size=1_000, order=down]\" (src/main_test.dovy)",
+        "sorted 40 ",
+        "a new list 40 0",
+    ] {
+        assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
+    }
+    assert_eq!(tables.matches("bench \"").count(), 5, "{tables}");
+    let one = sides.bench("measured", &["sorting[size=10, order=up]", "--dev", "--forks", "3"]);
+    assert!(bench_shape(&one).contains("sorted 60 ") && one.matches("bench \"").count() == 1, "{one}");
+
+    // Against a branch, whose benchmarks run in a tree that is then removed.
+    let both = |args: &[&str], passes: bool, wanted: &[&str]| {
+        let (want, got) = sides.command("bench", "measured", args);
+        for (side, out) in [("rust", &want), ("dovy", &got)] {
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.success(), passes, "{side} {args:?}: {text}");
+            for w in wanted {
+                assert!(text.contains(w), "{side} {args:?} does not say `{w}`: {text}");
+            }
+        }
+    };
+    both(
+        &["emptying", "--dev", "--compare", "trunk", "--check"],
+        true,
+        &["Measuring `trunk` (", "against `trunk`", "95% of the mean", "emptying: a new list"],
+    );
+    for side in [&sides.rust, &sides.dovy] {
+        let out = Command::new("git").args(["worktree", "list"]).current_dir(side.join("measured")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1, "a tree is left");
+    }
+    both(
+        &["emptying", "--dev", "--compare", "nowhere"],
+        false,
+        &["no results are saved as `nowhere`", "no branch or commit has that name"],
+    );
+
+    // Recordings. Without `dovy-monitor` there is no page, which
+    // `monitor.rs` looks at.
+    let report = sides.same("measured", &[]);
+    assert!(report.contains("expected none, but the block allocated"), "{report}");
+    // Windows has no profiler that a program starts itself yet.
+    if !cfg!(windows) {
+        assert!(report.contains("2 passed, 1 failed;"), "{report}");
+        assert!(report.contains("    make (src/main.dovy:4): "), "no allocation site: {report}");
+        let report = sides.same("measured", &["--cpu-profile"]);
+        for expected in [
+            "  profile: target/test/profiles/allocates.dovyrec\n",
+            "profiles:\n  \"a recorded one\": target/test/profiles/a_recorded_one.dovyrec",
+            "target/test/profiles/a_recorded_one-memory.dovyrec",
+            "  \"a block is recorded\": target/test/profiles/a_block_is_recorded.dovyrec",
+        ] {
+            assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+        }
+        for side in [&sides.rust, &sides.dovy] {
+            let at = side.join("measured/target/test/profiles/a_recorded_one.dovyrec");
+            let kept = std::fs::read_to_string(at).unwrap();
+            assert!(kept.starts_with("dovyrec 1 999 cpu dev/") && kept.contains("\tspin "), "{kept}");
+        }
+    }
+
+    // What they refuse, in the same words.
+    let (want, got) = sides.command("bench", "mismeasured", &["--dev"]);
+    let report = plain(&want.stderr, &sides.rust);
+    assert_eq!(report, plain(&got.stderr, &sides.dovy));
+    assert!(!want.status.success() && !got.status.success());
+    for expected in [
+        "`size`",
+        "`other`",
+        "this value is of type `String`",
+        "`@Param` is for `bench`",
+        "`@Profile` says what to record",
+    ] {
+        assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
+}
 
 /// The limit of a test is kept from outside its process: one that never
 /// stops fails and ends the process, every other test has its own result.

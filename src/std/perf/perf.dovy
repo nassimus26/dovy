@@ -107,6 +107,8 @@ internal fun minus(c: Costs, o: Costs): Costs =
         c.fibersFinished - o.fibersFinished,
     )
 
+fun plus(a: Costs, b: Costs): Costs = a.since(Costs().since(b))
+
 // What running `body` once costs, exactly.
 pub fun costOf<T>(body: () -> T): Costs {
     let o = overhead(false)
@@ -238,6 +240,39 @@ pub fun measure<T>(label: String = "", runs: Int = 100, warmup: Int = 10, body: 
     return measured(label, runs, nanos, minus(costsNow(false).since(before), o))
 }
 
+// Runs `body` `runs` times as `measure` does, each time on a value of its own
+// that `setup` makes and `cleanup` gets back, neither of them timed or
+// counted: for a block that changes what it works on, such as a sort in
+// place. What all the runs share is made before the `measure`, in plain code.
+pub fun measureEach<S, T>(
+    setup: () -> S,
+    label: String = "",
+    runs: Int = 100,
+    warmup: Int = 10,
+    cleanup: (S) -> Unit = { _ -> Unit },
+    body: (S) -> T,
+): Measurement {
+    for _ in 0..<warmup {
+        let value = setup()
+        body(value)
+        cleanup(value)
+    }
+    let o = overhead(false)
+    var nanos: List<Int> = []
+    nanos.reserve(runs)
+    var costs = Costs()
+    for _ in 0..<runs {
+        let value = setup()
+        let before = costsNow(false)
+        let start = __monotonicNanos()
+        body(value)
+        nanos.add(__monotonicNanos() - start)
+        costs = plus(costs, minus(costsNow(false).since(before), o))
+        cleanup(value)
+    }
+    return measured(label, runs, nanos, costs)
+}
+
 // Runs `body` for about `time`, after `warmup`, however short one run is:
 // what takes nanoseconds is timed in batches, so that reading the clock
 // does not weigh on it. Each of the `samples` times is a batch's, for one
@@ -330,7 +365,7 @@ fun measured(label: String, runs: Int, nanos: List<Int>, costs: Costs): Measurem
     let m = Measurement(runs, times, costs)
     if reporting.enabled {
         let name = label.replace("\t", " ").replace("\n", " ")
-        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}\t${m.times.count}")
+        print("\u{1}measure\t$name\t$runs\t${m.median.nanos}\t${m.mean.nanos}\t${m.spread.nanos}\t${m.p99.nanos}\t${m.allocationsPerRun}\t${m.allocatedBytesPerRun}\t${m.times.count}\t${m.lockWaits}\t${m.lockWaitTime.nanos}\t${m.cycleTime.nanos}")
     }
     return m
 }
@@ -369,6 +404,8 @@ pub fun assertNoAllocation<T>(body: () -> T): T = assertMaxAllocations(0, body)
 
 // Runs `body` and fails if it allocated more than `n` heap blocks.
 pub fun assertMaxAllocations<T>(n: Int, body: () -> T): T {
+    use sites = Profiler(false, true, false)
+    sites.start()
     let o = overhead(false)
     let before = costsNow(false)
     let result = body()
@@ -376,7 +413,7 @@ pub fun assertMaxAllocations<T>(n: Int, body: () -> T): T {
     if c.allocatedBlocks > n {
         let most = if n == 0 { "none" } else { "at most $n" }
         let blocks = if c.allocatedBlocks == 1 { "1 heap block" } else { "${c.allocatedBlocks} heap blocks" }
-        fail("expected $most, but the block allocated $blocks (${c.allocatedBytes} bytes)")
+        fail("expected $most, but the block allocated $blocks (${c.allocatedBytes} bytes)${allocatedAt(sites)}")
     }
     return result
 }

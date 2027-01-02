@@ -8,7 +8,7 @@
 // and compiled the same way; `dovy bench` runs them.
 
 import syntax.{Tree, Kind}
-import types.{TraitRef, UNIT}
+import types.{TraitRef, UNIT, ERROR}
 
 // A `test` block's function, and the test's name.
 pub value TestFn(pub func: Int, pub name: String)
@@ -33,8 +33,68 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
     pub var table: Bool = false
     // A `bench` block (19.11), which only `dovy bench` runs.
     pub var bench: Bool = false
+    // `@Profile(cpu = true)`: what is recorded of it (19.14).
+    pub var profile: TestProfile? = null
+    // The parameters of a `bench` block, each with its values (19.14).
+    pub var params: List<BenchParam> = []
+    // The `K` of the block's function, and what the runner calls it with.
+    pub var func: Int = 0
+    pub var args: String = ""
+    // The name as written: that of a run with values ends with them.
+    pub var of: String = name
     pub var problems: List<Problem> = []
+
+    // One of these for each combination of the parameters' values, named
+    // `sorting[size=100]`; the last parameter changes first.
+    internal fun runs(): List<TestDecl> {
+        var all: List<(List<String>, List<String>)> = [([], [])]
+        for p in params {
+            if p.values.isEmpty {
+                continue
+            }
+            var next: List<(List<String>, List<String>)> = []
+            for (args, names) in all {
+                for (written, shown) in p.values {
+                    var moreArgs = args
+                    var moreNames = names
+                    moreArgs.add(written)
+                    moreNames.add("${p.name}=$shown")
+                    next.add((moreArgs, moreNames))
+                }
+            }
+            all = next
+        }
+        var out: List<TestDecl> = []
+        for (args, names) in all {
+            if names.isEmpty {
+                out.add(self)
+                continue
+            }
+            let t = TestDecl(file, "$of[${names.join(", ")}]", start, end)
+            t.ignore = ignore
+            t.serial = serial
+            t.softly = softly
+            t.timeout = timeout
+            t.tags = tags
+            t.table = table
+            t.bench = bench
+            t.profile = profile
+            t.func = func
+            t.args = args.join(", ")
+            t.of = of
+            t.problems = problems
+            out.add(t)
+        }
+        return out
+    }
 }
+
+// What a test is recorded with: the processor's time, allocations, waits.
+pub value TestProfile(pub cpu: Bool, pub memory: Bool, pub locks: Bool)
+
+// `{ size: Int -> ... }` with `@Param("size", [100, 10_000])`: each value as
+// the source has it, and as names show it.
+pub value BenchParam(pub name: String, pub ty: String, pub start: Int, pub end: Int, pub values: List<(String, String)>)
 
 // The name a test block's function gets.
 pub fun testFnName(k: Int): String = "__test_$k"
@@ -45,15 +105,20 @@ pub fun testFnName(k: Int): String = "__test_$k"
 pub fun testsKept(files: List<Tree>, layout: Layout): List<TestDecl> = testsIn(withoutExcluded(files, buildOf(layout)).files)
 
 // Every `test` block of `files`, in file order, then in order of
-// declaration: the index is the `K` of `__test_K`.
+// declaration, which counts the `K` of `__test_K`; a benchmark with
+// parameters is there once for each combination of their values.
 pub fun testsIn(files: List<Tree>): List<TestDecl> {
     var out: List<TestDecl> = []
     var file = 0
+    var func = 0
     while file < files.count {
         let tree = files[file]
         for decl in tree.nodes(0) {
             if tree.kinds[decl] == Kind.TEST_DECL or tree.kinds[decl] == Kind.BENCH_DECL {
-                out.add(readTest(file, tree, decl))
+                let t = readTest(file, tree, decl)
+                t.func = func
+                func += 1
+                out.addAll(t.runs())
             }
         }
         file += 1
@@ -77,6 +142,7 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
     let t = TestDecl(file, name, start, end)
     t.table = tree.token(decl, Kind.FOR_KW) >= 0
     t.bench = bench
+    readParams(t, tree, decl)
     for a in tree.nodes(decl) {
         if tree.kinds[a] != Kind.ANNOTATION {
             continue
@@ -124,12 +190,184 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
             } else {
                 t.problems.add(Problem(file, tree.starts[args[0]], tree.ends[args[0]], "`@Timeout` takes a duration, such as `@Timeout(5s)`"))
             }
+        } else if which == "Profile" {
+            t.profile = profileOf(tree, list)
+            if t.profile == null {
+                t.problems.add(Problem(file, tree.starts[a], tree.ends[a], "`@Profile` says what to record: `@Profile(cpu = true, memory = true)`, or `locks = true`"))
+            }
+        } else if which == "Param" and bench {
+            readValues(t, tree, a, args)
+        } else if which == "Param" {
+            t.problems.add(Problem(file, tree.starts[a], tree.ends[a], "`@Param` is for `bench` blocks: a test of several values is a table, `test \"...\" for row in rows`"))
         } else {
-            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Softly" then "`@Softly` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
+            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Softly" then "`@Softly` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Profile`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
             t.problems.add(Problem(file, tree.starts[a], tree.ends[a], message))
         }
     }
+    for p in t.params {
+        // Values that were refused have their own message.
+        if p.values.isEmpty and t.problems.isEmpty {
+            t.problems.add(Problem(file, p.start, p.end, "`${p.name}` has no values: give them with `@Param(\"${p.name}\", [...])` above the benchmark"))
+        }
+    }
     return t
+}
+
+// The arguments of `@Profile`, in `list`; the processor's time without any.
+fun profileOf(tree: Tree, list: Int): TestProfile? {
+    var args: List<Int> = []
+    if list >= 0 {
+        for n in tree.nodes(list) {
+            if tree.kinds[n] == Kind.ARG {
+                args.add(n)
+            }
+        }
+    }
+    var cpu = args.isEmpty
+    var memory = false
+    var locks = false
+    for arg in args {
+        let name = tree.child(arg, Kind.NAME)
+        if name < 0 {
+            return null
+        }
+        var value = ""
+        for n in tree.nodes(arg) {
+            value = tree.textOf(n).trim()
+        }
+        if value != "true" and value != "false" {
+            return null
+        }
+        let on = value == "true"
+        match tree.textOf(name).trim() {
+            "cpu"    -> { cpu = on }
+            "memory" -> { memory = on }
+            "locks"  -> { locks = on }
+            _        -> return null
+        }
+    }
+    return if cpu or memory or locks then TestProfile(cpu, memory, locks) else null
+}
+
+// What a benchmark's parameter may be: its values are written out.
+const PARAM_TYPES: List<String> = ["Int", "Float", "String", "Bool", "Duration"]
+
+// The parameters a block starts with, and the type of each as written.
+fun readParams(t: TestDecl, tree: Tree, decl: Int) {
+    for p in benchParamsOf(tree, decl) {
+        if not t.bench {
+            t.problems.add(Problem(t.file, tree.starts[p], tree.ends[p], "a test takes no parameters; only a `bench` block does, with `@Param`"))
+            return
+        }
+        let bind = tree.child(p, Kind.BIND_PAT)
+        let typed = benchParamType(tree, p)
+        if bind >= 0 and typed >= 0 {
+            t.params.add(BenchParam(tree.textOf(bind).trim(), tree.textOf(typed).trim(), tree.starts[p], tree.ends[p], []))
+        } else {
+            t.problems.add(Problem(t.file, tree.starts[p], tree.ends[p], "a benchmark's parameter is a name and its type, one of `Int`, `Float`, `String`, `Bool` and `Duration`: `{ size: Int -> ... }`"))
+        }
+    }
+}
+
+// The parameters that the block of a `bench` starts with.
+fun benchParamsOf(tree: Tree, decl: Int): List<Int> {
+    var out: List<Int> = []
+    let lambda = tree.child(decl, Kind.LAMBDA)
+    let list = if lambda >= 0 then tree.child(lambda, Kind.LAMBDA_PARAMS) else -1
+    if list >= 0 {
+        for p in tree.nodes(list) {
+            if tree.kinds[p] == Kind.LAMBDA_PARAM {
+                out.add(p)
+            }
+        }
+    }
+    return out
+}
+
+// A parameter's type when it is one that may be there, or -1.
+fun benchParamType(tree: Tree, param: Int): Int {
+    for n in tree.nodes(param) {
+        if isTypeNode(tree.kinds[n]) and PARAM_TYPES.contains(tree.textOf(n).trim()) {
+            return n
+        }
+    }
+    return -1
+}
+
+// `@Param("size", [100, 10_000])`.
+fun readValues(t: TestDecl, tree: Tree, at: Int, args: List<Int>) {
+    let refuse = { n: Int, message: String -> t.problems.add(Problem(t.file, tree.starts[n], tree.ends[n], message)) }
+    let known = if args.count > 0 and tree.kinds[args[0]] == Kind.STRING_LIT then quoteLiteral(tree, args[0]) else null
+    var values: List<Int> = []
+    if args.count == 2 and tree.kinds[args[1]] == Kind.LIST_EXPR {
+        for v in tree.nodes(args[1]) {
+            values.add(v)
+        }
+    }
+    if known == null or values.isEmpty {
+        refuse(at, "`@Param` takes the name of a parameter and its values: `@Param(\"size\", [100, 10_000])`")
+        return
+    }
+    let name = known.text
+    var i = 0
+    while i < t.params.count and t.params[i].name != name {
+        i += 1
+    }
+    if i == t.params.count {
+        // A parameter that was refused has its own message.
+        if t.problems.isEmpty {
+            refuse(at, "this benchmark has no parameter `$name`: its block starts with them, `{ $name: Int -> ... }`")
+        }
+        return
+    }
+    let p = t.params[i]
+    if not p.values.isEmpty {
+        refuse(at, "the values of `$name` are given twice")
+        return
+    }
+    var kept: List<(String, String)> = []
+    for v in values {
+        let written = tree.textOf(v).trim()
+        let found = literalType(tree, v)
+        if found != p.ty {
+            refuse(v, if found != "" then "`$name` is of type `${p.ty}`, and this value is of type `$found`" else "a value of `$name` is written out, as a literal of type `${p.ty}`")
+            break
+        }
+        let text = if tree.kinds[v] == Kind.STRING_LIT then quoteLiteral(tree, v) else null
+        let shown = if text != null then text.text else written
+        if kept.any({ k -> k.1 == shown }) {
+            refuse(v, "this value of `$name` is there twice")
+            break
+        }
+        kept.add((written, shown))
+    }
+    t.params[i] = BenchParam(p.name, p.ty, p.start, p.end, kept)
+}
+
+// The type of a literal, a number with its sign included, or "".
+fun literalType(tree: Tree, node: Int): String {
+    if tree.kinds[node] == Kind.STRING_LIT {
+        let known = quoteLiteral(tree, node) ?? return ""
+        return if known.text.contains("\n") or known.text.contains("\t") or known.text.contains("\r") then "" else "String"
+    }
+    let signed = tree.kinds[node] == Kind.PREFIX_EXPR
+    let lit = if signed then tree.firstNode(node) else node
+    if lit < 0 or tree.firstNode(lit) >= 0 or (signed and tree.token(node, Kind.MINUS) < 0) {
+        return ""
+    }
+    if tree.token(lit, Kind.INT_NUMBER) >= 0 {
+        return "Int"
+    }
+    if tree.token(lit, Kind.FLOAT_NUMBER) >= 0 {
+        return "Float"
+    }
+    if signed {
+        return ""
+    }
+    if tree.token(lit, Kind.DURATION) >= 0 {
+        return "Duration"
+    }
+    return if tree.token(lit, Kind.TRUE_KW) >= 0 or tree.token(lit, Kind.FALSE_KW) >= 0 then "Bool" else ""
 }
 
 // A duration literal (`250ms`, `5s`, `2min`) in nanoseconds, or -1.
@@ -193,7 +431,17 @@ extend Collector {
         let err = self.program.types.dynamic(TraitRef(error.id, []))
         let ret = self.program.types.app(self.program.result, [UNIT, err])
         let name = testFnName(k)
-        let id = self.addFunc(FuncDef(name, FuncKind.Free, [], ret, []))
+        // A benchmark's parameters (19.14), which `@Param` gives their values.
+        var params: List<Param> = []
+        for p in benchParamsOf(tree, decl) {
+            let bind = tree.child(p, Kind.BIND_PAT)
+            if bind >= 0 {
+                let typed = benchParamType(tree, p)
+                let ty = if typed >= 0 then self.resolveType(file, tree, typed, -1) else ERROR
+                params.add(Param(tree.textOf(bind).trim(), ty, -1, false, false, false))
+            }
+        }
+        let id = self.addFunc(FuncDef(name, FuncKind.Free, params, ret, []))
         self.testExprs[id] = Spot(file, tree, decl)
         self.tests.add(TestFn(id, t.name))
         self.testItems[name] = Item(FUNC, id)

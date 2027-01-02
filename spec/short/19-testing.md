@@ -112,7 +112,7 @@ A test can also check what the code costs: its time, and its memory.
 
 {example}
 
-`dovy bench` measures a piece of code until the result is stable. `--compare` shows the change since a saved result, and `--check` fails when it became slower.
+`dovy bench` measures a piece of code until the result is stable. `@Param` runs it once for each of several values. `--compare` shows the change since a saved result or a branch, and `--check` fails when it became slower.
 
 ## Performance assertions in tests
 

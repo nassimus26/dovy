@@ -18,6 +18,8 @@ dovy build --release app.dovy -o app
 time ./app < typical-input.txt
 ```
 
+For one function rather than a whole program, write a `bench` block and run `dovy bench`; `dovy bench --compare main` shows what your branch changed, and `dovy bench --cpu-profile` where the time goes ([testing guide](14-testing.md#performance-tests-and-benchmarks)).
+
 Run it a few times and take the best: the first run pays for a cold disk cache. Compare against `DOVY_THREADS=1` to see how much parallelism helps, and measure with the input sizes production sees, since a quadratic algorithm hides behind small inputs.
 
 ## What the optimizer did: `--explain`

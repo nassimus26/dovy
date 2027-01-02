@@ -849,6 +849,15 @@ fun lambdaHasParams(p: Parser): Bool {
     return false
 }
 
+// A block, or a lambda when it starts with parameters.
+internal fun blockOrLambda(p: Parser) {
+    if lambdaHasParams(p) {
+        let _ = lambda(p)
+    } else {
+        block(p)
+    }
+}
+
 fun lambda(p: Parser): Done {
     let m = p.start()
     let hasParams = lambdaHasParams(p)

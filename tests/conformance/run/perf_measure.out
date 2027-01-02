@@ -12,4 +12,5 @@ cycles left: 0, allocated 200
 kept: 4, 3 points
 batches: true, true
 allocations per run: 5, true
+each: 30 runs, 32 made, 160 left, 0 allocations per run
 from fibers: 400, 400, true

@@ -1365,7 +1365,11 @@ impl<'a> BodyCk<'a> {
     /// A test's block, then `Ok(Unit)`: an `Err` that `?` returns fails
     /// the test (chapter 19.4).
     fn test_body(&mut self, decl: &SyntaxNode) {
-        let Some(block) = child(decl, BLOCK) else { return };
+        for p in self.cx.hir.funcs[self.func.0 as usize].params.clone() {
+            let l = self.add_local(p.name, p.ty, false, false);
+            self.body.params.push(l);
+        }
+        let Some(block) = child(decl, BLOCK).or_else(|| child(decl, LAMBDA)) else { return };
         let ret = self.ret.unwrap_or(Ty::Error);
         let range = block.text_range();
         let end = TextRange::empty(range.end());

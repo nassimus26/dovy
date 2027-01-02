@@ -124,6 +124,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("diagnostics", "diagnostics/diagnostics.dovy"),
     StdFile("perf", "perf/assertions.dovy"),
     StdFile("perf", "perf/perf.dovy"),
+    StdFile("perf", "perf/profile.dovy"),
     StdFile("net.dns", "net/dns.dovy"),
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),
@@ -630,13 +631,17 @@ internal fun addStd(unit: BuildUnit, std: String): Result<Unit, String> {
     }
     let hidden = hiddenModules(unit)
     let all = stdModules()
-    var queue: List<String> = []
+    var queue: List<String> = if unit.perf then ["perf"] else []
     var f = 0
     while f < unit.files.count {
         let hides = hidden[unit.fileScope[f]]
         let text = scanText(unit, f)
         if constrains(text) {
             queue.add("validation")
+        }
+        // The runner of the tests records this one (19.14).
+        if text.contains("@Profile") {
+            queue.add("perf")
         }
         for p in nativePaths(text, unit.scopes[unit.fileScope[f]].native, hides, std, unit, unit.scopes[unit.fileScope[f]])? {
             let first = firstPart(p)

@@ -11,12 +11,14 @@ extend<T> Subject<() -> T> {
     /// Runs the block and fails if it allocated a heap block; the subject
     /// of what it gave.
     pub fun allocatesNothing(): Subject<T> {
+        use sites = Profiler(false, true, false)
+        sites.start()
         let o = overhead(false)
         let before = costsNow(false)
         let result = actual()
         let c = minus(costsNow(false).since(before), o)
         if c.allocatedBlocks > 0 {
-            failWith("expected the block to allocate nothing, but it allocated ${allocated(c)}")
+            failWith("expected the block to allocate nothing, but it allocated ${allocated(c)}${allocatedAt(sites)}")
         }
         return Subject(result, description)
     }
@@ -24,12 +26,14 @@ extend<T> Subject<() -> T> {
     /// Runs the block and fails if it allocated more than `limit` bytes in
     /// all, freed since or not; the subject of what it gave.
     pub fun allocatesAtMost(limit: ByteSize): Subject<T> {
+        use sites = Profiler(false, true, false)
+        sites.start()
         let o = overhead(false)
         let before = costsNow(false)
         let result = actual()
         let c = minus(costsNow(false).since(before), o)
         if c.allocatedBytes > limit.bytes {
-            failWith("expected the block to allocate at most ${limit}, but it allocated ${allocated(c)}")
+            failWith("expected the block to allocate at most ${limit}, but it allocated ${allocated(c)}${allocatedAt(sites)}")
         }
         return Subject(result, description)
     }

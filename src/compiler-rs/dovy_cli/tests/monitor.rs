@@ -400,6 +400,22 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     let (status, text) = run(&["export", "all.dovyrec", "--format", "html", "-o", "-"]);
     assert!(status == Some(0) && text.contains("<!DOCTYPE html>") && text.contains("acquireVsCodeApi"), "{text}");
     assert!(text.contains("\"summary\":\"Processor time") && !text.contains("@VIEW@"), "{text}");
+    // The page of a test's recording.
+    let project = tmp.join("recorded test");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("dovy.toml"), "[package]\nname = \"rt\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        project.join("src/main.dovy"),
+        "fun main() {}\n\n@Profile\ntest \"a page\" {\n    var x = 1\n    for i in 0..<50000000 {\n        x = (x * 31 + i) % 65537\n    }\n    assert(x >= 0)\n}\n",
+    )
+    .unwrap();
+    let out = dovy().arg("test").env("DOVY_MONITOR", &tool).current_dir(&project).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{text}");
+    let files = "\"a page\": target/test/profiles/a_page.dovyrec, target/test/profiles/a_page.html\n";
+    assert!(text.contains(files), "{text}");
+    let page = std::fs::read_to_string(project.join("target/test/profiles/a_page.html")).unwrap();
+    assert!(page.contains("<!DOCTYPE html>") && page.contains("main.dovy"), "{page}");
     // After `--for` the program goes on without the tool.
     let (status, text) = run(&["cpu", "--for", "100ms", "--quiet", "-o", "part.dovyrec", "--", program, "150", "x"]);
     assert!(status == Some(3) && text.contains("x free 150"), "{text}");

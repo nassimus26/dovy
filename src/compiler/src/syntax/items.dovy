@@ -922,7 +922,8 @@ fun setter(p: Parser): Kind {
     return Kind.SETTER
 }
 
-// `test "name" [for pattern in expr] { ... }` and `bench "name" { ... }`.
+// `test "name" [for pattern in expr] { ... }` and `bench "name" { ... }`,
+// whose block may start with parameters: `{ size: Int -> ... }` (19.14).
 fun testDecl(p: Parser, word: Kind, kind: Kind): Kind {
     p.bumpAs(word)
     literal(p)
@@ -933,7 +934,7 @@ fun testDecl(p: Parser, word: Kind, kind: Kind): Kind {
         headExpr(p)
     }
     if p.at(Kind.L_BRACE) {
-        block(p)
+        blockOrLambda(p)
     } else {
         p.error("expected the test's block")
     }
