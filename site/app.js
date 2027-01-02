@@ -51,6 +51,16 @@ function inWords(r, metric) {
   if (!more) return metric === "build" ? "same build time" : "same speed";
   return (factor < 2 ? more + "%" : fmtRatio(factor)) + (better ? " faster" : " slower");
 }
+// The same, naming the language: "7% faster than C", "same speed as C".
+function against(r, metric, lang) {
+  const words = inWords(r, metric);
+  return words + (words.startsWith("same") ? " as " : words.endsWith("the memory") ? " of " : " than ") + lang;
+}
+const DOES = { seconds: "Dovy is ", mib: "Dovy uses ", build: "Dovy builds " };
+const sentence = (r, metric, lang) => {
+  const words = against(r, metric, lang);
+  return (words.startsWith("same") ? "Dovy has the " : DOES[metric]) + words;
+};
 const inPlainWords = () => state.read === "words";
 const shownAs = (r, metric) => (inPlainWords() ? inWords(r, metric) : fmtRatio(r));
 // Under another language's figure, say who is faster: "Dovy 7% faster".
@@ -214,7 +224,7 @@ function drawOverall() {
   rows.sort((a, b) => a.r - b.r);
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 104 : 220, right = inPlainWords() ? 142 : 64, top = 30, rowH = 36, barH = 16;
+  const left = narrow ? 104 : 220, right = inPlainWords() ? (narrow ? 168 : 232) : 64, top = 30, rowH = 36, barH = 16;
   const bottom = top + rowH * rows.length;
   const svg = frame(width, bottom + 46);
   const ax = axis(rows.map((r) => r.r), left, width - right);
@@ -226,12 +236,12 @@ function drawOverall() {
     if (!narrow) el("text", { x: 92, y: cy, class: "sublabel" }, svg, version(row.lang));
     const x1 = ax.scale(1), x = ax.scale(row.r);
     const mark = bar(svg, x1, x, y, barH, row.lang);
-    el("text", { x: Math.max(x, x1) + 6, y: cy, class: "value" }, svg, (inPlainWords() ? "Dovy " : "") + shownAs(row.r, metric));
+    el("text", { x: Math.max(x, x1) + 6, y: cy, class: "value" }, svg, inPlainWords() ? (narrow ? against : sentence)(row.r, metric, row.lang) : fmtRatio(row.r));
     const hit = el("rect", { x: 0, y: top + i * rowH, width, height: rowH, class: "hit" }, svg);
     hover(hit, mark, () => {
       return `<b>${row.lang} <span style="font-weight:400;color:var(--ink-2)">${version(row.lang)}</span></b>
         <div class="row"><span>Geometric mean vs Dovy</span><span>${fmtRatio(row.r)}</span></div>
-        <div class="row"><span>In words</span><span>Dovy: ${inWords(row.r, metric)}</span></div>
+        <div class="row"><span>In words</span><span>${sentence(row.r, metric, row.lang)}</span></div>
         <div class="row"><span>Programs</span><span>${row.n}</span></div>`;
     });
   });
@@ -243,7 +253,7 @@ function drawPerBench() {
   const langs = charted().filter((l) => state.shown.has(l));
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 96 : 170, right = inPlainWords() ? 120 : 60, top = 30, barH = 11, gap = 3, groupGap = 18;
+  const left = narrow ? 96 : 170, right = inPlainWords() ? 172 : 60, top = 30, barH = 11, gap = 3, groupGap = 18;
   const groupH = Math.max(langs.length, 1) * (barH + gap) - gap;
   const benches = programs();
   const bottom = top + benches.length * (groupH + groupGap) - groupGap;
@@ -268,13 +278,13 @@ function drawPerBench() {
       const y = gy + j * (barH + gap);
       const x1 = ax.scale(1), x = ax.scale(r);
       const mark = bar(svg, x1, x, y, barH, lang);
-      el("text", { x: Math.max(x, x1) + 5, y: y + barH - 1, class: "value" }, svg, shownAs(r, metric));
+      el("text", { x: Math.max(x, x1) + 5, y: y + barH - 1, class: "value" }, svg, inPlainWords() ? against(r, metric, lang) : fmtRatio(r));
       const hit = el("rect", { x: left - 4, y: y - gap / 2, width: width - left + 4, height: barH + gap, class: "hit" }, svg);
       hover(hit, mark, () => `<b>${b.name}: ${lang} <span style="font-weight:400;color:var(--ink-2)">${version(lang)}</span></b>
         <div class="row"><span>${lang}</span><span>${fmtValue(by[lang][metric], metric)}</span></div>
         <div class="row"><span>Dovy</span><span>${fmtValue(by.Dovy[metric], metric)}</span></div>
         <div class="row"><span>Relative to Dovy</span><span>${fmtRatio(r)}</span></div>
-        <div class="row"><span>In words</span><span>Dovy: ${inWords(r, metric)}</span></div>`);
+        <div class="row"><span>In words</span><span>${sentence(r, metric, lang)}</span></div>`);
     });
   });
   base();
@@ -321,7 +331,7 @@ function draw() {
     : "";
   document.getElementById("chart-sub").innerHTML = note + (state.view === "table"
     ? (inPlainWords() ? "In brackets: how Dovy does beside that language." : "In brackets: relative to Dovy. Above 1× took longer or used more.")
-    : inPlainWords() && state.metric === "seconds" ? "“Dovy 7% faster”: for the same work, the other language takes 7% more time." : "");
+    : "");
   remember();
   document.getElementById("chips").style.display = state.view === "bench" ? "" : "none";
   document.querySelectorAll("#chips .chip").forEach((b) => {
