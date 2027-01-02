@@ -124,16 +124,15 @@ class RecordingTest {
     /** Each kind of function, of the project, of a package and of the library: its row shows its declaration. */
     @Test
     fun everyKindOfRowFindsItsMethod() {
-        val dovy = System.getProperty("dovy.binary")
-        val monitor = Path.of(dovy).resolveSibling("dovy-monitor")
-        assumeTrue("dovy and dovy-monitor are not built", Files.isExecutable(Path.of(dovy)) && Files.isExecutable(monitor))
+        val dovy = builtDovy()?.toString()
+        assumeTrue("dovy and dovy-monitor are not built", dovy != null)
         val kinds = Path.of("../testdata/kinds").toRealPath()
         val dir = Files.createTempDirectory("dovy-kinds")
         try {
             kinds.toFile().copyRecursively(dir.toFile(), overwrite = true)
             dir.resolve("target").toFile().deleteRecursively()
             fun run(vararg args: String): String {
-                val p = ProcessBuilder(dovy, *args).directory(dir.toFile()).redirectErrorStream(true).start()
+                val p = ProcessBuilder(dovy!!, *args).directory(dir.toFile()).redirectErrorStream(true).start()
                 return p.inputStream.bufferedReader().readText().also { assertEquals(it, 0, p.waitFor()) }
             }
             val places = Places(listOf(dir)) { Path.of(run("lsp", "--source", it).trim()) }
@@ -216,9 +215,8 @@ class RecordingTest {
     /** The real thing: a program built, recorded from its start to its end, and read back. */
     @Test
     fun aRealProgramIsRecorded() {
-        val dovy = System.getProperty("dovy.binary")
-        val monitor = Path.of(dovy).resolveSibling("dovy-monitor")
-        assumeTrue("dovy and dovy-monitor are not built", Files.isExecutable(Path.of(dovy)) && Files.isExecutable(monitor))
+        val dovy = builtDovy()?.toString()
+        assumeTrue("dovy and dovy-monitor are not built", dovy != null)
         val dir = Files.createTempDirectory("dovy-profile")
         try {
             val source = dir.resolve("hot.dovy")
@@ -228,7 +226,7 @@ class RecordingTest {
                     "    return x\n}\n\nfun main() {\n    print(hot(hot(3)))\n}\n",
             )
             fun run(vararg args: String): String {
-                val p = ProcessBuilder(dovy, *args).directory(dir.toFile()).redirectErrorStream(true).start()
+                val p = ProcessBuilder(dovy!!, *args).directory(dir.toFile()).redirectErrorStream(true).start()
                 return p.inputStream.bufferedReader().readText().also { assertEquals(it, 0, p.waitFor()) }
             }
             val program = Profiling.built(run("build", "hot.dovy", "-o", dir.resolve("hot").toString())).single()

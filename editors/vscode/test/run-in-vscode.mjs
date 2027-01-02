@@ -60,8 +60,8 @@ program("endless", "fun main() {\n    while true {\n        sleep(10ms)\n    }\n
 program("packs", "import util\n\nfun main() {\n    print(util.two())\n}\n");
 mkdirSync(path.join(project, "packs", "src", "util"));
 writeFileSync(path.join(project, "packs", "src", "util", "two.dovy"), "pub fun two(): Int = 2\n");
-const monitor = process.env.DOVY_MONITOR ?? path.join(path.dirname(dovy), "dovy-monitor");
-const profiling = process.platform !== "win32" && existsSync(monitor);
+const monitor = process.env.DOVY_MONITOR ?? path.join(path.dirname(dovy), process.platform === "win32" ? "dovy-monitor.exe" : "dovy-monitor");
+const profiling = existsSync(monitor);
 // Outside Windows the editor runs dovy through a script that also keeps its
 // standard error, shown when the tests fail. The extension reads it too: what
 // `dovy profile` can do, and why a build failed. `exec` keeps the process the

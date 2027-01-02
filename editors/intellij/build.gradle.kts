@@ -122,6 +122,8 @@ tasks {
     }
     test {
         // The DAP and LSP tests drive the real dovy binary when it is built.
-        systemProperty("dovy.binary", rootDir.resolve("../../target/release/dovy").absolutePath)
+        // DOVY names another than the release build.
+        val built = providers.environmentVariable("DOVY").orNull ?: rootDir.resolve("../../target/release/dovy").absolutePath
+        systemProperty("dovy.binary", built)
     }
 }
