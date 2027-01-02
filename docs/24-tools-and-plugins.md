@@ -1,6 +1,6 @@
 # Tools and plugins
 
-Install the `dovy` command with [a package manager](#install-the-dovy-command), or download it and the editor plugins from the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest): the `dovy` binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of `dovy`: `dovy lsp` answers everything about the code and `dovy dap` debugs it, so install `dovy` first. The latest release is [0.5.7](https://github.com/nassimus26/dovy/releases/latest), and every link below downloads the latest one. Every release is built from a tag on GitHub by the release workflow, and `SHA256SUMS` lists the checksum of each file.
+Install the `dovy` command with [a package manager](#install-the-dovy-command), or download it and the editor plugins from the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest): the `dovy` binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of `dovy`: `dovy lsp` answers everything about the code and `dovy dap` debugs it, so install `dovy` first. The latest release is [0.5.7](https://github.com/nassimus26/dovy/releases/latest), and every link below downloads the latest one, except the plugin for Android Studio and IntelliJ IDEA, whose latest version is 0.5.7. Every release is built from a tag on GitHub by the release workflow, and `SHA256SUMS` lists the checksum of each file.
 
 ## Downloads
 
@@ -13,7 +13,7 @@ Install the `dovy` command with [a package manager](#install-the-dovy-command), 
 | `dovy` for Windows x86-64 | [dovy-windows-x64.zip](https://dovy.cc/download.php?f=dovy-windows-x64.zip) | Windows 10 or newer |
 | `dovy` for Windows on Arm | [dovy-windows-arm64.zip](https://dovy.cc/download.php?f=dovy-windows-arm64.zip) | Windows 11 |
 | VS Code extension | [dovy.vsix](https://dovy.cc/download.php?f=dovy.vsix) | VS Code 1.91 or newer, and editors that install VSIX files |
-| Android Studio and IntelliJ IDEA plugin | [dovy-intellij.zip](https://dovy.cc/download.php?f=dovy-intellij.zip) | Android Studio 2026.1 and IntelliJ IDEA 2026.1 (build 261) or newer |
+| Android Studio and IntelliJ IDEA plugin | [dovy-intellij.zip](https://dovy.cc/download.php?f=dovy-intellij.zip&v=v0.5.7) | Android Studio 2026.1 and IntelliJ IDEA 2026.1 (build 261) or newer |
 | `dovy` for Debian and Ubuntu, Fedora and RHEL | `dovy_VERSION_amd64.deb`, `dovy_VERSION_arm64.deb`, `dovy-VERSION-1.x86_64.rpm`, `dovy-VERSION-1.aarch64.rpm` on the [release page](https://github.com/nassimus26/dovy/releases/latest) | glibc 2.35 or newer; prefer the [repositories](#debian-and-ubuntu-apt), which update |
 | Checksums | [SHA256SUMS](https://github.com/nassimus26/dovy/releases/latest/download/SHA256SUMS) | `shasum -a 256 -c SHA256SUMS --ignore-missing` |
 
