@@ -16,8 +16,8 @@ pub class BusyFrames {
     // Lent at this moment, and the frames drawn when it was.
     var out: Bool = false
     var before: Int = 0
-    // Whether the fiber that reads scrolls was started, and one is expected.
-    var reading: Bool = false
+    // The thread of the fiber that reads scrolls, and whether one is expected.
+    var readOn: Int = 0
     var scrolled: Bool = false
     /// Whether the last call lent for drew frames: the window's clock has
     /// that time to make up (`advance`).
@@ -42,7 +42,8 @@ pub class BusyFrames {
     /// The program's code is about to run. `start` runs the platform's
     /// drawing fiber for the stage, in the scope, the first time; `read`,
     /// the one that reads the window's scrolls on the thread it is given
-    /// (`readWhileBusy`), the first time the window has one to itself.
+    /// (`readWhileBusy`), the first time the window has one to itself, and
+    /// each time it has another.
     pub fun lend(scale: f32, every: Duration, start: (TaskScope, Stage) -> Unit, read: ((TaskScope, Stage, Int) -> Unit)? = null) {
         let f = held ?? return
         if out {
@@ -62,8 +63,9 @@ pub class BusyFrames {
         out = true
         let thread = if read == null then 0 else takenThread()
         let tasks = scope
-        if read != null and thread != 0 and not reading and tasks != null {
-            reading = true
+        if read != null and thread != 0 and thread != readOn and tasks != null {
+            readOn = thread
+            now.changeReader()
             clearingContext { read(tasks, now, thread) }
             now.awaitReader()
         }
@@ -130,7 +132,7 @@ pub class BusyFrames {
         scope?.close()
         stage = null
         scope = null
-        reading = false
+        readOn = 0
     }
 }
 

@@ -397,6 +397,7 @@ pub shared class Stage {
     var reads: Bool = false
     var said: Bool = false
     var on: Int = 0
+    var readers: Int = 0
     var wanted: Bool = false
     var asked: Bool = false
     var askedAt: Int = 0
@@ -482,11 +483,22 @@ pub shared class Stage {
         waitUntil { said }
     }
 
-    /// For that fiber: waits until it is to read what came; false when the
-    /// window has closed. `answered` ends it.
-    pub fun awaitAsk(): Bool {
-        waitUntil { over or asked }
-        return not over
+    /// Another fiber is to read from now on, since the window's has gone to
+    /// another thread: the one before it ends.
+    pub fun changeReader() {
+        readers += 1
+        reads = false
+        said = false
+    }
+
+    /// Which of these fibers reads, for `awaitAsk`.
+    pub get readerNow: Int = readers
+
+    /// For the fiber `mine`: waits until it is to read what came; false when
+    /// the window has closed, or another fiber reads. `answered` ends it.
+    pub fun awaitAsk(mine: Int): Bool {
+        waitUntil { over or asked or readers != mine }
+        return not over and readers == mine
     }
 
     /// Whether that fiber is to read and has not yet.
