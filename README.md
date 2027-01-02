@@ -24,7 +24,7 @@ Dovy is a statically typed, compiled language for code that has to be quick to w
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
 
-> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-eleven-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
+> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-twelve-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
 >
 > **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-ND 4.0 ([details](#licence)).
 
@@ -305,9 +305,9 @@ A service is declared in a few lines ([a complete service](#a-complete-service))
 
 `dovy migrate` has the language model of your choice translate whole projects from **Java, Python, PHP and Rust**, guided by a porting kit that ships with the compiler, then runs the projects' own tests and differential runs against the result and keeps only what passes ([chapter 16](spec/16-migration.md)).
 
-## Measured: the same programs in eleven languages
+## Measured: the same programs in twelve languages
 
-Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, on the latest release of each (15 December 2026), eight of them whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an order book over maps, lists and sets, an interpreter, a ray tracer, a log report). Over all thirty, Dovy is ahead of every other language: Mk takes 1.01x its time, Zig 1.06x, C 1.07x, Rust 1.17x and Go 1.65x, with C#, Java, JavaScript, PHP and Python further behind. On the kernels it leads every language (Mk 1.03x, Zig 1.16x, C 1.19x, Rust 1.22x); on the whole programs it is ahead of Rust and Go and still behind C, Zig and Mk (0.82x, 0.88x, 0.96x), on maps, JSON and string formatting. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
+Thirty-eight programs in Dovy, C, Rust, Go, Zig, Mk, Blood, Java, C#, JavaScript, PHP and Python, each language at its best and on its latest release (1 January 2027): twenty-five kernels and thirteen whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an interpreter, a ray tracer, a log report, a parcel service). Over all of them Dovy is faster than C on average: C takes 1.07x its time, Rust 1.14x, Zig 1.16x, Mk 1.21x, Blood 1.34x and Go 1.51x, with C#, Java, JavaScript, PHP and Python further behind. Without the three that measure libraries more than compilers, C takes 0.99x: level. On the whole programs C is still ahead (0.97x), most of all on counted references and maps that hold lists; Rust takes 1.10x and Zig 1.09x. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/benchmarks.html).
 
 ## Performance targets
 

@@ -95,7 +95,7 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
 
     override fun suggestedName(): String {
         val what = when {
-            command == DovyCommand.TEST && arguments.isNotEmpty() -> arguments
+            command == DovyCommand.TEST && arguments.isNotEmpty() -> ParametersListUtil.parse(arguments).joinToString(" ")
             target.isNotEmpty() -> File(target).name
             else -> project.name
         }

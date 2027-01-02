@@ -477,6 +477,50 @@ fun main() {
 }
 ";
 
+const DOCUMENTED: &str = "/// The price of an order.
+fun total(prices: List<Int>, delivery: Int): Int {
+    var sum = 0
+    for price in prices {
+        sum += price
+    }
+    return sum + delivery
+}
+
+/// Twice a number.
+fun twice(n: Int): Int = match n {
+    0 -> 0
+    other -> other * 2
+}
+
+/// A point.
+value Point(x: Int)
+
+fun main() {
+    let shown = total([1], 2) + twice(3) + Point(1).x
+    print(shown)
+}
+";
+
+#[test]
+fn hovering_a_local_does_not_show_its_functions_documentation() {
+    let (_dir, root) = project(DOCUMENTED);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "documentation of names");
+    c.initialize(&root, json!({}));
+    c.open(&doc, DOCUMENTED);
+    c.diagnostics("a documented program", &doc);
+    for needle in
+        ["total([1]", "twice(3)", "Point(1)", "shown)", "prices {", "delivery\n", "sum +=", "price\n", "other * 2"]
+    {
+        c.request(
+            needle,
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": doc }, "position": at(DOCUMENTED, needle, 0, 0) }),
+        );
+    }
+    c.finish();
+}
+
 #[test]
 fn hovering_shows_named_facts() {
     let (_dir, root) = project(GIVEN);

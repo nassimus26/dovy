@@ -1274,6 +1274,15 @@ internal class Analysis(
         if decl < 0 {
             return null
         }
+        // A parameter or a local inside the declaration is not what the
+        // comment speaks of: only the declaration's own name is.
+        var part = token
+        while tree.parents[part] != decl {
+            part = tree.parents[part]
+        }
+        if not tree.isToken(part) and not [Kind.NAME, Kind.BIND_PAT, Kind.TUPLE_PAT, Kind.CTOR_PAT, Kind.LIST_PAT].contains(tree.kinds[part]) {
+            return null
+        }
         var lines: List<String> = []
         let first = firstToken(tree, decl)
         if first < 0 {

@@ -360,6 +360,72 @@ fun main() {
 ";
 
 /// A variable and a signature show the named facts of their values (13.6).
+const DOCUMENTED: &str = "/// The price of an order.
+fun total(prices: List<Int>, delivery: Int): Int {
+    var sum = 0
+    for price in prices {
+        sum += price
+    }
+    return sum + delivery
+}
+
+/// Twice a number.
+fun twice(n: Int): Int = match n {
+    0 -> 0
+    other -> other * 2
+}
+
+/// A point.
+value Point(x: Int)
+
+fun main() {
+    let shown = total([1], 2) + twice(3) + Point(1).x
+    print(shown)
+}
+";
+
+/// A declaration's documentation is shown on its own name, not on the
+/// parameters and locals inside it.
+#[test]
+fn hovering_a_local_does_not_show_its_functions_documentation() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, DOCUMENTED).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": DOCUMENTED } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    for (needle, shown, docs) in [
+        ("total([1]", "fun total(", Some("The price of an order.")),
+        ("twice(3)", "fun twice(", Some("Twice a number.")),
+        ("Point(1)", "Point(", Some("A point.")),
+        ("shown)", "let shown: Int", None),
+        ("prices {", "prices: List<Int>", None),
+        ("delivery\n", "delivery: Int", None),
+        ("sum +=", "sum: Int", None),
+        ("price\n", "price: Int", None),
+        ("other * 2", "other: Int", None),
+    ] {
+        let h = c.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": doc }, "position": at(DOCUMENTED, needle, 0, 0) }),
+        );
+        let text = h["contents"]["value"].as_str().unwrap_or_default();
+        assert!(text.contains(shown), "{needle}: {h}");
+        match docs {
+            Some(d) => assert!(text.contains(d), "{needle}: {h}"),
+            None => assert!(!text.contains("The price") && !text.contains("Twice"), "{needle}: {h}"),
+        }
+    }
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 #[test]
 fn hovering_shows_named_facts() {
     let (_dir, root) = project();
