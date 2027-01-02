@@ -224,7 +224,7 @@ function drawOverall() {
   rows.sort((a, b) => a.r - b.r);
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 104 : 220, right = inPlainWords() ? (narrow ? 168 : 232) : 64, top = 30, rowH = 36, barH = 16;
+  const left = narrow ? 104 : 220, right = inPlainWords() ? (narrow ? (metric === "mib" ? 192 : 168) : 232) : 64, top = 30, rowH = 36, barH = 16;
   const bottom = top + rowH * rows.length;
   const svg = frame(width, bottom + 46);
   const ax = axis(rows.map((r) => r.r), left, width - right);
@@ -253,7 +253,7 @@ function drawPerBench() {
   const langs = charted().filter((l) => state.shown.has(l));
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 96 : 170, right = inPlainWords() ? 172 : 60, top = 30, barH = 11, gap = 3, groupGap = 18;
+  const left = narrow ? 96 : 170, right = inPlainWords() ? (metric === "mib" ? 192 : 172) : 60, top = 30, barH = 11, gap = 3, groupGap = 18;
   const groupH = Math.max(langs.length, 1) * (barH + gap) - gap;
   const benches = programs();
   const bottom = top + benches.length * (groupH + groupGap) - groupGap;
