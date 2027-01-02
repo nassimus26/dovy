@@ -211,8 +211,18 @@ fn mlir(
             Err(format!("{what} refused kernel `{name}`:\n{}", String::from_utf8_lossy(&out.stderr).trim_end()))
         };
         if form == Form::Cuda {
+            let said = run(std::process::Command::new(&opt).arg("--version"), "mlir-opt")?;
+            let version = dovy_codegen_gpu::mlir::version(&said).unwrap_or(0);
+            if version < dovy_codegen_gpu::mlir::OLDEST {
+                let has = if version == 0 { "an unknown version".into() } else { format!("LLVM {version}") };
+                return Err(format!(
+                    "`DOVY_KERNELS=mlir` needs the `mlir-opt` of LLVM {} or later, and {} is of {has}",
+                    dovy_codegen_gpu::mlir::OLDEST,
+                    opt.display()
+                ));
+            }
             let dialect = dir.join("dialect.mlir");
-            std::fs::write(&dialect, dovy_codegen_gpu::mlir::DIALECT)
+            std::fs::write(&dialect, dovy_codegen_gpu::mlir::dialect(version))
                 .map_err(|e| format!("cannot write {}: {e}", dialect.display()))?;
             let kernel = write("kernel.mlir", &dovy_codegen_gpu::mlir::write(k, Form::Dialect))?;
             run(

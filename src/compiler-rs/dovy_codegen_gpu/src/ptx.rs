@@ -668,6 +668,10 @@ pub fn host_ir(ir: &str) -> String {
         }
         l = l.replace("internal addrspace(3) global", "internal global");
         l = l.replace("@llvm.nvvm.barrier0", "@dovy_barrier");
+        // The barrier and the entry as MLIR writes them since LLVM 20.
+        l = l.replace("@llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)", "@dovy_barrier()");
+        l = l.replace("@llvm.nvvm.barrier.cta.sync.aligned.all(i32)", "@dovy_barrier()");
+        l = l.replace("define ptx_kernel void", "define void");
         while let Some(at) = l.find("@llvm.nvvm.read.ptx.sreg.") {
             let rest = &l[at + "@llvm.nvvm.read.ptx.sreg.".len()..];
             let end = rest.find('(').unwrap_or(rest.len());

@@ -153,6 +153,14 @@ jobs:
           DOVY_GPU_REQUIRED: ${{ matrix.target == 'linux-x64' && 'vulkan,webgpu,clang,naga' || '' }}
           DOVY_VERIFY_MIR: "0"
           DOVY_CONFORMANCE_SHARD: 0/6
+      # Kernels through MLIR (chapter 21.8), by both compilers: with the LLVM
+      # of the toolchain component, with the first one that reads the
+      # dialect's declaration in its present spelling, and with the newest
+      # one Ubuntu has. The tests skip where MLIR's tools are missing, and
+      # fail here.
+      - name: Kernels through MLIR
+        if: matrix.target == 'linux-x64' && startsWith(matrix.part, 'selfhost') && !inputs.probe
+        run: tools/ci/mlir-kernels.sh 18 20 22
       - name: Verify MIR
         if: matrix.target == 'linux-x64' && !startsWith(matrix.part, 'selfhost') && !inputs.probe && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         timeout-minutes: 90
