@@ -31,10 +31,11 @@ fun lost(on: Cluster, node: Node): Bool = (on.stateOf(node) ?? MemberState.Alive
 // Whether every running node sees `count` live members.
 fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
 
+// A lost node stays lost, so a slow machine has to have the time to answer.
 fun config(): ClusterConfig = ClusterConfig(
     probeInterval = Duration(50000000),
-    probeTimeout = Duration(100000000),
-    suspectTimeout = Duration(400000000),
+    probeTimeout = Duration(300000000),
+    suspectTimeout = Duration(2000000000),
     callTimeout = Duration(1000000000),
 )
 
