@@ -56,9 +56,9 @@ The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../s
 
 ## Running on every device, and using what one device does best
 
-Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same code. Where a platform has a faster implementation (cuDNN and FlashAttention-style kernels on NVIDIA, MPSGraph on Apple, MIOpen on AMD) the layer uses it automatically. Your own code can also use one platform's features directly (planned, spec 27.7, *Backend-specific operations*):
+Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same code. Where a platform has a faster implementation (cuDNN and FlashAttention-style kernels on NVIDIA, MPSGraph on Apple, MIOpen on AMD) the layer uses it automatically. Your own code can also use one platform's features directly (spec 27.7, *Backend-specific operations*, which says what is built):
 
-- `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` expose what only that backend has: tensor-core instructions, TMA, cuBLASLt epilogues, NCCL; `simdgroup_matrix`, MPSGraph and the Neural Engine; cooperative matrices.
+- `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` and `gpu.webgpu` have what the threads of a warp, a wave, a SIMD group or a subgroup can do together. Planned: tensor-core instructions, TMA, cuBLASLt epilogues; `simdgroup_matrix`, MPSGraph and the Neural Engine; cooperative matrices.
 - `dev.has(Feature.Fp8)`, `dev.cuda?.computeCapability` tell what the device supports.
 - `@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)` gives a kernel a faster version for one platform; the portable one runs everywhere else, and tests compare them.
 - `@Op` declares your own tensor operation with its derivative and one implementation per backend, as `torch.library` and CUDA extensions do, with no C++.

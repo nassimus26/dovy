@@ -252,7 +252,7 @@ Not yet: C calls, which it reports as unsupported.
 
 ### What is given up
 
-- The `dovy` tool stays one static binary with Cranelift and LLVM. MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component that `dovy toolchain mlir` fetches, pinned to the compiler's version ([18](18-tooling.md)). A build never downloads it by itself: without it the same program runs with the same results, its `@Fused` functions as loops. The component has `mlir-opt`, `mlir-translate` and the libraries they load (`tools/packaging/build-mlir.sh`, 77 MB for Linux on x86-64), in `~/.dovy/toolchains/mlir-<version>`; releases have it for Linux on x86-64 and arm64.
+- The `dovy` tool stays one static binary with Cranelift and LLVM. MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component that `dovy toolchain mlir` fetches, pinned to the compiler's version ([18](18-tooling.md)). A build never downloads it by itself: without it the same program runs with the same results, its `@Fused` functions as loops. The component has `mlir-opt`, `mlir-translate` and the libraries they load (`tools/packaging/build-mlir.sh`, 77 MB for Linux on x86-64), in `~/.dovy/toolchains/mlir-<version>`; releases have it for Linux and macOS on x86-64 and arm64, and for Windows on x86-64, all of LLVM 18 (`tools/packaging/get-mlir.sh`).
 - MLIR and LLVM are C++ projects that change their interfaces often. Dovy pins one version of each per compiler release, uses MLIR through its stable C API, and upgrades them together on the release cadence of [26](26-evolution.md), with the benchmark gates of 27 deciding whether an upgrade ships.
 
 ## 21.9 Testing the compiler
