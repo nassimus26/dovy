@@ -1,0 +1,211 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The packages `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` and
+// `gpu.webgpu` (27.7): a variant of a kernel for each backend, which computes
+// over the threads of a warp, a wave, a SIMD group or a subgroup. Each block
+// gives the sum, the greatest and the least of its numbers, how many are
+// above 0, and whether any or all are; the portable kernel reads them one by
+// one, and the variants must give the same. The numbers are whole, so that a
+// sum is the same in any order.
+// src/compiler-rs/dovy_cli/tests/gpu.rs runs it on the devices there are.
+
+import gpu.cuda
+import gpu.metal
+import gpu.rocm
+import gpu.vulkan
+import gpu.webgpu
+import gpu.{Backend, Device, GpuSlice, Thread}
+import os
+
+const BLOCK: Int = 64
+const GIVEN: Int = 6
+
+@Kernel
+fun figures(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    if thread.local.x == 0 {
+        let first = thread.block.x * BLOCK
+        var (sum, top, low) = (f32(0), xs[first], xs[first])
+        var above = 0
+        for i in first..<first + BLOCK {
+            let x = xs[i]
+            sum += x
+            top = if x > top then x else top
+            low = if x < low then x else low
+            above += if x > f32(0) then 1 else 0
+        }
+        write(out, thread.block.x, sum, top, low, above, above > 0, above == BLOCK)
+    }
+}
+
+fun write(
+    out: GpuSlice<f32>,
+    block: Int,
+    sum: f32,
+    top: f32,
+    low: f32,
+    above: Int,
+    any: Bool,
+    all: Bool,
+) {
+    let at = block * GIVEN
+    out[at] = sum
+    out[at + 1] = top
+    out[at + 2] = low
+    out[at + 3] = f32(above)
+    out[at + 4] = if any then f32(1) else f32(0)
+    out[at + 5] = if all then f32(1) else f32(0)
+}
+
+// Two warps a block: what each found goes through shared memory.
+@Kernel(variantOf = "figures", on = "Cuda")
+fun figuresCuda(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let part = thread.shared<f32>(192)
+    let x = xs[thread.global.x]
+    let (sum, top, low) = (cuda.sum(x), cuda.max(x), cuda.min(x))
+    let above = cuda.countIf(x > f32(0))
+    let (any, all) = (cuda.any(x > f32(0)), cuda.all(x > f32(0)))
+    if cuda.lane() == 0 {
+        let at = cuda.warp() * GIVEN
+        part[at] = sum
+        part[at + 1] = top
+        part[at + 2] = low
+        part[at + 3] = f32(above)
+        part[at + 4] = if any then f32(1) else f32(0)
+        part[at + 5] = if all then f32(1) else f32(0)
+    }
+    thread.sync()
+    if thread.local.x == 0 {
+        gather(thread, part, out, BLOCK / cuda.laneCount())
+    }
+}
+
+fun gather(thread: Thread, part: GpuSlice<f32>, out: GpuSlice<f32>, groups: Int) {
+    var (sum, top, low) = (part[0], part[1], part[2])
+    var (above, any, all) = (part[3], part[4], part[5])
+    for g in 1..<groups {
+        let at = g * GIVEN
+        sum += part[at]
+        top = if part[at + 1] > top then part[at + 1] else top
+        low = if part[at + 2] < low then part[at + 2] else low
+        above += part[at + 3]
+        any = if part[at + 4] > any then part[at + 4] else any
+        all = if part[at + 5] < all then part[at + 5] else all
+    }
+    write(out, thread.block.x, sum, top, low, Int(above), any > f32(0), all > f32(0))
+}
+
+@Kernel(variantOf = "figures", on = "Rocm")
+fun figuresRocm(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let part = thread.shared<f32>(192)
+    let x = xs[thread.global.x]
+    let (sum, top, low) = (rocm.sum(x), rocm.max(x), rocm.min(x))
+    let above = rocm.countIf(x > f32(0))
+    let (any, all) = (rocm.any(x > f32(0)), rocm.all(x > f32(0)))
+    if rocm.lane() == 0 {
+        let at = thread.local.x / rocm.laneCount() * GIVEN
+        part[at] = sum
+        part[at + 1] = top
+        part[at + 2] = low
+        part[at + 3] = f32(above)
+        part[at + 4] = if any then f32(1) else f32(0)
+        part[at + 5] = if all then f32(1) else f32(0)
+    }
+    thread.sync()
+    if thread.local.x == 0 {
+        gather(thread, part, out, BLOCK / rocm.laneCount())
+    }
+}
+
+@Kernel(variantOf = "figures", on = "Metal")
+fun figuresMetal(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let part = thread.shared<f32>(384)
+    let x = xs[thread.global.x]
+    let (sum, top, low) = (metal.sum(x), metal.max(x), metal.min(x))
+    let above = metal.countIf(x > f32(0))
+    let (any, all) = (metal.any(x > f32(0)), metal.all(x > f32(0)))
+    if metal.isFirst() {
+        let at = metal.simdgroup() * GIVEN
+        part[at] = sum
+        part[at + 1] = top
+        part[at + 2] = low
+        part[at + 3] = f32(above)
+        part[at + 4] = if any then f32(1) else f32(0)
+        part[at + 5] = if all then f32(1) else f32(0)
+    }
+    thread.sync()
+    if thread.local.x == 0 {
+        gather(thread, part, out, metal.simdgroupCount())
+    }
+}
+
+// What the lanes of a SIMD group read of each other: their own numbers, from
+// the last lane to the first, and the sum of those before.
+@Kernel
+fun lanes(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    out[thread.global.x] = f32(0)
+}
+
+@Kernel(variantOf = "lanes", on = "Metal")
+fun lanesMetal(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let x = xs[thread.global.x]
+    let (at, count) = (metal.lane(), metal.laneCount())
+    let first = thread.global.x - at
+    var before: f32 = 0.0
+    for i in first..<first + at {
+        before += xs[i]
+    }
+    let right =
+        metal.shuffle(x, count - 1 - at) == xs[first + count - 1 - at] and metal.prefixSum(x) == before and metal.readFirst(x) == xs[first]
+    let product = metal.product(if at == 1 then x else f32(1)) == xs[first + 1]
+    out[thread.global.x] = if right and product then f32(1) else f32(0)
+}
+
+@Kernel(variantOf = "lanes", on = "Vulkan")
+fun lanesVulkan(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let x = xs[thread.global.x]
+    let (at, count) = (vulkan.lane(), vulkan.laneCount())
+    let first = thread.global.x - at
+    var before: f32 = 0.0
+    for i in first..<first + at {
+        before += xs[i]
+    }
+    let right = vulkan.shuffle(x, count - 1 - at) == xs[first + count - 1 - at] and vulkan.prefixSum(x) == before and vulkan.readFirst(x) == xs[first]
+    let whole = vulkan.sum(x) == vulkan.readFirst(vulkan.sum(x)) and vulkan.max(x) >= x and vulkan.min(x) <= x
+    let counted = vulkan.countIf(at == 0) == 1 and vulkan.any(at == 0) and vulkan.all(at < count) and vulkan.isFirst() == (at == 0)
+    let product = vulkan.product(if at == 1 then x else f32(1)) == xs[first + 1]
+    out[thread.global.x] = if right and whole and counted and product then f32(1) else f32(0)
+}
+
+@Kernel(variantOf = "lanes", on = "WebGpu")
+fun lanesWebGpu(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    let x = webgpu.sum(xs[thread.global.x])
+    out[thread.global.x] = if webgpu.any(x > f32(0)) then x else f32(webgpu.lane())
+}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda"   -> Device.openCuda().orFail("CUDA")
+    "rocm"   -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal"  -> Device.openMetal().orFail("Metal")
+    else     -> Device.cpu()
+}
+
+fun main(): Result<Unit> {
+    let dev = open()
+    let blocks = 5
+    let data = List.generate(blocks * BLOCK) { i -> f32((i * 37 + 11) % 101 - (if i / BLOCK == 3 then 0 else 50) + (if i / BLOCK == 4 then -60 else 1)) }
+    let xs = dev.upload(data)?
+    let out = dev.upload(List.generate(blocks * GIVEN) { _ -> f32(-7) })?
+    launchFigures(xs.slice, out.slice, on = dev, threads = blocks * BLOCK, block = BLOCK)?
+    let got = out.download()?
+    for b in 0..<blocks {
+        print(got.drop(b * GIVEN).take(GIVEN))
+    }
+    let seen = dev.upload(List.generate(blocks * BLOCK) { _ -> f32(-7) })?
+    launchLanes(xs.slice, seen.slice, on = dev, threads = blocks * BLOCK, block = BLOCK)?
+    let marks = seen.download()?
+    let right = marks.filter({ v -> v == f32(1) }).count
+    print(if dev.backend == Backend.Metal or dev.backend == Backend.Vulkan { "$right of ${blocks * BLOCK} lanes right" } else { "the portable kernel: $right" })
+    return Ok(())
+}

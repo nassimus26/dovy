@@ -27,9 +27,12 @@
 // One fiber queues the work of all the devices, whose launches do not wait:
 // they compute at once, and the program waits twice a step, before the spans
 // are exchanged and before their sums are.
+//
+// Where every replica has a GPU of its own and the vendor's library is there,
+// NCCL or RCCL adds up the blocks instead, over every link between the GPUs.
 
-import gpu.{Device, GpuError}
-import gpu.tensor.{DeviceTensor, addTo, copyTo, fillWith, filled}
+import gpu.{Device, DeviceGroup, GpuError}
+import gpu.tensor.{DeviceTensor, addTo, copyTo, fillWith, filled, scaleBy}
 import ml.{Layer}
 import tensor.{Tensor}
 
@@ -65,7 +68,18 @@ pub class DeviceReplicas(
     let arrived: List<DeviceTensor> = models.indexed().map { (i, m) -> room(m, spans[i]) }
     let sums: List<DeviceTensor> = models.indexed().map { (i, m) -> room(m, spans[i]) }
 
+    // The vendor's library over these devices, or why there is none.
+    let group: Result<DeviceGroup, GpuError> = Device.joined(models.map { it.device })
+
     pub get count: Int = models.count
+
+    /// How the gradients of the replicas are added up: by `NCCL` or `RCCL`, or
+    /// by `copies` from a device to another.
+    pub get through: String = match group {
+        Ok(g)  -> g.name
+        Err(_) -> "copies"
+    }
+
     pub get devices: List<Device> = models.map { it.device }
 
     /// One step on a batch of `rows` rows. `work` is called for each replica in
@@ -136,6 +150,20 @@ pub class DeviceReplicas(
     // their sum with the weights `shares`: device `k` adds up `spans[k]` in
     // `sums[k]`.
     fun average(blocks: List<DeviceTensor>, spans: List<(Int, Int)>, sums: List<DeviceTensor>, shares: List<f32>): Result<Unit, GpuError> {
+        match group {
+            Ok(g) -> {
+                for (r, block) in blocks.indexed() {
+                    // A replica without rows counts for nothing, whatever it holds.
+                    if shares[r] > 0.0 {
+                        scaleBy(block, shares[r])
+                    } else {
+                        fillWith(block, 0.0)
+                    }
+                }
+                return g.sum(blocks.map { it.slice })
+            }
+            Err(_) -> {}
+        }
         for k in 0..<count {
             fillWith(sums[k], 0.0)
         }

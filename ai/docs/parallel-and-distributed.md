@@ -114,7 +114,7 @@ A `ShardedTensor` or `PerDevice` value spreads a tensor over a cluster's devices
 
 ## Planned
 
-> **Planned.** Collectives on GPUs through NCCL and the vendor libraries, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device ([GPU](gpu.md)).
+> **Planned.** Collectives between the GPUs of several machines through NCCL and RCCL, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device ([GPU](gpu.md)).
 
 The complete program on this page is also in the [AI and numerical computing guide](../../docs/13-ai-and-numbers.md), where the compiler's test suite runs it and checks its output.
 

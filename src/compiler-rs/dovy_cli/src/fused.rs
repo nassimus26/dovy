@@ -35,7 +35,7 @@ const PASSES: [&str; 10] = [
 /// tools or `PATH`, or beside clang.
 pub(crate) fn tools() -> Option<(PathBuf, PathBuf)> {
     let pair = |dir: &Path| {
-        let (o, t) = (dir.join("mlir-opt"), dir.join("mlir-translate"));
+        let (o, t) = (dir.join(crate::toolchains::MLIR_OPT), dir.join(crate::toolchains::MLIR_TRANSLATE));
         (o.is_file() && t.is_file()).then_some((o, t))
     };
     if let Some(dir) = std::env::var_os("DOVY_MLIR") {

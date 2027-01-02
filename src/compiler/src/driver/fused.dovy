@@ -31,7 +31,8 @@ const FUSED_PASSES: List<String> = [
 
 // `mlir-opt` and `mlir-translate` in `dir`, when both are there.
 fun fusedPair(dir: String): (String, String)? {
-    let (o, t) = (joinPath(dir, "mlir-opt"), joinPath(dir, "mlir-translate"))
+    let exe = if WINDOWS then ".exe" else ""
+    let (o, t) = (joinPath(dir, "mlir-opt$exe"), joinPath(dir, "mlir-translate$exe"))
     return if isFile(o) and isFile(t) then (o, t) else null
 }
 

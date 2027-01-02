@@ -174,19 +174,21 @@ jobs:
         include:
           - { target: linux-x64, os: ubuntu-24.04 }
           - { target: linux-arm64, os: ubuntu-24.04-arm }
+          - { target: macos-arm64, os: macos-15 }
+          - { target: macos-x64, os: macos-15-intel }
+          - { target: windows-x64, os: windows-2022 }
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
       - name: Package
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq mlir-18-tools patchelf >/dev/null
-          tools/packaging/build-mlir.sh /usr/lib/llvm-18 ${{ matrix.target }} dist
+        shell: bash
+        run: tools/packaging/get-mlir.sh ${{ matrix.target }} dist
       - name: Attach to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/*.tar.gz --clobber --repo "$GITHUB_REPOSITORY"
+        shell: bash
+        run: gh release upload "$TAG" dist/dovy-mlir-* --clobber --repo "$GITHUB_REPOSITORY"
 
   vscode:
     name: VS Code extension

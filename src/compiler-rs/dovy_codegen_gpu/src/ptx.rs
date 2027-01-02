@@ -540,6 +540,17 @@ pub fn llvm_ir(k: &Kernel) -> String {
                         w.store(*p, &v);
                     }
                 }
+                FStmt::Own { dest, own, args, .. } => {
+                    let ts = own.args.chars().map(crate::own::Own::llvm);
+                    let vs: Vec<String> =
+                        args.iter().zip(ts).map(|(a, t)| format!("{t} {}", w.operand(a, t))).collect();
+                    let t = crate::own::Own::llvm(own.ret);
+                    let v = w.ins(format!("call {t} @{}({})", own.symbol(), vs.join(", ")));
+                    if let Some(p) = dest {
+                        let v = w.coerce(v, t, ty(p.ty));
+                        w.store(*p, &v);
+                    }
+                }
                 FStmt::Copy { dst, src } => {
                     if dst.ty.is_agg() {
                         let n = w.size_of(dst.ty);
@@ -668,6 +679,10 @@ pub fn host_ir(ir: &str) -> String {
         }
         l = l.replace("internal addrspace(3) global", "internal global");
         l = l.replace("@llvm.nvvm.barrier0", "@dovy_barrier");
+        // The barrier and the entry as MLIR writes them since LLVM 20.
+        l = l.replace("@llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)", "@dovy_barrier()");
+        l = l.replace("@llvm.nvvm.barrier.cta.sync.aligned.all(i32)", "@dovy_barrier()");
+        l = l.replace("define ptx_kernel void", "define void");
         while let Some(at) = l.find("@llvm.nvvm.read.ptx.sreg.") {
             let rest = &l[at + "@llvm.nvvm.read.ptx.sreg.".len()..];
             let end = rest.find('(').unwrap_or(rest.len());

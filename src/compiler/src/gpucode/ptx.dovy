@@ -623,6 +623,20 @@ pub fun ptxIr(k: Kernel, mathLl: String): String {
                         w.store(dest, c)
                     }
                 }
+                FStmt.Own(dest, _, own, args) -> {
+                    var vs: List<String> = []
+                    for i in 0..<args.count {
+                        let t = ownType(own.args.drop(i).take(1))
+                        let v = w.operand(args[i], t)
+                        vs.add("$t $v")
+                    }
+                    let t = ownType(own.ret)
+                    let v = w.ins("call $t @${own.symbol()}(${vs.join(", ")})")
+                    if dest != null {
+                        let c = w.coerce(v, t, llTy(dest.ty))
+                        w.store(dest, c)
+                    }
+                }
                 FStmt.Copy(dst, src) -> {
                     if mtyIsAgg(dst.ty) {
                         let n = w.sizeOf(dst.ty)
@@ -743,6 +757,10 @@ pub fun hostIr(ir: String): String {
         }
         l = l.replace("internal addrspace(3) global", "internal global")
         l = l.replace("@llvm.nvvm.barrier0", "@dovy_barrier")
+        // The barrier and the entry as MLIR writes them since LLVM 20.
+        l = l.replace("@llvm.nvvm.barrier.cta.sync.aligned.all(i32 0)", "@dovy_barrier()")
+        l = l.replace("@llvm.nvvm.barrier.cta.sync.aligned.all(i32)", "@dovy_barrier()")
+        l = l.replace("define ptx_kernel void", "define void")
         let sreg = "@llvm.nvvm.read.ptx.sreg."
         var s = l.__find(sreg, 0)
         while s >= 0 {

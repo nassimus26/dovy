@@ -1,0 +1,92 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What only ROCm has in a kernel (chapter 27.7): a block's threads run in
+// waves, of 64 threads or of 32 by the GPU, which read each other's values
+// without shared memory.
+
+// Each is an instruction of the GPU, which the compiler writes in place of the
+// call (`dovy_codegen_gpu::own`); the body below is what a group of one thread
+// gives. They are called from a variant of a kernel for this backend, and a
+// call from anywhere else is a compile error (27.7).
+
+/// The place of this thread among those of its wave, from 0.
+@BackendOnly(on = "Rocm")
+pub fun lane(): Int = 0
+
+/// The threads of a wave: 64, or 32 on the GPUs of the gfx10 and gfx11
+/// families.
+@BackendOnly(on = "Rocm")
+pub fun laneCount(): Int = 1
+
+/// What `x` is in the thread at `lane` of this wave. `lane` is the same in
+/// every thread that calls it, and its thread is one of them.
+@BackendOnly(on = "Rocm")
+pub fun readLane(x: f32, lane: Int): f32 = x
+
+/// What `x` is in the first thread of the wave that calls it.
+@BackendOnly(on = "Rocm")
+pub fun readFirst(x: f32): f32 = x
+
+/// Whether `condition` holds in a thread of the wave.
+@BackendOnly(on = "Rocm")
+pub fun any(condition: Bool): Bool = condition
+
+/// Whether `condition` holds in every thread of the wave that calls it.
+@BackendOnly(on = "Rocm")
+pub fun all(condition: Bool): Bool = condition
+
+/// Where `condition` holds in the wave: bit `n` for lane `n`.
+@BackendOnly(on = "Rocm")
+pub fun ballot(condition: Bool): Int = if condition then 1 else 0
+
+/// The threads of the wave in which `condition` holds.
+@BackendOnly(on = "Rocm")
+pub fun countIf(condition: Bool): Int = if condition then 1 else 0
+
+/// The cycles the GPU has counted, to time a part of a kernel by the difference
+/// of two.
+@BackendOnly(on = "Rocm")
+pub fun clock(): Int = 0
+
+/// The sum of `x` over the threads of the wave that call it, in each of them.
+@BackendOnly(on = "Rocm")
+pub fun sum(x: f32): f32 {
+    let here = ballot(true)
+    var v: f32 = 0.0
+    for lane in 0..<laneCount() {
+        if (here >> lane) & 1 == 1 {
+            let other = readLane(x, lane)
+            v = v + other
+        }
+    }
+    return v
+}
+
+/// The greatest `x` of the threads of the wave that call it, in each of them.
+@BackendOnly(on = "Rocm")
+pub fun max(x: f32): f32 {
+    let here = ballot(true)
+    var v: f32 = readFirst(x)
+    for lane in 0..<laneCount() {
+        if (here >> lane) & 1 == 1 {
+            let other = readLane(x, lane)
+            v = if other > v then other else v
+        }
+    }
+    return v
+}
+
+/// The least `x` of the threads of the wave that call it, in each of them.
+@BackendOnly(on = "Rocm")
+pub fun min(x: f32): f32 {
+    let here = ballot(true)
+    var v: f32 = readFirst(x)
+    for lane in 0..<laneCount() {
+        if (here >> lane) & 1 == 1 {
+            let other = readLane(x, lane)
+            v = if other < v then other else v
+        }
+    }
+    return v
+}

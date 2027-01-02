@@ -2271,7 +2271,7 @@ internal fun rowMajor(shape: List<Int>): List<Int> {
 
 // The shape two shapes broadcast to (NumPy's rule): aligned from the
 // right, each pair equal or one of them 1.
-fun broadcast(a: List<Int>, b: List<Int>): List<Int> {
+internal fun broadcast(a: List<Int>, b: List<Int>): List<Int> {
     let n = if a.count > b.count { a.count } else { b.count }
     var out: List<Int> = []
     for i in 0..<n {
@@ -3601,7 +3601,7 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
 // Elements from which a chain goes through `chained`: shorter, its plan
 // costs more than the tensors it saves. Two operations make one tensor to
 // save, which pays only once it no longer fits in the cache.
-const CHAIN_LEAST = 1024
+internal const CHAIN_LEAST = 1024
 const CHAIN_LEAST_TWO = 65536
 // The elements of a block, and of an index of the parallel loop.
 const CHAIN_BLOCK = 4096

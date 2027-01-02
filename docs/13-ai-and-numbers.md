@@ -68,7 +68,9 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
-**Chains of operations.** An expression of several element-wise operations on `f32` tensors, such as `(x * w + bias).tanh() - x`, is computed in one pass: the compiler writes one function for it, and no tensor is made in between. On a device's tensors (`gpu.tensor`), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one. Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own.
+**Chains of operations.** An expression of several element-wise operations on `f32` tensors, such as `(x * w + bias).tanh() - x`, is computed in one pass: the compiler writes one function for it, and no tensor is made in between. On a device's tensors (`gpu.tensor`), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one. Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own. A function whose body is one such expression joins in: with `fun affine(x: Tensor<f32>, a: f32, b: f32): Tensor<f32> = x * a + b`, `affine(x, 2.0, 1.0).tanh()` is one pass too.
+
+When loops and conditions of the program decide the operations, `deferred` records them and computes them together: `var y = deferred(x)`, then `y = y * k + bias` as often as the program likes, then `y.value()`. What is read twice is computed once. It is for tensors on the CPU.
 
 ```kotlin dovy
 import dovy.ai.tensor.{Tensor, vector}
@@ -86,7 +88,7 @@ fun main() {
 [1.5, 2, -0.5]
 ```
 
-**Fused functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`) compiles the loop through MLIR into a kernel linked with the program. On Linux, `dovy toolchain mlir` downloads them for your version of `dovy`; elsewhere, install LLVM with MLIR. They are looked for in `DOVY_MLIR`, in that download, on `PATH` and beside clang. Other builds and the interpreter run the same operations as a loop written in Dovy. Both give the same bytes. Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.
+**Fused functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`) compiles the loop through MLIR into a kernel linked with the program. `dovy toolchain mlir` downloads them for your version of `dovy`, on Linux, macOS and Windows; or install LLVM with MLIR. They are looked for in `DOVY_MLIR`, in that download, on `PATH` and beside clang. Other builds and the interpreter run the same operations as a loop written in Dovy. Both give the same bytes. Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.
 
 ```kotlin dovy
 import dovy.ai.tensor.{Tensor, vector}

@@ -516,6 +516,14 @@ fun mslStatements(w: MslWriter, block: FBlock): Result<String, String> {
                     w.line("(void)$call;")
                 }
             }
+            FStmt.Own(dest, _, own, args) -> {
+                let call = own.expression(args.map { a -> w.operand(a) })
+                if dest != null {
+                    w.store(dest, call)
+                } else {
+                    w.line("(void)$call;")
+                }
+            }
             FStmt.Copy(dst, src) -> {
                 if isAgg(dst.ty) {
                     let n = match dst.ty {
@@ -589,6 +597,10 @@ internal fun operandsOf(rv: Rvalue): List<Operand> = match rv {
 // The kernel as Metal source, or why it has none.
 pub fun mslWrite(k: Kernel): Result<String, String> {
     let flat = k.flat
+    let own = ownOf(flat)
+    if own != "" and own != "metal" {
+        return Err(ownElsewhere(own))
+    }
     for t in flat.locals {
         if t == MTy.F64 {
             return Err("it uses `f64`, which Metal GPUs do not have")
@@ -686,6 +698,12 @@ pub fun mslWrite(k: Kernel): Result<String, String> {
     let attrs = ["thread_position_in_grid", "thread_position_in_threadgroup", "threadgroup_position_in_grid", "threads_per_threadgroup", "threadgroups_per_grid"]
     for i in 0..<5 {
         params.add("uint3 ${names[i]} [[${attrs[i]}]]")
+    }
+    if own != "" {
+        params.add("uint dovy_lane [[thread_index_in_simdgroup]]")
+        params.add("uint dovy_lanes [[threads_per_simdgroup]]")
+        params.add("uint dovy_group [[simdgroup_index_in_threadgroup]]")
+        params.add("uint dovy_groups [[simdgroups_per_threadgroup]]")
     }
     // The thread and the parameters, into their variables.
     let setup = StringBuilder()

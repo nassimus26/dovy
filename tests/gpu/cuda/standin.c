@@ -24,6 +24,9 @@
 // is not where it says, which a real machine would answer with a fault or
 // with wrong numbers.
 //
+// It is NCCL too (`DOVY_NCCL_LIBRARY`, `DOVY_RCCL_LIBRARY`), which adds up
+// what every GPU gives it and refuses memory or a stream of another GPU.
+//
 // It is HIP and rocBLAS as well (`DOVY_HIP_LIBRARY`,
 // `DOVY_ROCBLAS_LIBRARY`), a gfx90a GPU: a module is then one of the
 // kernel's AMD code objects, the one for that architecture.
@@ -336,6 +339,62 @@ int cublasSgemmStridedBatched(void *handle, int ta, int tb, int m, int n, int k,
 }
 
 /* HIP, whose module API is CUDA's by other names. */
+/* A GPU's primary context is the one contexts stand for here. */
+int cuDevicePrimaryCtxRetain(void **context, int device) { return cuCtxCreate_v2(context, 0, device); }
+/* A stream is its GPU, plus one. */
+int cuStreamCreate(void **stream, unsigned flags) { (void)flags; *stream = (void *)(intptr_t)here; return OK; }
+int cuStreamSynchronize(void *stream) { return (int)(intptr_t)stream == here ? cuCtxSynchronize() : INVALID_VALUE; }
+
+/* NCCL, and RCCL under the same names: a sum over every GPU, told in one
+   group, which ends with a call for each of them. */
+static struct { int gpu, called; float *from, *to; size_t n; } ranks[GPUS];
+static int ranked, grouped;
+int ncclCommInitAll(void **comms, int n, const int *devices) {
+    if (n < 1 || n > gpus()) return 4;
+    for (int i = 0; i < n; i++) {
+        for (int k = 0; k < i; k++) if (devices[k] == devices[i]) return 4;
+        if (devices[i] < 0 || devices[i] >= gpus()) return 4;
+        ranks[i].gpu = devices[i] + 1;
+        ranks[i].called = 0;
+        comms[i] = &ranks[i];
+    }
+    ranked = n;
+    return 0;
+}
+int ncclGroupStart(void) { grouped++; return 0; }
+int ncclAllReduce(const void *from, void *to, size_t n, int type, int op, void *comm, void *stream) {
+    int i = (int)((char *)comm - (char *)ranks) / (int)sizeof ranks[0];
+    if (!grouped || type != 7 || op != 0 || i < 0 || i >= ranked || ranks[i].called) return 4;
+    if ((int)(intptr_t)stream != ranks[i].gpu || gpu_of((uintptr_t)from) != ranks[i].gpu || gpu_of((uintptr_t)to) != ranks[i].gpu) return 4;
+    ranks[i].called = 1;
+    ranks[i].from = (float *)(uintptr_t)from;
+    ranks[i].to = to;
+    ranks[i].n = n;
+    return 0;
+}
+int ncclGroupEnd(void) {
+    int called = 0;
+    if (--grouped) return 0;
+    for (int i = 0; i < ranked; i++) {
+        called += ranks[i].called;
+        ranks[i].called = 0;
+        if (ranks[i].n != ranks[0].n) return 4;
+    }
+    if (!called) return 0;
+    /* The library would wait for the others without end. */
+    if (called != ranked) return 3;
+    cuCtxSynchronize();
+    for (size_t k = 0; k < ranks[0].n; k++) {
+        float s = 0;
+        for (int i = 0; i < ranked; i++) s += ranks[i].from[k];
+        for (int i = 0; i < ranked; i++) ranks[i].to[k] = s;
+    }
+    if (getenv("DOVY_CUDA_LOG")) fprintf(stderr, "stand-in CUDA: a sum of %zu over %d GPUs\n", ranks[0].n, ranked);
+    return 0;
+}
+int ncclCommDestroy(void *comm) { return comm ? 0 : 4; }
+const char *ncclGetErrorString(int status) { return status == 4 ? "invalid argument" : status == 3 ? "internal error" : "no error"; }
+
 int hipInit(unsigned flags) { return cuInit(flags); }
 int hipDeviceGet(int *device, int ordinal) { return cuDeviceGet(device, ordinal); }
 int hipGetDeviceCount(int *n) { return cuDeviceGetCount(n); }
@@ -371,6 +430,9 @@ int hipFree(uint64_t p) { return cuMemFree_v2(p); }
 int hipMemcpyHtoD(uint64_t to, const void *from, size_t n) { return cuMemcpyHtoD_v2(to, from, n); }
 int hipMemcpyDtoH(void *to, uint64_t from, size_t n) { return cuMemcpyDtoH_v2(to, from, n); }
 int hipMemcpyDtoD(uint64_t to, uint64_t from, size_t n) { return getenv("DOVY_STANDIN_NO_PEER") ? INVALID_VALUE : across(to, from, n); }
+int hipDevicePrimaryCtxRetain(void **context, int device) { return cuDevicePrimaryCtxRetain(context, device); }
+int hipStreamCreateWithFlags(void **stream, unsigned flags) { return cuStreamCreate(stream, flags); }
+int hipStreamSynchronize(void *stream) { return cuStreamSynchronize(stream); }
 int hipMemsetD8(uint64_t to, unsigned char v, size_t n) { return cuMemsetD8_v2(to, v, n); }
 int hipModuleLaunchKernel(void *f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz,
                           unsigned shared, void *stream, void **params, void **extra) {

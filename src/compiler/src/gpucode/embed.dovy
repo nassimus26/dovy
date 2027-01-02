@@ -224,8 +224,8 @@ internal fun emitText(dir: String, file: String, text: String) {
 
 // Compile kernel `id` of `program`, named `name`, for every backend; with
 // `emit`, also write each form there.
-fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String, mlirTools: (String, String)?): Result<Code, Refusal> {
-    let k = readKernel(program, id, name)?
+fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String, table: List<Own>, mlirTools: (String, String)?): Result<Code, Refusal> {
+    let k = readKernel(program, id, name, table)?
     let loc = program.functions[id].loc
     var mathLl = ""
     for b in k.flat.blocks {
@@ -242,7 +242,16 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
     }
     var ir = ""
     var amd = ""
-    if throughMlir() {
+    let own = ownOf(k.flat)
+    if own != "" {
+        // What one backend has: code for it, and for no other.
+        let text = ptxIr(k, mathLl)
+        if own == "cuda" {
+            ir = text + ownDefinitions(k.flat, table, own)
+        } else if own == "rocm" {
+            amd = amdIr(text) + ownDefinitions(k.flat, table, own)
+        }
+    } else if throughMlir() {
         let dialect = mathPath.replace("math/math.ll", "dialect/dovy_kernel.mlir")
         ir = match mlirIr(k, MlirForm.Cuda, mlirTools, dialect, mathLl, emit) {
             Ok(text) -> text
@@ -256,11 +265,11 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
         ir = ptxIr(k, mathLl)
         amd = amdIr(ir)
     }
-    let ptx = match ptxCompile(ir, name) {
+    let ptx = if ir == "" then "" else match ptxCompile(ir, name) {
         Ok(p) -> p
         Err(e) -> return Err(Refusal(e, loc))
     }
-    let objects = match amdCompile(amd, name) {
+    let objects: List<AmdObject> = if amd == "" then [] else match amdCompile(amd, name) {
         Ok(o) -> o ?? []
         Err(e) -> return Err(Refusal(e, loc))
     }
@@ -274,6 +283,10 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
     var spirvBytes: List<u8>? = null
     var spirvWhy = noSpirv
     match wgsl {
+        Ok(_) if own == "webgpu" -> {
+            noSpirv = "kernel `$name` is for WebGPU alone"
+            spirvWhy = noSpirv
+        }
         Ok(text) -> match spirvCompile(text, name) {
             Ok(b) -> {
                 spirvBytes = b
@@ -292,7 +305,9 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
     let spirv = if madeSpirv != null then base64(madeSpirv) else "!$spirvWhy"
     if emit != "" {
         let _ = fs.createDir(emit, true)
-        emitText(emit, "$name.amdgpu.ll", amd)
+        if amd != "" {
+            emitText(emit, "$name.amdgpu.ll", amd)
+        }
         match wgsl {
             Ok(text) -> emitText(emit, "$name.wgsl", text)
             Err(why) -> emitText(emit, "$name.wgsl.txt", "no WebGPU form: $why\n")
@@ -305,9 +320,15 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
         for o in objects {
             let _ = fs.writeBytes(fs.join(emit, "$name.${o.arch}.hsaco"), Bytes(o.bytes))
         }
-        emitText(emit, "$name.ll", ir)
-        emitText(emit, "$name.host.ll", hostIr(ir))
-        emitText(emit, "$name.ptx", ptx)
+        if ir != "" {
+            emitText(emit, "$name.ll", ir)
+            emitText(emit, "$name.ptx", ptx)
+        }
+        if own == "" {
+            emitText(emit, "$name.host.ll", hostIr(ir))
+        } else if own == "cuda" or own == "rocm" {
+            emitText(emit, "$name.host.ll", hostIr(ptxIr(k, mathLl)) + ownDeclarations(k.flat))
+        }
         match msl {
             Ok(m) -> emitText(emit, "$name.metal", m)
             Err(why) -> emitText(emit, "$name.metal.txt", "no Metal form: $why\n")
@@ -328,6 +349,7 @@ fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPat
 pub fun embedKernels(program: Program, prelude: String, mlirTools: (String, String)?): List<Refusal> {
     let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
     let mathPath = fs.join(prelude, "../../dovy_codegen_gpu/math/math.ll")
+    let table = ownTable(fs.readText(mathPath.replace("math.ll", "own.txt")).ok() ?? "")
     // Each stub, by its file and name.
     var stubs: Map<String, Int> = [:]
     for i in 0..<program.functions.count {
@@ -348,7 +370,7 @@ pub fun embedKernels(program: Program, prelude: String, mlirTools: (String, Stri
             refused.add(unmade(program, i, name))
             continue
         }
-        let code = match compileKernel(program, id, name, emit, mathPath, mlirTools) {
+        let code = match compileKernel(program, id, name, emit, mathPath, table, mlirTools) {
             Ok(c) -> c
             Err(r) -> {
                 refused.add(r)

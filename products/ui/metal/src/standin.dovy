@@ -41,6 +41,62 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer, internal 
     }
 }
 
+@Foreign
+unsafe fun kqueue(): c.Int
+
+@Foreign
+unsafe fun kevent64(
+    q: c.Int,
+    changes: Ptr<u8>?,
+    n: c.Int,
+    events: Ptr<u8>?,
+    most: c.Int,
+    flags: u32,
+    limit: Ptr<u8>?,
+): c.Int
+
+@Foreign("close")
+unsafe fun closeQueue(q: c.Int): c.Int
+
+// Waits that end on time. macOS lets the others end up to a tenth of a
+// second late, to save power, which here is a frame not shown; a timer
+// marked critical is left alone. It holds its thread, which is the fiber's
+// own (`takeThread`).
+internal class Waits : Closeable {
+    var queue: c.Int = unsafe { kqueue() }
+    // A `kevent64_s`.
+    var event: Ptr<u8>? = unsafe { calloc(1, 48) }
+
+    internal fun sleepFor(nanos: Int) {
+        let e = event
+        if Int(queue) < 0 or e == null {
+            sleep(Duration(nanos))
+            return
+        }
+        unsafe {
+            e.cast<u64>().write(1)
+            // EVFILT_TIMER, once.
+            e.offset(8).cast<i16>().write(-7)
+            e.offset(10).cast<u16>().write(0x11)
+            // NOTE_NSECONDS and NOTE_CRITICAL.
+            e.offset(12).cast<u32>().write(0x24)
+            e.offset(16).cast<i64>().write(nanos)
+            kevent64(queue, e, 1, e, 1, 0, null)
+        }
+    }
+
+    pub fun close() {
+        unsafe {
+            if Int(queue) >= 0 {
+                closeQueue(queue)
+            }
+            free(event)
+        }
+        queue = -1
+        event = null
+    }
+}
+
 // What the fiber draws with, closed however it ends.
 internal class Desk : Closeable {
     internal var hand: StandIn? = null
@@ -56,6 +112,7 @@ internal class Desk : Closeable {
 pub fun drawWhileBusy(stage: Stage, layer: Int) {
     // A busy program keeps the pool's carriers too.
     use own = OwnThread()
+    use waits = Waits()
     use desk = Desk()
     var failed = false
     while not failed and stage.awaitMotion() {
@@ -63,7 +120,7 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
         // Late by half a frame, the program is busy.
         let turn = stage.takeTurn(__monotonicNanos(), step + step / 2)
         if turn == null {
-            sleep(Duration(step / 4))
+            waits.sleepFor(step / 4)
             continue
         }
         let began = __monotonicNanos()
@@ -77,7 +134,7 @@ pub fun drawWhileBusy(stage: Stage, layer: Int) {
         stage.drew(turn, shown)
         let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
         let left = step - spent
-        sleep(Duration(max(left, step / 4)))
+        waits.sleepFor(max(left, step / 4))
     }
 }
 

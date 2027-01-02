@@ -211,8 +211,18 @@ fn mlir(
             Err(format!("{what} refused kernel `{name}`:\n{}", String::from_utf8_lossy(&out.stderr).trim_end()))
         };
         if form == Form::Cuda {
+            let said = run(std::process::Command::new(&opt).arg("--version"), "mlir-opt")?;
+            let version = dovy_codegen_gpu::mlir::version(&said).unwrap_or(0);
+            if version < dovy_codegen_gpu::mlir::OLDEST {
+                let has = if version == 0 { "an unknown version".into() } else { format!("LLVM {version}") };
+                return Err(format!(
+                    "`DOVY_KERNELS=mlir` needs the `mlir-opt` of LLVM {} or later, and {} is of {has}",
+                    dovy_codegen_gpu::mlir::OLDEST,
+                    opt.display()
+                ));
+            }
             let dialect = dir.join("dialect.mlir");
-            std::fs::write(&dialect, dovy_codegen_gpu::mlir::DIALECT)
+            std::fs::write(&dialect, dovy_codegen_gpu::mlir::dialect(version))
                 .map_err(|e| format!("cannot write {}: {e}", dialect.display()))?;
             let kernel = write("kernel.mlir", &dovy_codegen_gpu::mlir::write(k, Form::Dialect))?;
             run(
@@ -239,7 +249,17 @@ fn mlir(
 fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::Path>) -> Result<Code, Refused> {
     let k = dovy_codegen_gpu::kernel(program, id, name).map_err(|r| Refused { message: r.message, loc: r.loc })?;
     let refused = |message: String| Refused { message, loc: program.functions[id.0 as usize].loc };
-    let (ir, amd_ir) = if through_mlir() {
+    let own = dovy_codegen_gpu::own::backend(&k.flat);
+    let (ir, amd_ir) = if let Some(backend) = own {
+        // What one backend has: code for it, and for no other.
+        let ir = dovy_codegen_gpu::ptx::llvm_ir(&k);
+        let with = |ir: String| ir + &dovy_codegen_gpu::own::definitions(&k.flat, backend);
+        match backend {
+            "cuda" => (with(ir), String::new()),
+            "rocm" => (String::new(), with(dovy_codegen_gpu::amdgpu::llvm_ir(&ir))),
+            _ => Default::default(),
+        }
+    } else if through_mlir() {
         let made = [Form::Cuda, Form::Rocm].map(|form| mlir(&k, form, name, emit).map_err(refused));
         let [cuda, rocm] = made;
         (cuda?, rocm?)
@@ -254,8 +274,13 @@ fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::P
     let (ptx, amd) = match kept.as_ref().and_then(kept::Entry::read) {
         Some(made) => made,
         None => {
-            let ptx = dovy_codegen_gpu::ptx::compile(&ir, name).map_err(refused)?.unwrap_or_default();
-            hsaco = dovy_codegen_gpu::amdgpu::compile(&amd_ir, name).map_err(refused)?.unwrap_or_default();
+            let mut ptx = String::new();
+            if !ir.is_empty() {
+                ptx = dovy_codegen_gpu::ptx::compile(&ir, name).map_err(refused)?.unwrap_or_default();
+            }
+            if !amd_ir.is_empty() {
+                hsaco = dovy_codegen_gpu::amdgpu::compile(&amd_ir, name).map_err(refused)?.unwrap_or_default();
+            }
             let made = (ptx, dovy_codegen_gpu::amdgpu::embedded(&hsaco));
             if let Some(entry) = &kept {
                 entry.write(&made);
@@ -266,12 +291,15 @@ fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::P
     // WGSL for WebGPU, and from it SPIR-V for Vulkan.
     let wgsl = dovy_codegen_gpu::wgsl::write(&k);
     let spirv = match &wgsl {
+        Ok(_) if own == Some("webgpu") => Err(format!("kernel `{name}` is for WebGPU alone")),
         Ok(text) => dovy_codegen_gpu::spirv::from_wgsl(text, name),
         Err(why) => Err(format!("kernel `{name}` has no Vulkan form (Vulkan runs its WGSL): {why}")),
     };
     if let Some(dir) = emit {
         let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
+        if !amd_ir.is_empty() {
+            let _ = std::fs::write(dir.join(format!("{name}.amdgpu.ll")), &amd_ir);
+        }
         match &wgsl {
             Ok(text) => {
                 let _ = std::fs::write(dir.join(format!("{name}.wgsl")), text);
@@ -291,9 +319,21 @@ fn compile(program: &Program, id: FuncId, name: &str, emit: Option<&std::path::P
         for (arch, bytes) in &hsaco {
             let _ = std::fs::write(dir.join(format!("{name}.{arch}.hsaco")), bytes);
         }
-        let _ = std::fs::write(dir.join(format!("{name}.ll")), &ir);
-        let _ = std::fs::write(dir.join(format!("{name}.host.ll")), dovy_codegen_gpu::ptx::host_ir(&ir));
-        let _ = std::fs::write(dir.join(format!("{name}.ptx")), &ptx);
+        if !ir.is_empty() {
+            let _ = std::fs::write(dir.join(format!("{name}.ll")), &ir);
+            let _ = std::fs::write(dir.join(format!("{name}.ptx")), &ptx);
+        }
+        let host = match own {
+            None => dovy_codegen_gpu::ptx::host_ir(&ir),
+            Some("cuda" | "rocm") => {
+                let ir = dovy_codegen_gpu::ptx::host_ir(&dovy_codegen_gpu::ptx::llvm_ir(&k));
+                ir + &dovy_codegen_gpu::own::declarations(&k.flat)
+            }
+            Some(_) => String::new(),
+        };
+        if !host.is_empty() {
+            let _ = std::fs::write(dir.join(format!("{name}.host.ll")), host);
+        }
         match &msl {
             Ok(m) => {
                 let _ = std::fs::write(dir.join(format!("{name}.metal")), m);

@@ -1,0 +1,223 @@
+# What the packages `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` and
+# `gpu.webgpu` have that is an instruction of the GPU (chapter 27.7), read by
+# both compilers (dovy_codegen_gpu/src/own.rs, src/compiler/src/gpucode/own.dovy).
+#
+# A function is `BACKEND.NAME ARGUMENTS>RESULT`, in `f` for `f32`, `i` for `Int`
+# and `b` for `Bool`, and its lines, indented, are its code. That of `cuda` and
+# `rocm` is the body of an LLVM function of %a and %b, where `Int` is `i64` and
+# `Bool` is `i8`. That of `metal` and of `wgsl`, which Vulkan runs too, is an
+# expression of $a and $b. `declare` is what the code of a backend calls.
+
+cuda.declare
+  declare i32 @llvm.nvvm.read.ptx.sreg.laneid()
+  declare i32 @llvm.nvvm.read.ptx.sreg.warpsize()
+  declare i32 @llvm.nvvm.read.ptx.sreg.warpid()
+  declare i64 @llvm.nvvm.read.ptx.sreg.clock64()
+  declare float @llvm.nvvm.shfl.sync.idx.f32(i32, float, i32, i32)
+  declare float @llvm.nvvm.shfl.sync.bfly.f32(i32, float, i32, i32)
+  declare i1 @llvm.nvvm.vote.any.sync(i32, i1)
+  declare i1 @llvm.nvvm.vote.all.sync(i32, i1)
+  declare i32 @llvm.nvvm.vote.ballot.sync(i32, i1)
+  declare i32 @llvm.ctpop.i32(i32)
+
+cuda.lane >i
+  %l = call i32 @llvm.nvvm.read.ptx.sreg.laneid()
+  %r = zext i32 %l to i64
+  ret i64 %r
+
+cuda.laneCount >i
+  %n = call i32 @llvm.nvvm.read.ptx.sreg.warpsize()
+  %r = zext i32 %n to i64
+  ret i64 %r
+
+cuda.warp >i
+  %w = call i32 @llvm.nvvm.read.ptx.sreg.warpid()
+  %r = zext i32 %w to i64
+  ret i64 %r
+
+cuda.shuffle fi>f
+  %l = trunc i64 %b to i32
+  %r = call float @llvm.nvvm.shfl.sync.idx.f32(i32 -1, float %a, i32 %l, i32 31)
+  ret float %r
+
+cuda.shuffleXor fi>f
+  %l = trunc i64 %b to i32
+  %r = call float @llvm.nvvm.shfl.sync.bfly.f32(i32 -1, float %a, i32 %l, i32 31)
+  ret float %r
+
+cuda.any b>b
+  %c = icmp ne i8 %a, 0
+  %v = call i1 @llvm.nvvm.vote.any.sync(i32 -1, i1 %c)
+  %r = zext i1 %v to i8
+  ret i8 %r
+
+cuda.all b>b
+  %c = icmp ne i8 %a, 0
+  %v = call i1 @llvm.nvvm.vote.all.sync(i32 -1, i1 %c)
+  %r = zext i1 %v to i8
+  ret i8 %r
+
+cuda.ballot b>i
+  %c = icmp ne i8 %a, 0
+  %v = call i32 @llvm.nvvm.vote.ballot.sync(i32 -1, i1 %c)
+  %r = zext i32 %v to i64
+  ret i64 %r
+
+cuda.countIf b>i
+  %c = icmp ne i8 %a, 0
+  %v = call i32 @llvm.nvvm.vote.ballot.sync(i32 -1, i1 %c)
+  %n = call i32 @llvm.ctpop.i32(i32 %v)
+  %r = zext i32 %n to i64
+  ret i64 %r
+
+cuda.clock >i
+  %r = call i64 @llvm.nvvm.read.ptx.sreg.clock64()
+  ret i64 %r
+
+rocm.declare
+  declare i32 @llvm.amdgcn.mbcnt.lo(i32, i32)
+  declare i32 @llvm.amdgcn.mbcnt.hi(i32, i32)
+  declare i32 @llvm.amdgcn.wavefrontsize()
+  declare i32 @llvm.amdgcn.readfirstlane(i32)
+  declare i32 @llvm.amdgcn.readlane(i32, i32)
+  declare i64 @llvm.amdgcn.ballot.i64(i1)
+  declare i64 @llvm.readcyclecounter()
+  declare i64 @llvm.ctpop.i64(i64)
+
+rocm.lane >i
+  %l = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)
+  %h = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %l)
+  %r = zext i32 %h to i64
+  ret i64 %r
+
+rocm.laneCount >i
+  %n = call i32 @llvm.amdgcn.wavefrontsize()
+  %r = zext i32 %n to i64
+  ret i64 %r
+
+rocm.readLane fi>f
+  %x = bitcast float %a to i32
+  %l = trunc i64 %b to i32
+  %s = call i32 @llvm.amdgcn.readfirstlane(i32 %l)
+  %v = call i32 @llvm.amdgcn.readlane(i32 %x, i32 %s)
+  %r = bitcast i32 %v to float
+  ret float %r
+
+rocm.readFirst f>f
+  %x = bitcast float %a to i32
+  %v = call i32 @llvm.amdgcn.readfirstlane(i32 %x)
+  %r = bitcast i32 %v to float
+  ret float %r
+
+rocm.any b>b
+  %c = icmp ne i8 %a, 0
+  %v = call i64 @llvm.amdgcn.ballot.i64(i1 %c)
+  %o = icmp ne i64 %v, 0
+  %r = zext i1 %o to i8
+  ret i8 %r
+
+rocm.all b>b
+  %c = icmp eq i8 %a, 0
+  %v = call i64 @llvm.amdgcn.ballot.i64(i1 %c)
+  %o = icmp eq i64 %v, 0
+  %r = zext i1 %o to i8
+  ret i8 %r
+
+rocm.ballot b>i
+  %c = icmp ne i8 %a, 0
+  %r = call i64 @llvm.amdgcn.ballot.i64(i1 %c)
+  ret i64 %r
+
+rocm.countIf b>i
+  %c = icmp ne i8 %a, 0
+  %v = call i64 @llvm.amdgcn.ballot.i64(i1 %c)
+  %r = call i64 @llvm.ctpop.i64(i64 %v)
+  ret i64 %r
+
+rocm.clock >i
+  %r = call i64 @llvm.readcyclecounter()
+  ret i64 %r
+
+metal.lane >i
+  long(dovy_lane)
+
+metal.laneCount >i
+  long(dovy_lanes)
+
+metal.simdgroup >i
+  long(dovy_group)
+
+metal.simdgroupCount >i
+  long(dovy_groups)
+
+metal.sum f>f
+  simd_sum(float($a))
+
+metal.product f>f
+  simd_product(float($a))
+
+metal.max f>f
+  simd_max(float($a))
+
+metal.min f>f
+  simd_min(float($a))
+
+metal.prefixSum f>f
+  simd_prefix_exclusive_sum(float($a))
+
+metal.shuffle fi>f
+  simd_shuffle(float($a), ushort($b))
+
+metal.readFirst f>f
+  simd_broadcast_first(float($a))
+
+metal.any b>b
+  (simd_any(($a) != 0) ? 1 : 0)
+
+metal.all b>b
+  (simd_all(($a) != 0) ? 1 : 0)
+
+metal.countIf b>i
+  long(simd_sum(($a) != 0 ? 1 : 0))
+
+metal.isFirst >b
+  (simd_is_first() ? 1 : 0)
+
+wgsl.lane >i
+  i32(dovy_lane)
+
+wgsl.laneCount >i
+  i32(dovy_lanes)
+
+wgsl.sum f>f
+  subgroupAdd($a)
+
+wgsl.product f>f
+  subgroupMul($a)
+
+wgsl.max f>f
+  subgroupMax($a)
+
+wgsl.min f>f
+  subgroupMin($a)
+
+wgsl.prefixSum f>f
+  subgroupExclusiveAdd($a)
+
+wgsl.shuffle fi>f
+  subgroupShuffle($a, u32($b))
+
+wgsl.readFirst f>f
+  subgroupBroadcastFirst($a)
+
+wgsl.any b>b
+  select(0, 1, subgroupAny(($a) != 0))
+
+wgsl.all b>b
+  select(0, 1, subgroupAll(($a) != 0))
+
+wgsl.countIf b>i
+  subgroupAdd(select(0, 1, ($a) != 0))
+
+wgsl.isFirst >b
+  select(0, 1, dovy_lane == subgroupMin(dovy_lane))

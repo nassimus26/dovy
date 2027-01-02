@@ -26,6 +26,7 @@
 pub mod amdgpu;
 pub mod mlir;
 pub mod msl;
+pub mod own;
 pub mod ptx;
 pub mod spirv;
 pub mod structure;
@@ -77,6 +78,13 @@ pub enum FStmt {
     Math {
         dest: Option<Place>,
         symbol: &'static str,
+        args: Vec<Operand>,
+    },
+    /// A call of what only `backend` has ([`own`]).
+    Own {
+        dest: Option<Place>,
+        backend: &'static str,
+        own: &'static own::Own,
         args: Vec<Operand>,
     },
     /// `thread.sync()`: every thread of the block meets here.
@@ -369,6 +377,16 @@ impl<'p> Flattener<'p> {
                             };
                             self.blocks[cur as usize].stmts.extend(st);
                             continue;
+                        }
+                        // What only one backend has.
+                        if let Callee::Func(c) = callee {
+                            let g = &self.program.functions[c.0 as usize];
+                            if let Some((backend, own)) = own::find(&g.symbol, &g.name) {
+                                let dest = dest.map(|d| self.place(&inst, d));
+                                let args = args.iter().map(|a| self.operand(&inst, a)).collect();
+                                self.blocks[cur as usize].stmts.push(FStmt::Own { dest, backend, own, args });
+                                continue;
+                            }
                         }
                         if let Callee::Foreign(id) = callee
                             && let Some(&symbol) =

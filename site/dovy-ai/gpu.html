@@ -306,6 +306,9 @@ fun main(): Result&lt;Unit&gt; {
 <p>The compiler declares <code>nameOn(..., on = dev)</code>, which runs the most specific implementation the device has, and <code>nameOp()</code>, the operation as a <code>gpu.Op</code> for <code>chosen</code>, <code>verify</code> and <code>backward</code>.</p>
 </details>
 <p>A function that uses one backend's own instructions is marked <code>@BackendOnly(on = "Cuda")</code>: calling it from anything but a variant, an implementation or another such function of that backend is a compile error, so portable code cannot reach a CUDA instruction by accident.</p>
+<details class="more"><summary>Read more</summary>
+<p>The packages <code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> and <code>gpu.webgpu</code> are made of such functions: what the threads of a warp, a wave, a SIMD group or a subgroup can read of each other without shared memory, such as <code>cuda.shuffle(x, lane)</code>, <code>rocm.readLane(x, lane)</code>, <code>metal.sum(x)</code> or <code>vulkan.any(found)</code> (<a href="../spec/27-performance.html#backend-specific-operations">the whole list</a>).</p>
+</details>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, Backend, Capability}
 
 @Op

@@ -171,14 +171,18 @@
 <h3 id="coming-next-the-rest-of-pytorchs-layers">Coming next: the rest of PyTorch's layers</h3>
 <p>The list above is not yet PyTorch's breadth. The next step (spec <a href="../spec/14-numerics-and-ai.html#1410-the-layer-library-pytorchs-breadth">14.10</a>) adds, under PyTorch's names: mixture of experts, FP8 products on FP8 hardware, and the layers that hold weights as functions taking them. Each is tested against PyTorch's output and loads from its checkpoints.</p>
 <h2 id="running-on-every-device-and-using-what-one-device-does-best">Running on every device, and using what one device does best</h2>
-<p>Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same code. Where a platform has a faster implementation (cuDNN and FlashAttention-style kernels on NVIDIA, MPSGraph on Apple, MIOpen on AMD) the layer uses it automatically. Your own code can also use one platform's features directly (planned, spec 27.7, <em>Backend-specific operations</em>):</p>
+<p>Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same code. Where a platform has a faster implementation (cuDNN and FlashAttention-style kernels on NVIDIA, MPSGraph on Apple, MIOpen on AMD) the layer uses it automatically. Your own code can also use one platform's features directly (spec 27.7, <em>Backend-specific operations</em>, which says what is built):</p>
 <ul>
-<li><code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> expose what only that backend has: tensor-core instructions, TMA, cuBLASLt epilogues, NCCL; <code>simdgroup_matrix</code>, MPSGraph and the Neural Engine; cooperative matrices.</li>
+<li><code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> and <code>gpu.webgpu</code> have what the threads of a warp, a wave, a SIMD group or a subgroup can do together. Planned: tensor-core instructions, TMA, cuBLASLt epilogues; <code>simdgroup_matrix</code>, MPSGraph and the Neural Engine; cooperative matrices.</li>
 <li><code>dev.has(Feature.Fp8)</code>, <code>dev.cuda?.computeCapability</code> tell what the device supports.</li>
 <li><code>@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)</code> gives a kernel a faster version for one platform; the portable one runs everywhere else, and tests compare them.</li>
+</ul>
+<details class="deep"><summary>Read more</summary>
+<ul>
 <li><code>@Op</code> declares your own tensor operation with its derivative and one implementation per backend, as <code>torch.library</code> and CUDA extensions do, with no C++.</li>
 <li>Existing <code>.cubin</code>, <code>.ptx</code> and <code>.metallib</code> files, and CUDA C++ or Metal sources, load and build from <code>dovy.toml</code>.</li>
 </ul>
+</details>
 <h2 id="losses">Losses</h2>
 <p><code>mse</code>, <code>crossEntropy</code> (on logits, with class indices) and <code>binaryCrossEntropy</code> (from logits, stable for large ones) return a <code>Loss</code> with its <code>value</code> and <code>grad</code>, the gradient of the prediction, which <code>model.backward(loss.grad)</code> sends back through the model.</p>
 <p>The other losses of <code>torch.nn</code> keep PyTorch's names, arguments and defaults, and take a <code>reduction</code> (<code>Reduction.Mean</code>, <code>Sum</code> or <code>BatchMean</code>):</p>

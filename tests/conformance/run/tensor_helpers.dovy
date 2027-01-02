@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Chains of operations on tensors across functions (27.6): a function that is
+// one expression of operations joins them to those around its call, on the
+// CPU and on a device, and the numbers are those of the operations one by
+// one. What a call does apart from computing, it does as before.
+
+import gpu.tensor.{DeviceTensor, to}
+import gpu.{Backend, Device}
+import os
+import tensor.{Tensor, randn}
+
+fun same(name: String, a: Tensor<f32>, b: Tensor<f32>, loose: Bool = false) {
+    let (x, y) = (a.toList(), b.toList())
+    var bad = if a.shape == b.shape { 0 } else { -1 }
+    for i in 0..<x.count {
+        // A Vulkan driver may join the operations of a kernel.
+        if x[i] != y[i] and not (loose and (x[i] - y[i]).abs() < f32(1e-5)) {
+            bad += 1
+        }
+    }
+    print("$name ${a.shape}: $bad differ")
+}
+
+// The functions: one operation, several, arithmetic on a number, one that
+// calls others, a block with a `return`, a parameter read twice.
+fun scaled(x: Tensor<f32>, k: f32): Tensor<f32> = x * k
+
+fun shifted(x: Tensor<f32>, k: f32): Tensor<f32> {
+    return x + k
+}
+
+fun affine(x: Tensor<f32>, a: f32, b: f32): Tensor<f32> = shifted(scaled(x, a), b)
+
+fun mixed(a: Tensor<f32>, b: Tensor<f32>, t: f32): Tensor<f32> = a * (f32(1) - t) + b * t
+
+fun squared(x: Tensor<f32>): Tensor<f32> = x * x
+
+fun turned(k: f32, x: Tensor<f32>): Tensor<f32> = k - x
+
+fun joined(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> =
+    mixed(affine(a, f32(2), f32(0.5)).tanh(), squared(b), f32(0.25)).gelu()
+
+fun joinedSteps(a: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+    let c = a * f32(2)
+    let d = c + f32(0.5)
+    let e = d.tanh()
+    let f = b * b
+    let g = e * (f32(1) - f32(0.25))
+    let h = f * f32(0.25)
+    let i = g + h
+    return i.gelu()
+}
+
+// A call that is an argument read twice is worked out once.
+fun twice(a: Tensor<f32>): Tensor<f32> = squared(a.exp() - a) + f32(1)
+
+fun twiceSteps(a: Tensor<f32>): Tensor<f32> {
+    let b = a.exp()
+    let c = b - a
+    let d = c * c
+    return d + f32(1)
+}
+
+// One that calls itself without end is only compiled.
+fun endless(x: Tensor<f32>): Tensor<f32> = endless(x * f32(2)) + endless(x)
+
+// What is asked is asked in the order written, whatever a function reads
+// first.
+class Asked {
+    pub var order: List<String> = []
+
+    pub fun number(name: String, k: f32): f32 {
+        order.add(name)
+        return k
+    }
+
+    pub fun tensor(name: String, x: Tensor<f32>): Tensor<f32> {
+        order.add(name)
+        return x
+    }
+}
+
+fun asking(x: Tensor<f32>, said: Asked): Tensor<f32> =
+    turned(said.number("k", f32(3)), said.tensor("x", x)) * affine(
+        said.tensor("y", x),
+        said.number("a", f32(2)),
+        said.number("b", f32(1)),
+    )
+
+fun onDevice(x: DeviceTensor, k: f32): DeviceTensor = (x * k).sigmoid()
+
+fun gate(x: DeviceTensor, y: DeviceTensor, k: f32): DeviceTensor =
+    onDevice(x, k) * y + onDevice(y, k) * x
+
+fun gateSteps(x: DeviceTensor, y: DeviceTensor, k: f32): DeviceTensor {
+    let a = x * k
+    let b = a.sigmoid()
+    let c = b * y
+    let d = y * k
+    let e = d.sigmoid()
+    let f = e * x
+    return c + f
+}
+
+fun open(): Device = match os.env("DOVY_TEST_DEVICE") ?? "cpu" {
+    "cuda"   -> Device.openCuda().orFail("CUDA")
+    "rocm"   -> Device.openRocm().orFail("ROCm")
+    "vulkan" -> Device.openVulkan().orFail("Vulkan")
+    "metal"  -> Device.openMetal().orFail("Metal")
+    else     -> Device.cpu()
+}
+
+fun main() {
+    for n in [3, 1024, 70000] {
+        let a = randn<f32>([n], seed = 1)
+        let b = randn<f32>([n], seed = 2)
+        same("joined", joined(a, b), joinedSteps(a, b))
+        same("twice", twice(a), twiceSteps(a))
+    }
+    let m = randn<f32>([40, 50], seed = 3)
+    let row = randn<f32>([50], seed = 4)
+    same("broadcast", joined(m, row), joinedSteps(m, row))
+
+    let said = Asked()
+    let x = randn<f32>([2000], seed = 5)
+    let got = asking(x, said)
+    let left = f32(3) - x
+    let doubled = x * f32(2)
+    let right = doubled + f32(1)
+    same("asking", got, left * right)
+    print(said.order.join(" "))
+    print("endless: ${os.env("DOVY_NEVER") == "" and endless(x).count > 0}")
+
+    let dev = open()
+    let (p, q) = (randn<f32>([3000], seed = 6), randn<f32>([3000], seed = 7))
+    same(
+        "on a device",
+        gate(p.to(dev), q.to(dev), f32(0.3)).toCpu(),
+        gateSteps(p.to(dev), q.to(dev), f32(0.3)).toCpu(),
+        dev.backend == Backend.Vulkan,
+    )
+}

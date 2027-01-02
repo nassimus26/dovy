@@ -461,6 +461,13 @@ pub fun addTo(into: DeviceTensor, x: DeviceTensor, scale: f32 = 1.0) {
     }
 }
 
+/// Multiplies the elements of `x` by `k`, in place.
+pub fun scaleBy(x: DeviceTensor, k: f32) {
+    if x.count > 0 and k != 1.0 {
+        done(launchDtZip(x.slice, x.slice, x.slice, AXPBY, 0.5 * k, 0.5 * k, on = x.device, threads = x.count))
+    }
+}
+
 // --- Losses of elements ---
 
 /// A loss of each element of a prediction `x` against its target `y`.

@@ -170,7 +170,7 @@ fun main(): Result<Unit> {
 
 ## On several GPUs
 
-`Device.all()` lists the machine's GPUs, and `replicasOn` puts a replica of the model on each device it is given, with an optimizer of its own. A step gives each replica its rows of the batch, averages the gradients across the devices and moves them all alike, so they hold the same parameters bit for bit and the training is the one a single device makes on the whole batch.
+`Device.all()` lists the machine's GPUs, and `replicasOn` puts a replica of the model on each device it is given, with an optimizer of its own. A step gives each replica its rows of the batch, averages the gradients across the devices and moves them all alike, so they hold the same parameters bit for bit and the training is the one a single device makes on the whole batch. On NVIDIA and AMD GPUs the sum goes through NCCL or RCCL where it is installed, and through copies between the GPUs elsewhere; `team.through` says which.
 
 ```kotlin dovy
 import gpu.{Device}

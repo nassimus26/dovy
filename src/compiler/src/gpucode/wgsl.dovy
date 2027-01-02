@@ -717,6 +717,14 @@ fun wgslStatements(w: WgslWriter, sharedAt: List<Int>, at: Int): Result<String, 
                     w.line("_ = $call;")
                 }
             }
+            FStmt.Own(dest, _, own, args) -> {
+                let call = own.expression(args.map { a -> w.operand(a) })
+                if dest != null {
+                    w.store(dest, call)
+                } else {
+                    w.line("_ = $call;")
+                }
+            }
             FStmt.Copy(dst, src) -> {
                 if isAgg(dst.ty) {
                     if dst.deref or src.deref {
@@ -848,6 +856,10 @@ fun ceilTo(n: Int, m: Int): Int = (n + m - 1) / m
 // The kernel as WGSL, or why it has none.
 pub fun wgslWrite(k: Kernel): Result<String, String> {
     let flat = k.flat
+    let own = ownOf(flat)
+    if own != "" and own != "vulkan" and own != "webgpu" {
+        return Err(ownElsewhere(own))
+    }
     for t in flat.locals {
         if t == MTy.F64 {
             return Err("it uses `f64`, which WebGPU does not have")
@@ -1006,6 +1018,12 @@ pub fun wgslWrite(k: Kernel): Result<String, String> {
         return Err("it uses the constant ${w.wide}, past the 32 bits WebGPU's integers have")
     }
     let out = StringBuilder()
+    if own == "webgpu" {
+        // The threads of a group need not all reach a call of the group's, as
+        // on the other backends; naga knows neither line, nor needs them.
+        out.append("enable subgroups;\ndiagnostic(off, subgroup_uniformity);\n")
+    }
+    let lanes = if own != "" then ", @builtin(subgroup_invocation_id) dovy_lane: u32, @builtin(subgroup_size) dovy_lanes: u32" else ""
     out.append(wgslPrelude(shared > 0, body.contains("(DOVY_PRIVATE +")))
     let words = if priv / 4 > 1 then priv / 4 else 1
     out.append("var<private> dovy_private: array<u32, $words>;\n")
@@ -1016,7 +1034,7 @@ pub fun wgslWrite(k: Kernel): Result<String, String> {
     }
     out.append("\n// A Dovy kernel (chapter 27.7), written by dovy_codegen_gpu.\n")
     out.append("@compute @workgroup_size(dovy_block_size)\n")
-    out.append("fn ${flat.name}(@builtin(global_invocation_id) dovy_global: vec3<u32>, @builtin(local_invocation_id) dovy_local: vec3<u32>, @builtin(workgroup_id) dovy_block: vec3<u32>, @builtin(num_workgroups) dovy_blocks: vec3<u32>) {\n")
+    out.append("fn ${flat.name}(@builtin(global_invocation_id) dovy_global: vec3<u32>, @builtin(local_invocation_id) dovy_local: vec3<u32>, @builtin(workgroup_id) dovy_block: vec3<u32>, @builtin(num_workgroups) dovy_blocks: vec3<u32>$lanes) {\n")
     out.append("    let dovy_index = i32(dovy_global.x);\n")
     out.append("    if (dovy_index >= bitcast<i32>(dovy_args[$threadsWord])) { return; }\n")
     if body.contains("dovy_bad") {

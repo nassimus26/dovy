@@ -383,6 +383,7 @@
 <p>The functions of <code>f64</code> call the C library, as the prelude does. The tools are found in <code>DOVY_MLIR</code>, then in the toolchain component of the compiler's version, then as LLVM tools (<code>~/.dovy/toolchains/llvm</code> or <code>PATH</code>), then beside clang; <code>DOVY_NO_MLIR</code> turns them off.</p>
 <p>Without them a stub object reports the kernel missing. Kernels take this path when a build runs with <code>DOVY_KERNELS=mlir</code>, in both compilers (<code>dovy_codegen_gpu/src/mlir.rs</code>, <code>gpucode/mlir.dovy</code>).</p>
 <p>A kernel is written in the <code>dovy.kernel</code> dialect, which <code>dovy_codegen_gpu/dialect/dovy_kernel.mlir</code> declares to MLIR, so <code>mlir-opt</code> refuses a kernel whose operations do not fit together.</p>
+<p>This path needs the tools of LLVM 18 or later, and a build says so with older ones; MLIR's language for dialects changed in LLVM 19 and 20, and the compilers write the declaration as the <code>mlir-opt</code> they found reads it.</p>
 <p>It is then lowered to the <code>gpu</code>, <code>arith</code> and <code>llvm</code> dialects, <code>mlir-opt</code> takes those to <code>nvvm</code> or <code>rocdl</code>, and <code>mlir-translate</code> gives the LLVM IR that becomes PTX and AMD code objects.</p>
 <p>Kernels keep the same checks and give the same results by either path, and the PTX has about as many instructions. Without <code>DOVY_KERNELS</code>, kernels go straight to LLVM IR, which needs no MLIR tools and builds faster.</p>
 <p>Matrix products on the CPU stay with the <code>tensor</code> package's own kernels: on one core with AVX-512, MLIR's <code>linalg.matmul</code> of two 512 by 512 <code>f32</code> matrices, tiled for the caches and vectorized with fused multiply-adds, does 28 billion multiply-adds a second against their 75.</p>
@@ -464,7 +465,7 @@
 <li>The <code>dovy</code> tool stays one static binary with Cranelift and LLVM.<details class="more"><summary>Read more</summary>
 <p>MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component that <code>dovy toolchain mlir</code> fetches, pinned to the compiler's version (<a href="18-tooling.html">18</a>).</p>
 <p>A build never downloads it by itself: without it the same program runs with the same results, its <code>@Fused</code> functions as loops.</p>
-<p>The component has <code>mlir-opt</code>, <code>mlir-translate</code> and the libraries they load (<code>tools/packaging/build-mlir.sh</code>, 77 MB for Linux on x86-64), in <code>~/.dovy/toolchains/mlir-&lt;version&gt;</code>; releases have it for Linux on x86-64 and arm64.</p>
+<p>The component has <code>mlir-opt</code>, <code>mlir-translate</code> and the libraries they load (<code>tools/packaging/build-mlir.sh</code>, 77 MB for Linux on x86-64), in <code>~/.dovy/toolchains/mlir-&lt;version&gt;</code>; releases have it for Linux and macOS on x86-64 and arm64, and for Windows on x86-64, all of LLVM 18 (<code>tools/packaging/get-mlir.sh</code>).</p>
 </details></li>
 <li>MLIR and LLVM are C++ projects that change their interfaces often. Dovy pins one version of each per compiler release, uses MLIR through its stable C API, and upgrades them together on the release cadence of <a href="26-evolution.html">26</a>, with the benchmark gates of 27 deciding whether an upgrade ships.</li>
 </ul>

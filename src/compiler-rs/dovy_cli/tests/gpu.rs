@@ -939,6 +939,80 @@ fn kernel_variants_run_on_metal() {
     assert_eq!(got, variants_on("metal"));
 }
 
+/// What only one backend has (`gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan`, `gpu.webgpu`): a
+/// kernel that calls it is compiled for that backend alone, to the GPU's instructions, and computes
+/// what the portable kernel does: on Metal and Vulkan where there is a device, and for CUDA and
+/// ROCm on threads of this machine that read each other as those of a warp or a wave do.
+#[test]
+fn what_one_backend_has_computes_what_the_portable_kernel_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/groups.dovy", Some(&emit));
+    let cpu = text(&Command::new(&exe).output().unwrap().stdout);
+    let figures = cpu.strip_suffix("the portable kernel: 0\n").unwrap();
+    assert_eq!(figures.lines().count(), 5, "{cpu}");
+    let read = |file: &str| std::fs::read_to_string(emit.join(file)).unwrap_or_default();
+    for (kernel, form) in [
+        ("figuresCuda", "ll"),
+        ("figuresRocm", "amdgpu.ll"),
+        ("figuresMetal", "metal"),
+        ("lanesMetal", "metal"),
+        ("lanesVulkan", "spv"),
+        ("lanesWebGpu", "wgsl"),
+    ] {
+        for other in ["ll", "amdgpu.ll", "metal", "spv"] {
+            assert_eq!(emit.join(format!("{kernel}.{other}")).is_file(), other == form, "{kernel}.{other}");
+        }
+    }
+    assert!(read("lanesWebGpu.wgsl").starts_with("enable subgroups;\n"));
+    let ptx = read("figuresCuda.ptx");
+    if ptx.is_empty() {
+        skip("ptx", "no llc for the PTX");
+    } else {
+        for i in ["shfl.sync.bfly.b32", "vote.sync.any", "vote.sync.all", "vote.sync.ballot", "%laneid", "%warpid"] {
+            assert!(ptx.contains(i), "no `{i}` in the PTX of figuresCuda");
+        }
+    }
+    if emit.join("figures.gfx90a.hsaco").is_file() {
+        for arch in ["gfx906", "gfx90a", "gfx1030", "gfx1100"] {
+            assert!(emit.join(format!("figuresRocm.{arch}.hsaco")).is_file(), "no code for {arch}");
+        }
+    }
+    if cfg!(windows) || !have("clang", "--version") {
+        skip("clang", "no clang for the threads of a warp");
+    } else {
+        for (kernel, width) in [("figuresCuda", 32), ("figuresRocm", 32), ("figuresRocm", 64)] {
+            let harness = dir.path().join(format!("{kernel}{width}"));
+            let o = Command::new("clang")
+                .args(["-O1", "-Wno-override-module", "-pthread"])
+                .args([format!("-DKERNEL={kernel}"), format!("-DWIDTH={width}")])
+                .arg(root().join("tests/gpu/groups_harness.c"))
+                .arg(emit.join(format!("{kernel}.host.ll")))
+                .args(["-lm", "-o"])
+                .arg(&harness)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{kernel}:\n{}", text(&o.stderr));
+            let got = text(&Command::new(&harness).output().unwrap().stdout);
+            assert_eq!(got, format!("{figures}failed 0\n"), "{kernel} in groups of {width}");
+        }
+    }
+    let all = format!("{figures}320 of 320 lanes right\n");
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        if let Some((got, _)) = on_metal(dir.path(), &exe, false) {
+            assert_eq!(got, all, "on Metal");
+        }
+    }
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        return skip("vulkan", text(&run.stderr).trim());
+    }
+    assert_eq!(text(&run.stdout), all, "on Vulkan: {}", text(&run.stderr));
+}
+
 /// Vulkan, which has no variant there, runs the portable kernels, and each
 /// of two packages its own of one name, on one device.
 #[test]
@@ -1079,12 +1153,16 @@ fn on_cuda_with(
     assert!(o.status.success(), "the stand-in CUDA does not build:\n{}", text(&o.stderr));
     // The library of products is the stand-in too, or nothing.
     let library = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
+    let collective = set.iter().any(|(k, _)| *k == "DOVY_STANDIN_SUMS");
     let run = Command::new(exe)
         .env("DOVY_TEST_DEVICE", device)
         .env("DOVY_CUDA_LIBRARY", dir.join("libcuda.so.1"))
         .env("DOVY_HIP_LIBRARY", dir.join("libcuda.so.1"))
         .env("DOVY_CUBLAS_LIBRARY", &library)
         .env("DOVY_ROCBLAS_LIBRARY", &library)
+        // So is the one of sums over several GPUs, when `set` asks for it.
+        .env("DOVY_NCCL_LIBRARY", dir.join(if collective { "libcuda.so.1" } else { "none.so" }))
+        .env("DOVY_RCCL_LIBRARY", dir.join(if collective { "libcuda.so.1" } else { "none.so" }))
         .env("DOVY_CUDA_LOG", "1")
         .envs(set.iter().copied())
         .output()
@@ -1136,7 +1214,13 @@ fn runs_on_every_device(name: &str) {
     }
     // Every tensor program has many kernels; one of chains has theirs.
     let chains = kernels.iter().filter(|k| k.starts_with("chain_")).count();
-    assert!(if name == "tensor_chains" { chains > 0 } else { kernels.len() > 10 }, "{kernels:?}");
+    let joined = match name {
+        "tensor_chains" => Some("chain_x0_x1_mul"),
+        // Two calls of a function and what is around them, in one kernel.
+        "tensor_helpers" => Some("chain_x0_k0_mul_sigmoid_x1_mul_x1_k1_mul_sigmoid_x0_mul_add"),
+        _ => None,
+    };
+    assert!(if joined.is_some() { chains > 0 } else { kernels.len() > 10 }, "{kernels:?}");
     let amd = nvptx && emit.join(format!("{}.gfx90a.hsaco", kernels[0])).is_file();
     for (device, blas, product) in [
         ("cuda", false, "dtProductTiles over"),
@@ -1149,7 +1233,7 @@ fn runs_on_every_device(name: &str) {
         }
         if let Some((got, log)) = on_cuda(dir.path(), &exe, &emit, &kernels, device, blas) {
             assert_eq!(got, want, "on {device}, with its library of products {blas}");
-            let product = if name == "tensor_chains" { "chain_x0_x1_mul" } else { product };
+            let product = joined.unwrap_or(product);
             assert!(log.contains(product), "{device}: no `{product}`:\n{log}");
         }
     }
@@ -1182,6 +1266,13 @@ fn chains_of_operations_are_one_kernel_on_every_device() {
         // Only the stand-in names the launches.
         assert!(cfg!(target_os = "macos") || log.contains("chain_x0_x1_mul"), "{log}");
     }
+}
+
+/// A function that is one expression of operations joins them to those
+/// around its call (27.6).
+#[test]
+fn functions_of_operations_join_the_kernel_of_their_call() {
+    runs_on_every_device("tensor_helpers");
 }
 
 #[test]
@@ -1427,7 +1518,11 @@ fn replicas_on_several_devices_train_as_one() {
     for (device, there) in
         [("cuda", has(format!("{}.ptx", kernels[0]))), ("rocm", has(format!("{}.gfx90a.hsaco", kernels[0])))]
     {
-        for set in [&[("DOVY_STANDIN_GPUS", "2")][..], &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_NO_PEER", "1")]] {
+        for set in [
+            &[("DOVY_STANDIN_GPUS", "2")][..],
+            &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_NO_PEER", "1")],
+            &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_SUMS", "1")],
+        ] {
             if !there {
                 skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
                 continue;
@@ -1435,7 +1530,12 @@ fn replicas_on_several_devices_train_as_one() {
             let Some((got, log)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, set) else { return };
             assert_eq!(got, want, "on {device} with {set:?}");
             assert!(!log.contains("with memory of GPU"), "{device}, {set:?}:\n{log}");
-            assert_eq!(log.contains("bytes from GPU 1 to GPU 0"), set.len() == 1, "{device}, {set:?}:\n{log}");
+            // Three GPUs joined by NCCL or RCCL: the program copies no gradients itself. The ones
+            // of fewer replicas than GPUs, and the copies the program asks for, go as they did.
+            let sums = set.iter().any(|(k, _)| *k == "DOVY_STANDIN_SUMS");
+            assert_eq!(log.contains("over 3 GPUs"), sums, "{device}, {set:?}:\n{log}");
+            let apart = set.iter().any(|(k, _)| *k == "DOVY_STANDIN_NO_PEER");
+            assert_eq!(log.contains("bytes from GPU 1 to GPU 0"), !apart && !sums, "{device}, {set:?}:\n{log}");
         }
     }
 }
@@ -1590,7 +1690,10 @@ fn kernels_through_mlir_compute_the_same() {
 fn the_kernel_dialect_refuses_what_does_not_fit() {
     let Some(opt) = mlir_opt() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let dialect = root().join("src/compiler-rs/dovy_codegen_gpu/dialect/dovy_kernel.mlir");
+    let said = Command::new(&opt).arg("--version").output().unwrap();
+    let version = dovy_codegen_gpu::mlir::version(&text(&said.stdout)).expect("a version");
+    let dialect = dir.path().join("dialect.mlir");
+    std::fs::write(&dialect, dovy_codegen_gpu::mlir::dialect(version)).unwrap();
     let check = |op: &str| {
         let file = dir.path().join("kernel.mlir");
         let module = format!(
@@ -1601,21 +1704,21 @@ fn the_kernel_dialect_refuses_what_does_not_fit() {
         (o.status.success(), text(&o.stderr))
     };
     for good in [
-        r#"%0 = "dovy.kernel.arith"(%i, %i) {op = "add", type = "i64"} : (i64, i64) -> i64"#,
-        r#"%0 = "dovy.kernel.load"(%p) : (!dovy.ref) -> f32"#,
-        r#""dovy.kernel.sync"() : () -> ()"#,
+        r#"%0 = "dovy.kernel_arith"(%i, %i) {op = "add", type = "i64"} : (i64, i64) -> i64"#,
+        r#"%0 = "dovy.kernel_load"(%p) : (!dovy.ref) -> f32"#,
+        r#""dovy.kernel_sync"() : () -> ()"#,
     ] {
         let (ok, said) = check(good);
         assert!(ok, "{good}\n{said}");
     }
     for (bad, why) in [
         (
-            r#"%0 = "dovy.kernel.arith"(%i, %f) {op = "add", type = "i64"} : (i64, f32) -> i64"#,
+            r#"%0 = "dovy.kernel_arith"(%i, %f) {op = "add", type = "i64"} : (i64, f32) -> i64"#,
             "expected 'i64' but got 'f32'",
         ),
-        (r#"%0 = "dovy.kernel.load"(%i) : (i64) -> f32"#, "expected base type 'dovy.ref'"),
-        (r#"%0 = "dovy.kernel.arith"(%i, %i) {type = "i64"} : (i64, i64) -> i64"#, "op"),
-        (r#""dovy.kernel.launch"() : () -> ()"#, "unregistered operation"),
+        (r#"%0 = "dovy.kernel_load"(%i) : (i64) -> f32"#, "expected base type 'dovy.ref'"),
+        (r#"%0 = "dovy.kernel_arith"(%i, %i) {type = "i64"} : (i64, i64) -> i64"#, "op"),
+        (r#""dovy.kernel_launch"() : () -> ()"#, "unregistered operation"),
     ] {
         let (ok, said) = check(bad);
         assert!(!ok && said.contains(why), "{bad}\n{said}");

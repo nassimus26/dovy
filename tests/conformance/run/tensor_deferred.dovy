@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Graphs of tensor operations built while the program runs (27.6): what a
+// loop, a condition or functions apart write down is computed together, and
+// is what the operations give one by one, bit for bit.
+
+import tensor.{Deferred, Tensor, deferred, randn}
+
+fun same(name: String, a: Tensor<f32>, b: Tensor<f32>) {
+    let (x, y) = (a.toList(), b.toList())
+    var bad = if a.shape == b.shape { 0 } else { -1 }
+    for i in 0..<x.count {
+        if x[i] != y[i] and not (
+            x[i] != x[i] and y[i] != y[i]
+        ) or f32(1) / x[i] != f32(1) / y[i] and x[i] == x[i] {
+            bad += 1
+        }
+    }
+    print("$name ${a.shape}: $bad differ")
+}
+
+// Every operation, each in a statement of its own, so that nothing else
+// joins them.
+fun eager(a: Tensor<f32>, b: Tensor<f32>, k: f32): Tensor<f32> {
+    let c = a * b
+    let d = c + k
+    let e = d.tanh()
+    let f = k - e
+    let g = f / b
+    let h = g.relu()
+    let i = h + a
+    let j = i.exp()
+    let l = k / j
+    let m = l.silu()
+    let n = m - k
+    let o = n.gelu()
+    let p = -o
+    let q = p * k
+    let r = q.geluExact()
+    let s = r / k
+    let t = s - b
+    let u = t * t
+    let v = u.sqrt()
+    return k + v
+}
+
+fun half(a: Deferred, b: Deferred, k: f32): Deferred = ((k - (a * b + k).tanh()) / b).relu() + a
+
+fun later(a: Deferred, b: Tensor<f32>, k: f32): Deferred {
+    let t = (-((k / a.exp()).silu() - k).gelu() * k).geluExact() / k - b
+    return k + (t * t).sqrt()
+}
+
+// The operations of step `i`, chosen by number.
+fun stepOf(i: Int, h: Tensor<f32>, x: Tensor<f32>): Tensor<f32> = match i * 7 % 5 {
+    0    -> h * x
+    1    -> h + f32(0.25)
+    2    -> h.tanh()
+    3    -> x - h
+    else -> h / f32(1.5)
+}
+
+fun deferredStep(i: Int, h: Deferred, x: Tensor<f32>): Deferred = match i * 7 % 5 {
+    0    -> h * x
+    1    -> h + f32(0.25)
+    2    -> h.tanh()
+    3    -> deferred(x) - h
+    else -> h / f32(1.5)
+}
+
+fun main() {
+    for n in [1, 15, 1024, 5000, 40000] {
+        let a = randn<f32>([n], seed = 1)
+        let b = randn<f32>([n], seed = 2)
+        same(
+            "functions",
+            later(half(deferred(a), deferred(b), f32(0.7)), b, f32(0.7)).value(),
+            eager(a, b, f32(0.7)),
+        )
+    }
+
+    // A loop as long as the program says, over more tensors than a pass reads.
+    for steps in [1, 2, 47, 48, 49, 300] {
+        let xs = List.generate(31) { i -> randn<f32>([40, 50], seed = 10 + i) }
+        var want = xs[0]
+        var got = deferred(xs[0])
+        for i in 0..<steps {
+            want = stepOf(i, want, xs[i % 31])
+            got = deferredStep(i, got, xs[i % 31])
+        }
+        same("$steps steps", got.value(), want)
+    }
+
+    // Results read by several operations, more at once than there are blocks.
+    let x = randn<f32>([3000], seed = 3)
+    for width in [3, 14] {
+        var parts: List<Deferred> = []
+        var wanted: List<Tensor<f32>> = []
+        for i in 0..<width {
+            parts.add((deferred(x) * f32(i + 1)).tanh())
+            let scaled = x * f32(i + 1)
+            wanted.add(scaled.tanh())
+        }
+        var sum = parts[0]
+        var want = wanted[0]
+        for i in 1..<width {
+            sum = sum + parts[i]
+            want = want + wanted[i]
+        }
+        for i in 0..<width {
+            sum = sum * parts[i]
+            want = want * wanted[i]
+        }
+        same("$width shared", sum.value(), want)
+        same("one of them", parts[1].value(), wanted[1])
+    }
+
+    // Broadcasting, views, and what is computed already.
+    let m = randn<f32>([64, 100], seed = 4)
+    let row = randn<f32>([100], seed = 5)
+    let turned = randn<f32>([100, 64], seed = 6).t
+    let wide = m * f32(2)
+    let moved = wide + row
+    let bent = moved.tanh()
+    let crossed = bent * turned
+    let graph = ((deferred(m) * f32(2) + row).tanh() * turned)
+    print("computed: ${graph.isComputed}, shape ${graph.shape}")
+    same("broadcast and a view", graph.value(), crossed)
+    print("computed: ${graph.isComputed}")
+    let more = crossed * crossed
+    same("from there on", (graph * graph).value(), more)
+    same("alone", deferred(turned).value(), turned)
+    let small = deferred(row) + m
+    let grown = m + row
+    same("grown", (small / f32(3)).value(), grown / f32(3))
+
+    // A graph longer than the stack is deep.
+    var long = deferred(x)
+    for _ in 0..<20000 {
+        long = long + f32(1)
+    }
+    print("long: ${(long.value().toList()[0] - x.toList()[0] - 20000.0).abs() < 2.0}")
+}
