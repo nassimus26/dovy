@@ -1,0 +1,512 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fewer features that say nearly as much, as scikit-learn's `PCA`,
+// `TruncatedSVD`, `NMF`, `KernelPCA` and `FastICA`.
+
+import tensor.{Tensor, tensor}
+
+// The `k` largest singular values of `v` and their directions: the left
+// ones as columns (`n` by `k`), the right ones as rows (`k` by `d`), each
+// turned so that the largest entry of the right one is positive.
+internal fun singular(v: List<f64>, n: Int, d: Int, k: Int): (List<f64>, List<f64>, List<f64>) {
+    var values: List<f64> = []
+    var right: List<f64> = []
+    var left: List<f64> = []
+    if d <= n {
+        let (e, rows_) = symmetricEigen(gram(v, n, d), d)
+        for c in 0..<k {
+            values.add(larger(e[c], 0.0).sqrt())
+            right.addAll(upright(rows_.slice(c * d, c * d + d)))
+        }
+    } else {
+        let (e, rows_) = symmetricEigen(gram(transposedList(v, n, d), d, n), n)
+        for c in 0..<k {
+            let s = larger(e[c], 0.0).sqrt()
+            values.add(s)
+            // `v`'s rows mixed as the left direction says.
+            let mixed = product(rows_.slice(c * n, c * n + n), 1, n, v, d)
+            right.addAll(upright(mixed.map { if s > 1e-12 * (values[0] + 1e-300) { it / s } else { 0.0 } }))
+        }
+    }
+    left = product(v, n, d, transposedList(right, k, d), k)
+    for i in 0..<n {
+        for c in 0..<k {
+            left[i * k + c] = if values[c] > 1e-12 * (values[0] + 1e-300) { left[i * k + c] / values[c] } else { 0.0 }
+        }
+    }
+    return (left, values, right)
+}
+
+// The directions along which the samples spread the most. Keeps `count`
+// of them, or as many as hold a share `variance` of the spread.
+pub class PCA(pub count: Int? = null, pub variance: Share? = null, pub whiten: Bool = false) : Transformer {
+    pub var mean: List<f64> = []
+    // [count, features], one direction per row.
+    pub var components: Tensor<f64> = tensor([], [0, 0])
+    pub var explainedVariance: List<f64> = []
+    pub var explainedVarianceRatio: List<f64> = []
+    pub var singularValues: List<f64> = []
+    // The mean spread along the directions left out.
+    pub var noiseVariance: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "PCA")
+        if n < 2 {
+            fail("PCA needs at least 2 samples")
+        }
+        let most = if n < d { n } else { d }
+        var k = count ?? most
+        if k < 1 or k > most {
+            fail("PCA: ${k} directions for ${n} samples of ${d} features; at most ${most}")
+        }
+        mean = columnMeans(v, n, d)
+        let (_, s, right) = singular(centered(v, n, d, mean), n, d, most)
+        let spread = s.map { it * it / f64(n - 1) }
+        let ratio = asShares(spread)
+        let wanted = variance
+        if wanted != null {
+            var sum = 0.0
+            k = 0
+            while k < most and not (sum > wanted) {
+                sum += ratio[k]
+                k += 1
+            }
+        }
+        components = tensor(right.slice(0, k * d), [k, d])
+        explainedVariance = spread.slice(0, k)
+        explainedVarianceRatio = ratio.slice(0, k)
+        singularValues = s.slice(0, k)
+        noiseVariance = if k < most { meanAndDeviation(spread.slice(k)).0 } else { 0.0 }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "PCA")
+        checkFitted(mean.count, d, "PCA")
+        let k = components.shape[0]
+        var out = product(centered(v, n, d, mean), n, d, transposedList(components.toList(), k, d), k)
+        if whiten {
+            for i in 0..<n {
+                for c in 0..<k {
+                    out[i * k + c] /= spreadOf(c)
+                }
+            }
+        }
+        return tensor(out, [n, k])
+    }
+
+    fun spreadOf(c: Int): f64 = larger(explainedVariance[c].sqrt(), 1e-150)
+
+    // The samples nearest to what `transform` gave.
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, k) = matrix(x, "PCA")
+        checkFitted(components.shape[0], k, "PCA")
+        let d = mean.count
+        var scaled = v
+        if whiten {
+            for i in 0..<n {
+                for c in 0..<k {
+                    scaled[i * k + c] *= spreadOf(c)
+                }
+            }
+        }
+        var out = product(scaled, n, k, components.toList(), d)
+        for i in 0..<n {
+            for q in 0..<d {
+                out[i * d + q] += mean[q]
+            }
+        }
+        return tensor(out, [n, d])
+    }
+}
+
+// As `PCA` without removing the means: for counts and weights of words,
+// where it is known as latent semantic analysis.
+pub class TruncatedSVD(pub count: AtLeastOne = 2) : Transformer {
+    pub var components: Tensor<f64> = tensor([], [0, 0])
+    pub var explainedVariance: List<f64> = []
+    pub var explainedVarianceRatio: List<f64> = []
+    pub var singularValues: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "TruncatedSVD")
+        if count > (if n < d { n } else { d }) {
+            fail("TruncatedSVD: ${count} directions for ${n} samples of ${d} features")
+        }
+        let (_, s, right) = singular(v, n, d, count)
+        components = tensor(right, [count, d])
+        singularValues = s
+        let out = product(v, n, d, transposedList(right, count, d), count)
+        explainedVariance = variances(out, n, count)
+        var total = 0.0
+        for e in variances(v, n, d) {
+            total += e
+        }
+        explainedVarianceRatio = explainedVariance.map { it / total }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "TruncatedSVD")
+        checkFitted(components.shape[1], d, "TruncatedSVD")
+        return tensor(product(v, n, d, transposedList(components.toList(), count, d), count), [n, count])
+    }
+
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, k) = matrix(x, "TruncatedSVD")
+        checkFitted(count, k, "TruncatedSVD")
+        return tensor(product(v, n, k, components.toList(), components.shape[1]), [n, components.shape[1]])
+    }
+}
+
+// The variance of each column.
+internal fun variances(v: List<f64>, n: Int, d: Int): List<f64> {
+    let means = columnMeans(v, n, d)
+    var out = repeatedF(0.0, d)
+    for i in 0..<n {
+        for j in 0..<d {
+            let e = v[i * d + j] - means[j]
+            out[j] += e * e / f64(n)
+        }
+    }
+    return out
+}
+
+// Samples without negative entries as sums of `count` parts without any:
+// topics of texts, features of pictures.
+pub class NMF(pub count: AtLeastOne = 2, pub tolerance: f64 = 1e-4, pub maxIter: Int = 200, pub alphaW: Penalty = 0.0, pub alphaH: f64? = null, pub l1Ratio: Share = 0.0) : Transformer {
+    // [count, features], one part per row.
+    pub var components: Tensor<f64> = tensor([], [0, 0])
+    // How far the sums are from the samples.
+    pub var reconstructionError: f64 = 0.0
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>) { _ = solve(x) }
+
+    pub override fun fitTransform(x: Tensor<f64>): Tensor<f64> = solve(x)
+
+    fun solve(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "NMF")
+        positive(v)
+        let k = count
+        if k > (if n < d { n } else { d }) {
+            fail("NMF: ${k} parts for ${n} samples of ${d} features")
+        }
+        let (left, s, right) = singular(v, n, d, k)
+        let mean = meanAndDeviation(v).0
+        var w = repeatedF(0.0, n * k)
+        var h = repeatedF(0.0, d * k)
+        for c in 0..<k {
+            let a = allRows(n).map { left[it * k + c] }
+            let b = right.slice(c * d, c * d + d)
+            let sign = if c == 0 or lengthOf(a, 1.0) * lengthOf(b, 1.0) > lengthOf(a, -1.0) * lengthOf(b, -1.0) { 1.0 } else { -1.0 }
+            // The first direction has all its entries of one sign.
+            let part = { e: f64 -> if c == 0 { e.abs() } else { larger(e * sign, 0.0) } }
+            let (la, lb) = if c == 0 { (1.0, 1.0) } else { (lengthOf(a, sign), lengthOf(b, sign)) }
+            let size = (s[c] * la * lb).sqrt()
+            for i in 0..<n {
+                w[i * k + c] = size * part(a[i]) / la
+            }
+            for j in 0..<d {
+                h[j * k + c] = size * part(b[j]) / lb
+            }
+        }
+        w = w.map { if it < 1e-6 { mean } else { it } }
+        h = h.map { if it < 1e-6 { mean } else { it } }
+        let turned = transposedList(v, n, d)
+        let other = alphaH ?? alphaW
+        var first = 0.0
+        iterations = 0
+        for it_ in 0..<maxIter {
+            iterations += 1
+            var moved = improveParts(v, n, d, &w, h, k, f64(d) * alphaW * l1Ratio, f64(d) * alphaW * (1.0 - l1Ratio))
+            moved += improveParts(turned, d, n, &h, w, k, f64(n) * other * l1Ratio, f64(n) * other * (1.0 - l1Ratio))
+            if it_ == 0 {
+                first = moved
+            }
+            if first == 0.0 or moved / first <= tolerance {
+                break
+            }
+        }
+        let parts = transposedList(h, d, k)
+        components = tensor(parts, [k, d])
+        var off = 0.0
+        for (i, e) in product(w, n, k, parts, d).indexed() {
+            off += (e - v[i]) * (e - v[i])
+        }
+        reconstructionError = off.sqrt()
+        return tensor(w, [n, k])
+    }
+
+    // How much of each part new samples hold.
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "NMF")
+        positive(v)
+        checkFitted(components.shape[1], d, "NMF")
+        let h = transposedList(components.toList(), count, d)
+        var w = repeatedF(0.0, n * count)
+        var first = 0.0
+        for it_ in 0..<maxIter {
+            let moved = improveParts(v, n, d, &w, h, count, f64(d) * alphaW * l1Ratio, f64(d) * alphaW * (1.0 - l1Ratio))
+            if it_ == 0 {
+                first = moved
+            }
+            if first == 0.0 or moved / first <= tolerance {
+                break
+            }
+        }
+        return tensor(w, [n, count])
+    }
+
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, k) = matrix(x, "NMF")
+        checkFitted(count, k, "NMF")
+        return tensor(product(v, n, k, components.toList(), components.shape[1]), [n, components.shape[1]])
+    }
+
+    fun positive(v: List<f64>) {
+        if (v.any { it < 0.0 }) {
+            fail("NMF takes no negative value")
+        }
+    }
+}
+
+// The length of the entries of `v` whose sign is `sign`.
+internal fun lengthOf(v: List<f64>, sign: f64): f64 {
+    var s = 0.0
+    for e in v {
+        if e * sign > 0.0 {
+            s += e * e
+        }
+    }
+    return s.sqrt()
+}
+
+// One pass over each entry of `w` (`n` by `k`), `h` (`d` by `k`) fixed;
+// returns how far they were from the best.
+internal fun improveParts(v: List<f64>, n: Int, d: Int, w: inout List<f64>, h: List<f64>, k: Int, l1: f64, l2: f64): f64 {
+    var hh = gram(h, d, k)
+    for c in 0..<k {
+        hh[c * k + c] += l2
+    }
+    let xh = product(v, n, d, h, k)
+    var moved = 0.0
+    for c in 0..<k {
+        for i in 0..<n {
+            var slope = l1 - xh[i * k + c]
+            for r in 0..<k {
+                slope += hh[c * k + r] * w[i * k + r]
+            }
+            let at = w[i * k + c]
+            moved += (if at == 0.0 { smaller(0.0, slope) } else { slope }).abs()
+            if hh[c * k + c] != 0.0 {
+                w[i * k + c] = larger(at - slope / hh[c * k + c], 0.0)
+            }
+        }
+    }
+    return moved
+}
+
+// PCA after a kernel, which bends the space first: unfolds what no
+// straight direction separates.
+pub class KernelPCA(pub count: AtLeastOne = 2, pub kernel: Kernel = Kernel.Linear, pub gamma: f64? = null, pub degree: Int = 3, pub coef0: f64 = 1.0) : Transformer {
+    pub var eigenvalues: List<f64> = []
+    // [samples, count]
+    pub var eigenvectors: Tensor<f64> = tensor([], [0, 0])
+    var kept: List<f64> = []
+    var m = 0
+    var d = 0
+    var means: List<f64> = []
+    var mean = 0.0
+
+    fun kernels(v: List<f64>, n: Int): List<f64> {
+        let of = KernelOf(kernel, gamma ?? (1.0 / f64(d)), degree, coef0)
+        let (known, count_, dims) = (kept, m, d)
+        var out: List<f64> = []
+        for row in eachRow(n, { i -> allRows(count_).map { of.of(v, i, known, it, dims) } }) {
+            out.addAll(row)
+        }
+        return out
+    }
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, features) = matrix(x, "KernelPCA")
+        if count > n {
+            fail("KernelPCA: ${count} directions for ${n} samples")
+        }
+        kept = v
+        m = n
+        d = features
+        var k = kernels(v, n)
+        means = columnMeans(k, n, n)
+        mean = meanAndDeviation(means).0
+        k = middle(k, n)
+        let (values, vectors) = symmetricEigen(k, n)
+        eigenvalues = values.slice(0, count).map { larger(it, 0.0) }
+        var turned: List<f64> = []
+        for c in 0..<count {
+            turned.addAll(upright(vectors.slice(c * n, c * n + n)))
+        }
+        eigenvectors = tensor(transposedList(turned, count, n), [n, count])
+    }
+
+    fun middle(k: List<f64>, n: Int): List<f64> {
+        var out = k
+        for i in 0..<n {
+            let own = meanAndDeviation(k.slice(i * m, i * m + m)).0
+            for j in 0..<m {
+                out[i * m + j] += mean - own - means[j]
+            }
+        }
+        return out
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "KernelPCA")
+        checkFitted(d, features, "KernelPCA")
+        var out = product(middle(kernels(v, n), n), n, m, eigenvectors.toList(), count)
+        for i in 0..<n {
+            for c in 0..<count {
+                out[i * count + c] = if eigenvalues[c] > 0.0 { out[i * count + c] / eigenvalues[c].sqrt() } else { 0.0 }
+            }
+        }
+        return tensor(out, [n, count])
+    }
+}
+
+// How `FastICA` tells a signal from a mixture.
+pub enum Contrast {
+    LogCosh
+    Exp
+    Cube
+}
+
+// Separates mixtures of independent signals: voices recorded together.
+// The order and the sign of the signals found say nothing.
+pub class FastICA(pub count: Int? = null, pub contrast: Contrast = Contrast.LogCosh, pub tolerance: f64 = 1e-4, pub maxIter: AtLeastOne = 200, pub seed: Int = 0, pub start: List<f64> = []) : Transformer {
+    // [count, features]: turns samples into signals.
+    pub var components: Tensor<f64> = tensor([], [0, 0])
+    // [features, count]: turns signals into samples.
+    pub var mixing: Tensor<f64> = tensor([], [0, 0])
+    pub var mean: List<f64> = []
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "FastICA")
+        let most = if n < d { n } else { d }
+        let k = count ?? most
+        if k < 1 or k > most {
+            fail("FastICA: ${k} signals for ${n} samples of ${d} features")
+        }
+        mean = columnMeans(v, n, d)
+        let c = centered(v, n, d, mean)
+        let (_, s, right) = singular(c, n, d, k)
+        // Whitening: features of variance 1 that go not together.
+        var white: List<f64> = []
+        for q in 0..<k {
+            if not (s[q] > 1e-12 * s[0]) {
+                fail("FastICA: the samples hold fewer than ${k} signals")
+            }
+            let sign = if right[q * d] < 0.0 { -1.0 } else { 1.0 }
+            white.addAll(right.slice(q * d, q * d + d).map { sign * it / s[q] })
+        }
+        let root = f64(n).sqrt()
+        // One signal per row.
+        let z = transposedList(product(c, n, d, transposedList(white, k, d), k).map { it * root }, n, k)
+        var w = start
+        if w.count == 0 {
+            var random = Random(seed = seed)
+            w = allRows(k * k).map { random.normal() }
+        }
+        if w.count != k * k {
+            fail("FastICA: the start has ${w.count} numbers, not ${k} by ${k}")
+        }
+        w = unrelated(w, k)
+        let turned = transposedList(z, k, n)
+        iterations = 0
+        for _ in 0..<maxIter {
+            iterations += 1
+            var g = product(w, k, k, z, n)
+            var slopes: List<f64> = []
+            for q in 0..<k {
+                var sum = 0.0
+                for i in q * n..<q * n + n {
+                    let u = g[i]
+                    let (a, b) = match contrast {
+                        Contrast.LogCosh -> {
+                            let t = u.tanh()
+                            (t, 1.0 - t * t)
+                        }
+                        Contrast.Exp -> {
+                            let e = (-u * u / 2.0).exp()
+                            (u * e, (1.0 - u * u) * e)
+                        }
+                        Contrast.Cube -> (u * u * u, 3.0 * u * u)
+                    }
+                    g[i] = a
+                    sum += b
+                }
+                slopes.add(sum / f64(n))
+            }
+            var next = product(g, k, n, turned, k)
+            for q in 0..<k {
+                for r in 0..<k {
+                    next[q * k + r] = next[q * k + r] / f64(n) - slopes[q] * w[q * k + r]
+                }
+            }
+            next = unrelated(next, k)
+            var off = 0.0
+            for q in 0..<k {
+                off = larger(off, (dot(next.slice(q * k, q * k + k), w.slice(q * k, q * k + k)).abs() - 1.0).abs())
+            }
+            w = next
+            if off < tolerance {
+                break
+            }
+        }
+        // Signals of variance 1.
+        var all = product(w, k, k, white, d).map { it * root }
+        let spread = variances(product(c, n, d, transposedList(all, k, d), k), n, k)
+        for q in 0..<k {
+            for j in 0..<d {
+                all[q * d + j] /= spread[q].sqrt()
+            }
+        }
+        components = tensor(all, [k, d])
+        let solved = choleskySolve(gram(transposedList(all, k, d), d, k), k, all, d) ?? fail("FastICA: the signals are not independent")
+        mixing = tensor(transposedList(solved, k, d), [d, k])
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "FastICA")
+        checkFitted(mean.count, d, "FastICA")
+        let k = components.shape[0]
+        return tensor(product(centered(v, n, d, mean), n, d, transposedList(components.toList(), k, d), k), [n, k])
+    }
+
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, k) = matrix(x, "FastICA")
+        let d = mean.count
+        var out = product(v, n, k, transposedList(mixing.toList(), d, k), d)
+        for i in 0..<n {
+            for j in 0..<d {
+                out[i * d + j] += mean[j]
+            }
+        }
+        return tensor(out, [n, d])
+    }
+}
+
+// The rows of `w` made perpendicular and of length 1, all moved alike.
+internal fun unrelated(w: List<f64>, k: Int): List<f64> {
+    let (values, vectors) = symmetricEigen(gram(transposedList(w, k, k), k, k), k)
+    var half = repeatedF(0.0, k * k)
+    for c in 0..<k {
+        let s = 1.0 / larger(values[c], 1e-300).sqrt()
+        for i in 0..<k {
+            for j in 0..<k {
+                half[i * k + j] += s * vectors[c * k + i] * vectors[c * k + j]
+            }
+        }
+    }
+    return product(half, k, k, w, k)
+}

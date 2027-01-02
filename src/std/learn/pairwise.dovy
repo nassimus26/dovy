@@ -50,7 +50,7 @@ pub fun cosineSimilarity(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> = between(
 // A kernel between each row of `x` and each of `y`; `gamma` null is one
 // over the number of features.
 pub fun pairwiseKernels(x: Tensor<f64>, y: Tensor<f64>, kernel: Kernel = Kernel.Linear, gamma: f64? = null, degree: Int = 3, coef0: f64 = 1.0): Tensor<f64> {
-    let of = KernelOf(kernel, gamma ?? 1.0 / f64(x.shape[1]), degree, coef0)
+    let of = KernelOf(kernel, gamma ?? (1.0 / f64(x.shape[1])), degree, coef0)
     return between(x, y, "pairwiseKernels", { a, i, b, j, d -> of.of(a, i, b, j, d) })
 }
 
@@ -63,7 +63,7 @@ pub fun polynomialKernel(x: Tensor<f64>, y: Tensor<f64>, degree: Int = 3, gamma:
 pub fun sigmoidKernel(x: Tensor<f64>, y: Tensor<f64>, gamma: f64? = null, coef0: f64 = 1.0): Tensor<f64> = pairwiseKernels(x, y, Kernel.Sigmoid, gamma, 1, coef0)
 
 pub fun laplacianKernel(x: Tensor<f64>, y: Tensor<f64>, gamma: f64? = null): Tensor<f64> {
-    let g = gamma ?? 1.0 / f64(x.shape[1])
+    let g = gamma ?? (1.0 / f64(x.shape[1]))
     return pairwiseDistances(x, y, Metric.Manhattan).map({ (-g * it).exp() })
 }
 

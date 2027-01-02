@@ -257,7 +257,7 @@ internal class Bag(let make: () -> any Estimator, let count: Int, let maxSamples
 }
 
 internal fun atLeastOne(share: f64, of: Int): Int {
-    let k = Int(share * f64(of))
+    let k = Int((share * f64(of)).floor())
     return if k < 1 { 1 } else if k > of { of } else { k }
 }
 

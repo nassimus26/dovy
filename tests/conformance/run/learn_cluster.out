@@ -1,0 +1,40 @@
+DBSCAN ok
+true
+AgglomerativeClustering, Ward ok
+AgglomerativeClustering, Ward, distances ok
+AgglomerativeClustering, complete ok
+AgglomerativeClustering, complete, distances ok
+AgglomerativeClustering, average ok
+AgglomerativeClustering, average, distances ok
+AgglomerativeClustering, single ok
+AgglomerativeClustering, single, distances ok
+AgglomerativeClustering, by distance ok
+MeanShift ok
+MeanShift, centres ok
+estimateBandwidth ok
+HDBSCAN ok
+HDBSCAN, firmness ok
+HDBSCAN, leaves ok
+HDBSCAN, one group ok
+OPTICS ok
+true
+OPTICS, reachability ok
+true
+SpectralClustering ok
+SpectralClustering, neighbours ok
+AffinityPropagation ok
+true
+KMeans, inertia ok
+MiniBatchKMeans true true
+GaussianMixture, full ok
+GaussianMixture, full, BIC and AIC ok
+[5, 2]
+GaussianMixture, tied ok
+GaussianMixture, tied, BIC and AIC ok
+[5, 2]
+GaussianMixture, diagonal ok
+GaussianMixture, diagonal, BIC and AIC ok
+[5, 2]
+GaussianMixture, spherical ok
+GaussianMixture, spherical, BIC and AIC ok
+[5, 2]

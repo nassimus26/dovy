@@ -169,6 +169,9 @@ pub class Random(seed: Int = 0) {
     // A whole number in 0..<n.
     pub fun below(n: Int): Int = Int(next() % u64(n))
 
+    // A number from the normal distribution of mean 0 and deviation 1.
+    pub fun normal(): f64 = (-2.0 * (1.0 - unit()).log()).sqrt() * (6.283185307179586 * unit()).cos()
+
     // 0..<n in a random order (Fisher-Yates).
     pub fun permutation(n: Int): List<Int> {
         var out: List<Int> = []
@@ -184,5 +187,16 @@ pub class Random(seed: Int = 0) {
             i -= 1
         }
         return out
+    }
+}
+
+// Groups samples without being told the groups.
+pub trait Clusterer {
+    fun fit(x: Tensor<f64>)
+    // The group of each sample `fit` saw; -1 for a sample of none.
+    get labels: List<Int>
+    fun fitPredict(x: Tensor<f64>): Tensor<f64> {
+        fit(x)
+        return tensor(labels.map { f64(it) }, [labels.count])
     }
 }
