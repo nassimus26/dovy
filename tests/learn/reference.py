@@ -183,6 +183,101 @@ def bayes():
     return out
 
 
+@topic
+def metrics():
+    from sklearn import metrics as m
+    r = np.random.RandomState(9)
+    t = r.randint(0, 3, 50)
+    p = np.where(r.uniform(size=50) < 0.7, t, r.randint(0, 3, 50))
+    b, c = (t > 0).astype(int), (p > 0).astype(int)
+    s = np.round(0.6 * b + 0.7 * r.uniform(size=50), 1)
+    probabilities = r.dirichlet([1, 1, 1], size=50) + 1.2 * np.eye(3)[t]
+    probabilities = np.round(probabilities / probabilities.sum(axis=1, keepdims=True), 4)
+    probabilities /= probabilities.sum(axis=1, keepdims=True)
+    yt = np.round(np.abs(r.normal(size=30)) * 5 + 0.1, 3)
+    yp = np.round(np.abs(yt + r.normal(size=30)) + 0.05, 3)
+    relevance = r.randint(0, 4, size=(4, 6))
+    order = np.round(r.normal(size=(4, 6)), 1)
+    out = {"T": t, "P": p, "B": b, "C": c, "S": s, "CHANCES": probabilities, "YT": yt, "YP": yp, "RELEVANCE": relevance,
+           "ORDER": order}
+    out["CLASSES"] = [m.balanced_accuracy_score(t, p), m.balanced_accuracy_score(t, p, adjusted=True),
+                      m.matthews_corrcoef(t, p), m.cohen_kappa_score(t, p), m.cohen_kappa_score(t, p, weights="linear"),
+                      m.cohen_kappa_score(t, p, weights="quadratic"), m.zero_one_loss(t, p), m.hamming_loss(t, p),
+                      m.fbeta_score(t, p, beta=2, average="macro"), m.fbeta_score(t, p, beta=0.5, average="weighted"),
+                      m.fbeta_score(b, c, beta=2), m.jaccard_score(t, p, average="macro"),
+                      m.jaccard_score(t, p, average="weighted"), m.jaccard_score(b, c), m.precision_score(b, c),
+                      m.recall_score(b, c), m.f1_score(t, p, average="micro")]
+    out["EACH"] = np.array(m.precision_recall_fscore_support(t, p))
+    x, y, cuts = m.roc_curve(b, s)
+    out["ROC_X"], out["ROC_Y"], out["ROC_CUTS"] = x, y, cuts[1:]
+    y, x, cuts = m.precision_recall_curve(b, s)
+    out["PR_X"], out["PR_Y"], out["PR_CUTS"] = x, y, cuts
+    out["SCORES"] = [m.average_precision_score(b, s), m.auc(*m.roc_curve(b, s)[:2]), m.brier_score_loss(b, np.clip(s, 0, 1)),
+                     m.hinge_loss(b, s * 2 - 1), m.top_k_accuracy_score(t, probabilities, k=2),
+                     m.roc_auc_score(t, probabilities, multi_class="ovr"),
+                     m.roc_auc_score(t, probabilities, multi_class="ovr", average="weighted"),
+                     m.roc_auc_score(t, probabilities, multi_class="ovo"),
+                     m.roc_auc_score(t, probabilities, multi_class="ovo", average="weighted"),
+                     m.ndcg_score(relevance, order), m.ndcg_score(relevance, order, k=3), m.dcg_score(relevance, order)]
+    out["NUMBERS"] = [m.root_mean_squared_error(yt, yp), m.mean_absolute_percentage_error(yt, yp),
+                      m.median_absolute_error(yt, yp), m.max_error(yt, yp), m.explained_variance_score(yt, yp),
+                      m.mean_squared_log_error(yt, yp), m.root_mean_squared_log_error(yt, yp),
+                      m.mean_pinball_loss(yt, yp, alpha=0.3), m.mean_poisson_deviance(yt, yp), m.mean_gamma_deviance(yt, yp)]
+    print(m.classification_report(t, p))
+    x, y = data(40, 3, 10)
+    q = x[:5] + 0.5
+    g = np.where(r.uniform(size=40) < 0.8, y, r.randint(0, 4, 40)).astype(int)
+    out.update({"X": x, "Y": y, "G": g, "Q": q})
+    out["GROUPS"] = [m.silhouette_score(x, g), m.silhouette_score(x, g, metric="manhattan"), m.calinski_harabasz_score(x, g),
+                     m.davies_bouldin_score(x, g), m.mutual_info_score(y, g), m.normalized_mutual_info_score(y, g),
+                     m.adjusted_mutual_info_score(y, g), *m.homogeneity_completeness_v_measure(y, g), m.rand_score(y, g),
+                     m.fowlkes_mallows_score(y, g), m.adjusted_rand_score(y, g)]
+    out["SILHOUETTES"] = m.silhouette_samples(x, g)
+    w = m.pairwise
+    out["PAIRS"] = np.concatenate([f.ravel() for f in (
+        w.euclidean_distances(q, x[:4]), w.manhattan_distances(q, x[:4]), w.cosine_distances(q, x[:4]),
+        w.cosine_similarity(q, x[:4]), w.linear_kernel(q, x[:4]), w.rbf_kernel(q, x[:4]), w.polynomial_kernel(q, x[:4]),
+        w.sigmoid_kernel(q, x[:4]), w.laplacian_kernel(q, x[:4]))])
+    return out
+
+
+@topic
+def select():
+    from sklearn import model_selection as ms, svm, linear_model as lm, naive_bayes as nb
+    x, y = data(47, 3, 11, spread=0.9)
+    y = np.array([0, 1, 1, 2, 1, 0, 2, 2, 1, 0] * 5)[:47].astype(float)
+    x = np.round(x + y[:, None], 3)
+    g = np.array([3, 1, 4, 1, 5, 2, 6, 5, 3, 5] * 5)[:47]
+    out = {"X": x, "Y": y, "G": g}
+
+    def tests(s, *more):
+        # Which fold tests each sample, one list per split.
+        return np.concatenate([np.append(test, -1) for _, test in s.split(x, y, *more)])
+
+    out["STRATIFIED"] = tests(ms.StratifiedKFold(4))
+    out["GROUPED"] = tests(ms.GroupKFold(3), g)
+    out["ONE_GROUP"] = tests(ms.LeaveOneGroupOut(), g)
+    out["IN_TIME"] = tests(ms.TimeSeriesSplit(4, gap=1))
+    out["IN_TIME_TRAIN"] = [len(train) for train, _ in ms.TimeSeriesSplit(4, gap=1).split(x)]
+    out["ALONE"] = ms.cross_val_score(nb.GaussianNB(), x, y, cv=ms.LeaveOneOut())
+    folds = ms.StratifiedKFold(5)
+    out["SCORES"] = ms.cross_val_score(nb.GaussianNB(), x, y, cv=folds)
+    out["SCORES_F1"] = ms.cross_val_score(nb.GaussianNB(), x, y, cv=folds, scoring="f1_macro")
+    out["SCORES_LOSS"] = ms.cross_val_score(nb.GaussianNB(), x, y, cv=folds, scoring="neg_log_loss")
+    out["SCORES_AUC"] = ms.cross_val_score(lm.RidgeClassifier(), x, y == 2, cv=folds, scoring="roc_auc")
+    out["HELD_OUT"] = ms.cross_val_predict(nb.GaussianNB(), x, y, cv=folds)
+    out["HELD_OUT_CHANCES"] = ms.cross_val_predict(nb.GaussianNB(), x, y, cv=folds, method="predict_proba")
+    s = ms.GridSearchCV(svm.SVC(tol=1e-6), {"C": [0.1, 1.0, 10.0], "gamma": [0.01, 0.1]}).fit(x, y)
+    out["GRID"] = s.cv_results_["mean_test_score"]
+    out["GRID_DEVIATION"] = s.cv_results_["std_test_score"]
+    out["GRID_RANK"] = s.cv_results_["rank_test_score"]
+    out["BEST"] = [s.best_params_["C"], s.best_params_["gamma"], s.best_score_, s.best_index_]
+    out["BEST_PREDICTED"] = s.predict(x)
+    sizes, train, test = ms.learning_curve(nb.GaussianNB(), x, y, cv=folds, train_sizes=[0.5, 1.0])
+    out["CURVE_SIZES"], out["CURVE_TRAIN"], out["CURVE_TEST"] = sizes, train, test
+    return out
+
+
 if __name__ == "__main__":
     import sklearn
     if not sklearn.__version__.startswith("1.10"):

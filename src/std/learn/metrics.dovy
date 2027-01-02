@@ -6,12 +6,12 @@
 
 import tensor.{Tensor, tensor}
 
-value TrueAndPredicted(a: List<f64>, b: List<f64>)
+internal value TrueAndPredicted(internal a: List<f64>, internal b: List<f64>)
 
 // A prediction for each true value, and at least one.
-type Pairs = TrueAndPredicted where it.a.count == it.b.count and it.a.count > 0
+internal type Pairs = TrueAndPredicted where it.a.count == it.b.count and it.a.count > 0
 
-fun pairs(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String): Pairs {
+internal fun pairs(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String): Pairs {
     if yTrue.count != yPred.count {
         fail("${what}: ${yTrue.count} true values and ${yPred.count} predictions")
     }
@@ -211,28 +211,29 @@ pub fun precisionRecallF1(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Avera
 
 // The mean negative log-likelihood of the true labels under predicted
 // probabilities (`[samples, classes]`, classes in increasing order).
-pub fun logLoss(yTrue: Tensor<f64>, probabilities: Tensor<f64>): f64 {
+// `classes` are the columns' labels, needed when `yTrue` lacks one.
+pub fun logLoss(yTrue: Tensor<f64>, probabilities: Tensor<f64>, classes: List<Int> = []): f64 {
     let n = probabilities.shape[0]
     let k = probabilities.shape[1]
     let labels = labelsOf(yTrue, n, "logLoss")
-    let classes = classesOf(labels)
+    let columns = if classes.count > 0 { classes } else { classesOf(labels) }
+    if columns.count != k {
+        fail("logLoss: probabilities of ${k} classes, and ${columns.count} labels; give `classes`")
+    }
+    var index: Map<Int, Int> = [:]
+    for (i, cl) in columns.indexed() {
+        index[cl] = i
+    }
     let p = probabilities.toList()
     var s = 0.0
     for r in 0..<n {
-        var at = 0
-        for (i, cl) in classes.indexed() {
-            if cl == labels[r] {
-                at = i
-            }
-        }
-        var q = p[r * k + at]
-        if q < 1e-15 {
-            q = 1e-15
-        }
-        s -= q.log()
+        let at = index[labels[r]] ?? fail("logLoss: label ${labels[r]} is not among the classes")
+        s -= within(p[r * k + at], 2.220446049250313e-16, 1.0).log()
     }
     return s / f64(n)
 }
+
+internal fun chancesLoss(yTrue: Tensor<f64>, of: Chances): f64 = logLoss(yTrue, of.values, of.classes)
 
 // The area under the ROC curve of scores for labels 0 and 1: the chance
 // that a random positive scores above a random negative, ties counting
@@ -321,3 +322,549 @@ pub fun adjustedRandScore(a: List<f64>, b: List<f64>): f64 {
 }
 
 internal fun choose2(c: Int): f64 = f64(c) * f64(c - 1) / 2.0
+
+// --- Classification ---
+
+internal fun confusion(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String): (List<f64>, Int) {
+    let _ = pairs(yTrue, yPred, what)
+    let m = confusionMatrix(yTrue, yPred)
+    return (m.toList().map { f64(it) }, m.shape[0])
+}
+
+// Precision, recall, F1 and the number of true samples of each label.
+pub value LabelScores(pub labels: List<f64>, pub precision: List<f64>, pub recall: List<f64>, pub f1: List<f64>, pub support: List<Int>)
+
+// The scores of each label seen, in increasing order
+// (`precision_recall_fscore_support` with no average).
+pub fun labelScores(yTrue: Tensor<f64>, yPred: Tensor<f64>): LabelScores {
+    let (m, k) = confusion(yTrue, yPred, "labelScores")
+    var seen: Set<f64> = []
+    for v in yTrue.toList() {
+        seen.add(v)
+    }
+    for v in yPred.toList() {
+        seen.add(v)
+    }
+    var precision: List<f64> = []
+    var recall: List<f64> = []
+    var f1: List<f64> = []
+    var support: List<Int> = []
+    for c in 0..<k {
+        var said = 0.0
+        var true_ = 0.0
+        for i in 0..<k {
+            said += m[i * k + c]
+            true_ += m[c * k + i]
+        }
+        let hit = m[c * k + c]
+        precision.add(if said > 0.0 { hit / said } else { 0.0 })
+        recall.add(if true_ > 0.0 { hit / true_ } else { 0.0 })
+        f1.add(if said + true_ > 0.0 { 2.0 * hit / (said + true_) } else { 0.0 })
+        support.add(Int(true_))
+    }
+    return LabelScores(sortedValues(seen), precision, recall, f1, support)
+}
+
+// The share of the predictions of a class that are right.
+pub fun precisionScore(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Average = Average.Binary, positive: f64 = 1.0): f64 = precisionRecallF1(yTrue, yPred, average, positive).0
+
+// The share of the samples of a class that are found.
+pub fun recallScore(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Average = Average.Binary, positive: f64 = 1.0): f64 = precisionRecallF1(yTrue, yPred, average, positive).1
+
+// The harmonic mean of precision and recall.
+pub fun f1Score(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Average = Average.Binary, positive: f64 = 1.0): f64 = precisionRecallF1(yTrue, yPred, average, positive).2
+
+// The mean of precision and recall in which recall counts `beta` times
+// as much.
+pub fun fbetaScore(yTrue: Tensor<f64>, yPred: Tensor<f64>, beta: f64, average: Average = Average.Binary, positive: f64 = 1.0): f64 {
+    let of = { p: f64, r: f64 -> {
+        let low = beta * beta * p + r
+        if low > 0.0 { (1.0 + beta * beta) * p * r / low } else { 0.0 }
+    } }
+    if average == Average.Binary or average == Average.Micro {
+        let (p, r, _) = precisionRecallF1(yTrue, yPred, average, positive)
+        return of(p, r)
+    }
+    let each = labelScores(yTrue, yPred)
+    var s = 0.0
+    var total = 0.0
+    for c in 0..<each.labels.count {
+        let w = if average == Average.Weighted { f64(each.support[c]) } else { 1.0 }
+        s += w * of(each.precision[c], each.recall[c])
+        total += w
+    }
+    return s / total
+}
+
+// The share of the samples that are of a class or said to be of it that
+// are both.
+pub fun jaccardScore(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Average = Average.Binary, positive: f64 = 1.0): f64 {
+    // J = F / (2 - F), for each class alone.
+    let of = { f: f64 -> f / (2.0 - f) }
+    if average == Average.Binary or average == Average.Micro {
+        return of(precisionRecallF1(yTrue, yPred, average, positive).2)
+    }
+    let each = labelScores(yTrue, yPred)
+    var s = 0.0
+    var total = 0.0
+    for c in 0..<each.labels.count {
+        let w = if average == Average.Weighted { f64(each.support[c]) } else { 1.0 }
+        s += w * of(each.f1[c])
+        total += w
+    }
+    return s / total
+}
+
+// The mean recall of the classes among the true labels; `adjusted` makes
+// guessing at random 0.
+pub fun balancedAccuracyScore(yTrue: Tensor<f64>, yPred: Tensor<f64>, adjusted: Bool = false): f64 {
+    let each = labelScores(yTrue, yPred)
+    var s = 0.0
+    var k = 0.0
+    for c in 0..<each.labels.count {
+        if each.support[c] > 0 {
+            s += each.recall[c]
+            k += 1.0
+        }
+    }
+    let score = s / k
+    return if adjusted { (score - 1.0 / k) / (1.0 - 1.0 / k) } else { score }
+}
+
+// Matthews' correlation of the predictions with the true labels: 1 when
+// all are right, 0 for guesses.
+pub fun matthewsCorrcoef(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let (m, k) = confusion(yTrue, yPred, "matthewsCorrcoef")
+    var right = 0.0
+    var n = 0.0
+    var both = 0.0
+    var trueSquares = 0.0
+    var saidSquares = 0.0
+    for c in 0..<k {
+        var t = 0.0
+        var p = 0.0
+        for i in 0..<k {
+            t += m[c * k + i]
+            p += m[i * k + c]
+        }
+        right += m[c * k + c]
+        n += t
+        both += t * p
+        trueSquares += t * t
+        saidSquares += p * p
+    }
+    let low = (n * n - saidSquares) * (n * n - trueSquares)
+    return if low == 0.0 { 0.0 } else { (right * n - both) / low.sqrt() }
+}
+
+// How much a disagreement between two labels weighs in `cohenKappaScore`.
+pub enum KappaWeights {
+    Same
+    // Their distance in the order of the labels.
+    Linear
+    // Its square.
+    Quadratic
+}
+
+// How much two raters agree beyond chance.
+pub fun cohenKappaScore(a: Tensor<f64>, b: Tensor<f64>, weights: KappaWeights = KappaWeights.Same): f64 {
+    let (m, k) = confusion(a, b, "cohenKappaScore")
+    var rows = repeatedF(0.0, k)
+    var columns = repeatedF(0.0, k)
+    var n = 0.0
+    for i in 0..<k {
+        for j in 0..<k {
+            rows[i] += m[i * k + j]
+            columns[j] += m[i * k + j]
+            n += m[i * k + j]
+        }
+    }
+    var seen = 0.0
+    var expected = 0.0
+    for i in 0..<k {
+        for j in 0..<k {
+            let gap = f64(i - j).abs()
+            let w = match weights {
+                KappaWeights.Same -> if i == j { 0.0 } else { 1.0 }
+                KappaWeights.Linear -> gap
+                KappaWeights.Quadratic -> gap * gap
+            }
+            seen += w * m[i * k + j]
+            expected += w * rows[i] * columns[j] / n
+        }
+    }
+    return 1.0 - seen / expected
+}
+
+// The share of wrong predictions.
+pub fun zeroOneLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = 1.0 - accuracyScore(yTrue, yPred)
+
+// The share of wrong labels: `zeroOneLoss` for one label per sample.
+pub fun hammingLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = zeroOneLoss(yTrue, yPred)
+
+// The mean squared error of the probabilities of class 1.
+pub fun brierScoreLoss(yTrue: Tensor<f64>, probabilities: Tensor<f64>): f64 = meanSquaredError(yTrue, probabilities)
+
+// The mean of `1 - margin` where it is above 0, for scores above 0 for
+// class 1 of 0 and 1.
+pub fun hingeLoss(yTrue: Tensor<f64>, scores: Tensor<f64>): f64 {
+    let of = pairs(yTrue, scores, "hingeLoss")
+    var s = 0.0
+    for i in 0..<of.a.count {
+        s += larger(0.0, 1.0 - (if of.a[i] == 1.0 { of.b[i] } else { -of.b[i] }))
+    }
+    return s / f64(of.a.count)
+}
+
+// The share of samples whose class is among the `k` of the highest
+// scores (`[samples, classes]`, classes in increasing order).
+pub fun topKAccuracyScore(yTrue: Tensor<f64>, scores: Tensor<f64>, k: Int = 2): f64 {
+    let n = scores.shape[0]
+    let w = scores.shape[1]
+    let (codes, classes) = encoded(labelsOf(yTrue, n, "topKAccuracyScore"))
+    if classes.count != w {
+        fail("topKAccuracyScore: scores for ${w} classes, and ${classes.count} among the labels")
+    }
+    let v = scores.toList()
+    var hits = 0
+    for r in 0..<n {
+        let at = Int(codes[r])
+        var above = 0
+        for c in 0..<w {
+            // Of equal scores the later class comes first, as in NumPy's
+            // sort reversed.
+            if v[r * w + c] > v[r * w + at] or (v[r * w + c] == v[r * w + at] and c > at) {
+                above += 1
+            }
+        }
+        if above < k {
+            hits += 1
+        }
+    }
+    return f64(hits) / f64(n)
+}
+
+// Precision, recall and F1 of each label, and their means, as a table of
+// text: the one scikit-learn prints. `names` are the labels' names, in
+// increasing order of label.
+pub fun classificationReport(yTrue: Tensor<f64>, yPred: Tensor<f64>, names: List<String> = [], digits: Int = 2): String {
+    let each = labelScores(yTrue, yPred)
+    let titles = if names.count > 0 { names } else { each.labels.map { if it == it.floor() { "${Int(it)}" } else { "${it}" } } }
+    if titles.count != each.labels.count {
+        fail("classificationReport: ${titles.count} names for ${each.labels.count} labels")
+    }
+    var width = if digits > 12 { digits } else { 12 }
+    for t in titles {
+        if t.charCount() > width {
+            width = t.charCount()
+        }
+    }
+    let wide = width
+    let line = { name: String, p: String, r: String, f: String, n: String -> "${padded(name, wide)}  ${padded(p, 9)} ${padded(r, 9)} ${padded(f, 9)} ${padded(n, 9)}\n" }
+    let show = { v: f64 -> decimals(v, digits) }
+    var out = line("", "precision", "recall", "f1-score", "support") + "\n"
+    var total = 0
+    for c in 0..<titles.count {
+        out = out + line(titles[c], show(each.precision[c]), show(each.recall[c]), show(each.f1[c]), "${each.support[c]}")
+        total += each.support[c]
+    }
+    let n = "${total}"
+    out = out + "\n" + line("accuracy", "", "", show(accuracyScore(yTrue, yPred)), n)
+    for (name, average) in [("macro avg", Average.Macro), ("weighted avg", Average.Weighted)] {
+        let (p, r, f) = precisionRecallF1(yTrue, yPred, average)
+        out = out + line(name, show(p), show(r), show(f), n)
+    }
+    return out
+}
+
+internal fun padded(text: String, width: Int): String {
+    var out = text
+    while out.charCount() < width {
+        out = " " + out
+    }
+    return out
+}
+
+// `v` with `digits` decimals, halves to the nearest even digit.
+internal fun decimals(v: f64, digits: Int): String {
+    var scale = 1
+    for _ in 0..<digits {
+        scale *= 10
+    }
+    let size = v.abs() * f64(scale)
+    var whole = Int(size.floor())
+    let rest = size - size.floor()
+    if rest > 0.5 or (rest == 0.5 and whole % 2 == 1) {
+        whole += 1
+    }
+    let sign = if v < 0.0 and whole > 0 { "-" } else { "" }
+    if digits == 0 {
+        return "${sign}${whole}"
+    }
+    var part = "${whole % scale}"
+    while part.byteCount < digits {
+        part = "0" + part
+    }
+    return "${sign}${whole / scale}.${part}"
+}
+
+// --- Curves over every threshold ---
+
+// True and false positives when everything from a threshold up is taken
+// as class 1, for each distinct score, highest first.
+internal fun counted(yTrue: Tensor<f64>, scores: Tensor<f64>, what: String): (List<f64>, List<f64>, List<f64>) {
+    let of = pairs(yTrue, scores, what)
+    let s = of.b
+    let order = allRows(s.count).sortedBy { -s[it] }
+    var tps: List<f64> = []
+    var fps: List<f64> = []
+    var cuts: List<f64> = []
+    var tp = 0.0
+    var fp = 0.0
+    for (i, r) in order.indexed() {
+        if of.a[r] == 1.0 {
+            tp += 1.0
+        } else {
+            fp += 1.0
+        }
+        if i + 1 == order.count or s[order[i + 1]] != s[r] {
+            tps.add(tp)
+            fps.add(fp)
+            cuts.add(s[r])
+        }
+    }
+    return (tps, fps, cuts)
+}
+
+// The points of a curve: `x` and `y` for each threshold.
+pub value Curve(pub x: List<f64>, pub y: List<f64>, pub thresholds: List<f64>)
+
+// The false positive rate (`x`) and the true positive rate (`y`) for
+// labels 0 and 1, from the threshold above every score down. Points in
+// the middle of a straight line are left out.
+pub fun rocCurve(yTrue: Tensor<f64>, scores: Tensor<f64>): Curve {
+    let (tps, fps, cuts) = counted(yTrue, scores, "rocCurve")
+    let last = tps.count - 1
+    if tps[last] == 0.0 or fps[last] == 0.0 {
+        fail("rocCurve needs both classes among the true labels")
+    }
+    var x = [0.0]
+    var y = [0.0]
+    var t = [1.0 / 0.0]
+    for i in 0..last {
+        let straight = i > 0 and i < last and fps[i + 1] - fps[i] == fps[i] - fps[i - 1] and tps[i + 1] - tps[i] == tps[i] - tps[i - 1]
+        if not straight {
+            x.add(fps[i] / fps[last])
+            y.add(tps[i] / tps[last])
+            t.add(cuts[i])
+        }
+    }
+    return Curve(x, y, t)
+}
+
+// The recall (`x`) and the precision (`y`) for labels 0 and 1, from the
+// lowest threshold up; the last point, recall 0 and precision 1, has no
+// threshold.
+pub fun precisionRecallCurve(yTrue: Tensor<f64>, scores: Tensor<f64>): Curve {
+    let (tps, fps, cuts) = counted(yTrue, scores, "precisionRecallCurve")
+    let all = tps[tps.count - 1]
+    var x: List<f64> = []
+    var y: List<f64> = []
+    var t: List<f64> = []
+    var i = tps.count - 1
+    while i >= 0 {
+        x.add(if all > 0.0 { tps[i] / all } else { 1.0 })
+        y.add(tps[i] / (tps[i] + fps[i]))
+        t.add(cuts[i])
+        i -= 1
+    }
+    x.add(0.0)
+    y.add(1.0)
+    return Curve(x, y, t)
+}
+
+// The mean precision over the recall gained at each threshold.
+pub fun averagePrecisionScore(yTrue: Tensor<f64>, scores: Tensor<f64>): f64 {
+    let c = precisionRecallCurve(yTrue, scores)
+    var s = 0.0
+    for i in 0..<(c.x.count - 1) {
+        s += (c.x[i] - c.x[i + 1]) * c.y[i]
+    }
+    return s
+}
+
+// The area under the points, by trapezoids; `x` only rises or only falls.
+pub fun auc(x: List<f64>, y: List<f64>): f64 {
+    if x.count != y.count or x.count < 2 {
+        fail("auc needs two points or more, and as many x as y: ${x.count} and ${y.count}")
+    }
+    var s = 0.0
+    for i in 1..<x.count {
+        s += (x[i] - x[i - 1]) * (y[i] + y[i - 1]) / 2.0
+    }
+    return if x[x.count - 1] < x[0] { -s } else { s }
+}
+
+// The area under the ROC curve for three classes or more, from their
+// probabilities (`[samples, classes]`): the mean over each class against
+// the rest, weighted by the classes' samples if `weighted`, or over each
+// pair of classes if `pairwise`.
+pub fun rocAucScoreOfClasses(yTrue: Tensor<f64>, probabilities: Tensor<f64>, pairwise: Bool = false, weighted: Bool = false): f64 {
+    let n = probabilities.shape[0]
+    let k = probabilities.shape[1]
+    let (codes, classes) = encoded(labelsOf(yTrue, n, "rocAucScoreOfClasses"))
+    if classes.count != k {
+        fail("rocAucScoreOfClasses: probabilities of ${k} classes, and ${classes.count} among the labels")
+    }
+    let p = probabilities.toList()
+    // Class `a` against the samples `others` says, by the column of `a`.
+    let against = { a: Int, others: (Int) -> Bool -> {
+        var truth: List<f64> = []
+        var s: List<f64> = []
+        for r in 0..<n {
+            let c = Int(codes[r])
+            if c == a or others(c) {
+                truth.add(if c == a { 1.0 } else { 0.0 })
+                s.add(p[r * k + a])
+            }
+        }
+        rocAucScore(column(truth, truth.count), column(s, s.count))
+    } }
+    var sum = 0.0
+    var total = 0.0
+    for a in 0..<k {
+        if not pairwise {
+            let w = if weighted { f64(codes.filter { Int(it) == a }.count) } else { 1.0 }
+            sum += w * against(a, { true })
+            total += w
+            continue
+        }
+        for b in a + 1..<k {
+            let w = if weighted { f64(codes.filter { Int(it) == a or Int(it) == b }.count) } else { 1.0 }
+            sum += w * (against(a, { it == b }) + against(b, { it == a })) / 2.0
+            total += w
+        }
+    }
+    return sum / total
+}
+
+// How good an order by `scores` is, with the true relevance of each item,
+// one query per row: gains fall with the logarithm of the place, and the
+// best order has 1. `k` counts only the first places.
+pub fun ndcgScore(relevance: Tensor<f64>, scores: Tensor<f64>, k: Int? = null): f64 {
+    let (t, n, d) = matrix(relevance, "ndcgScore")
+    let s = matrix(scores, "ndcgScore").0
+    var sum = 0.0
+    for r in 0..<n {
+        let truth = t.slice(r * d, r * d + d)
+        let best = discounted(truth, truth, k ?? d)
+        sum += if best > 0.0 { discounted(truth, s.slice(r * d, r * d + d), k ?? d) / best } else { 0.0 }
+    }
+    return sum / f64(n)
+}
+
+// As `ndcgScore`, not divided by the best order's.
+pub fun dcgScore(relevance: Tensor<f64>, scores: Tensor<f64>, k: Int? = null): f64 {
+    let (t, n, d) = matrix(relevance, "dcgScore")
+    let s = matrix(scores, "dcgScore").0
+    var sum = 0.0
+    for r in 0..<n {
+        sum += discounted(t.slice(r * d, r * d + d), s.slice(r * d, r * d + d), k ?? d)
+    }
+    return sum / f64(n)
+}
+
+// Items of equal scores share the mean gain of their places.
+internal fun discounted(truth: List<f64>, s: List<f64>, k: Int): f64 {
+    let order = allRows(s.count).sortedBy { -s[it] }
+    var total = 0.0
+    var i = 0
+    while i < order.count {
+        var j = i
+        var gain = 0.0
+        var weight = 0.0
+        while j < order.count and s[order[j]] == s[order[i]] {
+            gain += truth[order[j]]
+            if j < k {
+                weight += 0.6931471805599453 / f64(j + 2).log()
+            }
+            j += 1
+        }
+        total += gain / f64(j - i) * weight
+        i = j
+    }
+    return total
+}
+
+// --- Regression ---
+
+// The mean over the pairs of `of(true, predicted)`.
+internal fun meanOf(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String, of: (f64, f64) -> f64): f64 {
+    let p = pairs(yTrue, yPred, what)
+    var s = 0.0
+    for i in 0..<p.a.count {
+        s += of(p.a[i], p.b[i])
+    }
+    return s / f64(p.a.count)
+}
+
+pub fun rootMeanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = meanSquaredError(yTrue, yPred).sqrt()
+
+// The mean of the errors as shares of the true values: 0.1 is ten
+// percent.
+pub fun meanAbsolutePercentageError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = meanOf(yTrue, yPred, "meanAbsolutePercentageError", { a, b -> (a - b).abs() / larger(a.abs(), 2.220446049250313e-16) })
+
+pub fun medianAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let p = pairs(yTrue, yPred, "medianAbsoluteError")
+    var errors: List<f64> = []
+    for i in 0..<p.a.count {
+        errors.add((p.a[i] - p.b[i]).abs())
+    }
+    return percentile(errors, 50.0)
+}
+
+// The largest error.
+pub fun maxError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let p = pairs(yTrue, yPred, "maxError")
+    var most = 0.0
+    for i in 0..<p.a.count {
+        most = larger(most, (p.a[i] - p.b[i]).abs())
+    }
+    return most
+}
+
+// As `r2Score`, not counting an error that is the same everywhere.
+pub fun explainedVarianceScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let p = pairs(yTrue, yPred, "explainedVarianceScore")
+    var errors: List<f64> = []
+    for i in 0..<p.a.count {
+        errors.add(p.a[i] - p.b[i])
+    }
+    let rest = meanAndDeviation(errors).1
+    let all = meanAndDeviation(p.a).1
+    if all == 0.0 {
+        return if rest == 0.0 { 1.0 } else { 0.0 }
+    }
+    return 1.0 - rest * rest / (all * all)
+}
+
+// The mean squared error of the logarithms of one plus the values.
+pub fun meanSquaredLogError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = meanOf(yTrue, yPred, "meanSquaredLogError", { a, b -> {
+    if a <= -1.0 or b <= -1.0 {
+        fail("meanSquaredLogError takes values above -1")
+    }
+    let e = a.log1p() - b.log1p()
+    e * e
+} })
+
+pub fun rootMeanSquaredLogError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = meanSquaredLogError(yTrue, yPred).sqrt()
+
+// The loss of a predicted quantile: what is missing counts `alpha`, what
+// is too much `1 - alpha`.
+pub fun meanPinballLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>, alpha: Share = 0.5): f64 = meanOf(yTrue, yPred, "meanPinballLoss", { a, b -> if a >= b { alpha * (a - b) } else { (1.0 - alpha) * (b - a) } })
+
+// The deviance of counts: predictions are above 0.
+pub fun meanPoissonDeviance(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = meanOf(yTrue, yPred, "meanPoissonDeviance", { a, b -> 2.0 * ((if a > 0.0 { a * (a / b).log() } else { 0.0 }) - a + b) })
+
+// The deviance of amounts above 0 whose error grows with them.
+pub fun meanGammaDeviance(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = meanOf(yTrue, yPred, "meanGammaDeviance", { a, b -> 2.0 * ((b / a).log() + a / b - 1.0) })

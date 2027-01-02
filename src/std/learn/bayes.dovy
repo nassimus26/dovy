@@ -103,6 +103,10 @@ pub class GaussianNB(pub varSmoothing: Penalty = 1e-9) : Probabilistic {
     }
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // The sum of each feature over the rows of each class, and the classes'
@@ -148,6 +152,10 @@ pub class MultinomialNB(pub alpha: Penalty = 1.0, pub fitPrior: Bool = true) : P
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // log((sum + alpha) / (row's total + alpha d)), for each of `k` rows.
@@ -208,6 +216,10 @@ pub class ComplementNB(pub alpha: Penalty = 1.0, pub norm: Bool = false) : Proba
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // Features that are there or not: above `binarize` counts as there.
@@ -256,6 +268,10 @@ pub class BernoulliNB(pub alpha: Penalty = 1.0, pub binarize: f64 = 0.0, pub fit
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // Features that are categories, numbered from 0.
@@ -323,4 +339,8 @@ pub class CategoricalNB(pub alpha: Penalty = 1.0, pub fitPrior: Bool = true) : P
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }

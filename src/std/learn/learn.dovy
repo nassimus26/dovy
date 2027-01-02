@@ -42,9 +42,21 @@ pub trait Estimator {
     // How well it predicts `y` from `x`: accuracy for a classifier, the
     // coefficient of determination R² for a regressor.
     fun score(x: Tensor<f64>, y: Tensor<f64>): f64
+    // Whether its targets are class labels.
+    fun classifies(): Bool = false
+    // The probability of each class, for a model that gives them.
+    fun chances(x: Tensor<f64>): Chances? = null
+    // The signed scores of `Scored`, for a model that gives them.
+    fun margins(x: Tensor<f64>): Tensor<f64>? = null
 }
 
-// A classifier that gives a probability to each class it has seen.
+// The probability of each class for each row, `[samples, classes]`, and
+// the labels its columns are for.
+pub value Chances(pub classes: List<Int>, pub values: Tensor<f64>)
+
+// A classifier that gives a probability to each class it has seen. One of
+// your own also overrides `chances`, which searches, votes and scorers ask
+// any model for.
 pub trait Probabilistic : Estimator {
     // The class labels, in increasing order: the columns of
     // `predictProba`.
@@ -82,6 +94,12 @@ pub class Pipeline(pub steps: List<any Transformer>, pub model: any Estimator) :
     pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(transformed(x))
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(transformed(x), y)
+
+    pub override fun classifies(): Bool = model.classifies()
+
+    pub override fun chances(x: Tensor<f64>): Chances? = model.chances(transformed(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = model.margins(transformed(x))
 }
 
 // --- Shared helpers ---

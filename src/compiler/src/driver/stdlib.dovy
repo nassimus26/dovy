@@ -235,6 +235,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("learn", "learn/svm.dovy"),
     StdFile("learn", "learn/neighbors.dovy"),
     StdFile("learn", "learn/bayes.dovy"),
+    StdFile("learn", "learn/pairwise.dovy"),
     StdFile("learn.compat.sklearn", "learn/compat/sklearn.dovy"),
     StdFile("golang", "golang/golang.dovy"),
     StdFile("javalib", "javalib/javalib.dovy"),

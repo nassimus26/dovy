@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Decision trees and random forests, as scikit-learn's
-// `DecisionTreeClassifier` (Gini impurity), `DecisionTreeRegressor`
-// (squared error), `RandomForestClassifier` and `RandomForestRegressor`:
-// best splits at midpoints between sorted values, depth and leaf-size
-// limits, bootstrap samples and a random subset of features per split in
-// forests.
+// `DecisionTreeClassifier` (Gini impurity or entropy),
+// `DecisionTreeRegressor` (squared error), `RandomForestClassifier`,
+// `RandomForestRegressor`, `ExtraTreesClassifier` and
+// `ExtraTreesRegressor`: best splits at midpoints between sorted values,
+// or random ones in extra trees, depth and leaf-size limits, bootstrap
+// samples and a random subset of features per split in forests.
 
 import tensor.{Tensor, tensor}
 
@@ -15,6 +16,10 @@ import tensor.{Tensor, tensor}
 // `feature[i]` is -1, holding `value[i * width ..< (i + 1) * width]`:
 // class probabilities, or the mean target.
 internal class Tree(internal var feature: List<Int> = [], internal var threshold: List<f64> = [], internal var left: List<Int> = [], internal var right: List<Int> = [], internal var value: List<f64> = [], internal var width: Int = 1) {
+    // How much each feature's splits lowered the impurity, by the share
+    // of the samples each split saw.
+    internal var gains: List<f64> = []
+
     internal fun leafOf(v: List<f64>, row: Int, d: Int): Int {
         var node = 0
         while feature[node] >= 0 {
@@ -24,12 +29,53 @@ internal class Tree(internal var feature: List<Int> = [], internal var threshold
     }
 }
 
-internal shared class Growth(internal let maxDepth: Int, internal let minSplit: Int, internal let minLeaf: Int, internal let features: Int, internal let classify: Bool, internal let classes: Int)
+// What a classification split lowers.
+pub enum Criterion {
+    // The chance that two samples drawn from a node differ.
+    Gini
+    // The bits needed to say a sample's class.
+    Entropy
+}
+
+internal shared class Growth(internal let maxDepth: Int, internal let minSplit: Int, internal let minLeaf: Int, internal let features: Int, internal let classify: Bool, internal let classes: Int, internal let criterion: Criterion = Criterion.Gini, internal let randomCuts: Bool = false, internal let minGain: f64 = 0.0)
+
+// `c log₂ c`, 0 for 0.
+internal fun bits(c: f64): f64 = if c > 0.0 { c * c.log() / 0.6931471805599453 } else { 0.0 }
+
+// The goodness of a group of `total` samples by class: higher is purer.
+// The sum over a split's two sides, less that of the node, is what the
+// split lowers the node's impurity by, times its samples.
+internal fun purity(counts: List<f64>, total: f64, criterion: Criterion): f64 {
+    var s = 0.0
+    if criterion == Criterion.Entropy {
+        for c in counts {
+            s += bits(c)
+        }
+        return s - bits(total)
+    }
+    if total == 0.0 {
+        return 0.0
+    }
+    for c in counts {
+        s += c * c
+    }
+    return s / total
+}
 
 // Grows a tree over the rows `rows` of `v` (n x d); `y` holds class
-// indices when classifying, targets otherwise.
-internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth, random: inout Random): Tree {
+// indices when classifying, targets otherwise, and `weight` how much each
+// row counts, or nothing when they count the same.
+internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth, random: inout Random, weight: List<f64> = []): Tree {
     let tree = Tree(width = if g.classify { g.classes } else { 1 })
+    let weighed = weight.count > 0
+    var whole = f64(rows.count)
+    if weighed {
+        whole = 0.0
+        for r in rows {
+            whole += weight[r]
+        }
+    }
+    tree.gains = repeatedF(0.0, d)
     // Each node's rows in increasing order of every feature: sorted once
     // here, then split in order, so no node sorts again. When each split
     // looks at a few random features (forests), sorting those few at each
@@ -65,18 +111,18 @@ internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth
         // The node's value.
         let w = tree.width
         var value = repeatedF(0.0, w)
-        if g.classify {
-            for r in part {
-                value[Int(y[r])] += 1.0
+        var heavy = 0.0
+        for r in part {
+            let m = if weighed { weight[r] } else { 1.0 }
+            heavy += m
+            if g.classify {
+                value[Int(y[r])] += m
+            } else {
+                value[0] += m * y[r]
             }
-            for c in 0..<w {
-                value[c] /= f64(part.count)
-            }
-        } else {
-            for r in part {
-                value[0] += y[r]
-            }
-            value[0] /= f64(part.count)
+        }
+        for c in 0..<w {
+            value[c] /= heavy
         }
         while tree.value.count < (node + 1) * w {
             tree.value.add(0.0)
@@ -87,7 +133,11 @@ internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth
         if depth >= g.maxDepth or part.count < g.minSplit or pure(y, part) {
             continue
         }
-        let (f, t) = bestSplit(v, d, y, orders, g, &random) ?? continue
+        let (f, t, gain) = bestSplit(v, d, y, orders, g, &random, weight) ?? continue
+        if gain / whole < g.minGain {
+            continue
+        }
+        tree.gains[f] += gain / whole
         for r in part {
             goesLeft[r] = v[r * d + f] <= t
         }
@@ -211,24 +261,99 @@ internal fun pure(y: List<f64>, part: List<Int>): Bool {
 }
 
 // The feature and threshold that most reduce impurity, if any split
-// leaves `minLeaf` rows on both sides.
-internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int>>, g: Growth, random: inout Random): (Int, f64)? {
+// leaves `minLeaf` rows on both sides, and by how much, times the samples.
+internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int>>, g: Growth, random: inout Random, weight: List<f64>): (Int, f64, f64)? {
     let part = orders[0]
     let presorted = presorts(g, d)
+    let weighed = weight.count > 0
     let n = part.count
+    let w = if g.classify { g.classes } else { 1 }
+    // The whole node: what each side adds up to.
+    var totalCounts = repeatedF(0.0, w)
+    var totalSum = 0.0
+    var total = 0.0
+    for r in part {
+        let m = if weighed { weight[r] } else { 1.0 }
+        total += m
+        if g.classify {
+            totalCounts[Int(y[r])] += m
+        } else {
+            totalSum += m * y[r]
+        }
+    }
+    let entropy = g.criterion == Criterion.Entropy
+    let parent = if g.classify { purity(totalCounts, total, g.criterion) } else { totalSum * totalSum / total }
     var candidates: List<Int> = []
     if g.features >= d {
         for f in 0..<d {
             candidates.add(f)
         }
     } else {
-        candidates = random.permutation(d).slice(0, g.features)
+        candidates = random.permutation(d)
     }
     var bestFeature = -1
     var bestThreshold = 0.0
     var bestScore = 0.0
-    let w = if g.classify { g.classes } else { 1 }
+    // Features looked at, and those of them that vary: a node looks at
+    // `g.features`, and goes on until one varies.
+    var looked = 0
+    var varied = 0
     for f in candidates {
+        if looked >= g.features and varied > 0 {
+            break
+        }
+        looked += 1
+        if g.randomCuts {
+            var low = v[part[0] * d + f]
+            var high = low
+            for r in part {
+                low = smaller(low, v[r * d + f])
+                high = larger(high, v[r * d + f])
+            }
+            if low == high {
+                continue
+            }
+            varied += 1
+            var cut = low + random.unit() * (high - low)
+            if cut >= high {
+                cut = low
+            }
+            var counts = repeatedF(0.0, w)
+            var sum = 0.0
+            var left = 0.0
+            var nl = 0
+            for r in part {
+                if v[r * d + f] <= cut {
+                    let m = if weighed { weight[r] } else { 1.0 }
+                    nl += 1
+                    left += m
+                    if g.classify {
+                        counts[Int(y[r])] += m
+                    } else {
+                        sum += m * y[r]
+                    }
+                }
+            }
+            if nl < g.minLeaf or n - nl < g.minLeaf or left == 0.0 or left == total {
+                continue
+            }
+            var score = 0.0
+            if g.classify {
+                var others = totalCounts
+                for c in 0..<w {
+                    others[c] -= counts[c]
+                }
+                score = purity(counts, left, g.criterion) + purity(others, total - left, g.criterion)
+            } else {
+                score = sum * sum / left + (totalSum - sum) * (totalSum - sum) / (total - left)
+            }
+            if bestFeature < 0 or score > bestScore {
+                bestFeature = f
+                bestScore = score
+                bestThreshold = cut
+            }
+            continue
+        }
         var order = part
         if presorted {
             order = orders[f]
@@ -240,34 +365,29 @@ internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int
             }
             sortPairs(&keys, &order)
         }
+        if v[order[0] * d + f] == v[order[n - 1] * d + f] {
+            continue
+        }
+        varied += 1
         // Running sums on the left side; right = total - left.
         var leftCounts = repeatedF(0.0, w)
-        var totalCounts = repeatedF(0.0, w)
         var leftSum = 0.0
-        var leftSquares = 0.0
-        var totalSum = 0.0
-        var totalSquares = 0.0
-        for r in order {
-            if g.classify {
-                totalCounts[Int(y[r])] += 1.0
-            } else {
-                totalSum += y[r]
-                totalSquares += y[r] * y[r]
-            }
-        }
+        var left = 0.0
         for i in 0..<(n - 1) {
             let r = order[i]
+            let m = if weighed { weight[r] } else { 1.0 }
+            left += m
             if g.classify {
-                leftCounts[Int(y[r])] += 1.0
+                leftCounts[Int(y[r])] += m
             } else {
-                leftSum += y[r]
-                leftSquares += y[r] * y[r]
+                leftSum += m * y[r]
             }
             let a = v[r * d + f]
             let b = v[order[i + 1] * d + f]
             let nl = i + 1
             let nr = n - nl
-            if a == b or nl < g.minLeaf or nr < g.minLeaf {
+            let right = total - left
+            if a == b or nl < g.minLeaf or nr < g.minLeaf or left <= 0.0 or right <= 0.0 {
                 continue
             }
             // A score to maximize, equivalent to the least weighted
@@ -276,15 +396,23 @@ internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int
             if g.classify {
                 var sl = 0.0
                 var sr = 0.0
-                for c in 0..<w {
-                    sl += leftCounts[c] * leftCounts[c]
-                    let rc = totalCounts[c] - leftCounts[c]
-                    sr += rc * rc
+                if entropy {
+                    for c in 0..<w {
+                        sl += bits(leftCounts[c])
+                        sr += bits(totalCounts[c] - leftCounts[c])
+                    }
+                    score = sl - bits(left) + sr - bits(right)
+                } else {
+                    for c in 0..<w {
+                        sl += leftCounts[c] * leftCounts[c]
+                        let rc = totalCounts[c] - leftCounts[c]
+                        sr += rc * rc
+                    }
+                    score = sl / left + sr / right
                 }
-                score = sl / f64(nl) + sr / f64(nr)
             } else {
                 let rs = totalSum - leftSum
-                score = leftSum * leftSum / f64(nl) + rs * rs / f64(nr)
+                score = leftSum * leftSum / left + rs * rs / right
             }
             if bestFeature < 0 or score > bestScore {
                 bestFeature = f
@@ -296,35 +424,36 @@ internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int
             }
         }
     }
-    if bestFeature < 0 {
-        return null
-    }
     // Only a split that lowers impurity.
-    var parent = 0.0
-    if g.classify {
-        var counts = repeatedF(0.0, w)
-        for r in part {
-            counts[Int(y[r])] += 1.0
-        }
-        for c in 0..<w {
-            parent += counts[c] * counts[c]
-        }
-        parent /= f64(n)
-    } else {
-        var s = 0.0
-        for r in part {
-            s += y[r]
-        }
-        parent = s * s / f64(n)
-    }
-    if bestScore <= parent + 1e-12 * parent.abs() {
+    if bestFeature < 0 or bestScore <= parent + 1e-12 * parent.abs() {
         return null
     }
-    return (bestFeature, bestThreshold)
+    return (bestFeature, bestThreshold, bestScore - parent)
 }
 
-// A decision tree classifier: Gini impurity, best split per node.
-pub class DecisionTreeClassifier(pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub seed: Int = 0) : Probabilistic {
+// `gains` as shares of their sum, or as they are when it is 0.
+internal fun asShares(gains: List<f64>): List<f64> {
+    var total = 0.0
+    for g in gains {
+        total += g
+    }
+    let all = total
+    return if all > 0.0 { gains.map { it / all } } else { gains }
+}
+
+// How much each row counts when every class is to count the same:
+// `samples / (classes × the samples of the row's class)`.
+internal fun balancedWeights(codes: List<f64>, k: Int): List<f64> {
+    var counts = repeatedF(0.0, k)
+    for c in codes {
+        counts[Int(c)] += 1.0
+    }
+    return codes.map { f64(codes.count) / (f64(k) * counts[Int(it)]) }
+}
+
+// A decision tree classifier, with the best split at each node.
+// `balanced` makes rare classes count as much as common ones.
+pub class DecisionTreeClassifier(pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub seed: Int = 0, pub criterion: Criterion = Criterion.Gini, pub balanced: Bool = false, pub minImpurityDecrease: f64 = 0.0) : Probabilistic {
     pub var classes: List<Int> = []
     internal var tree: Tree = Tree()
 
@@ -333,9 +462,12 @@ pub class DecisionTreeClassifier(pub maxDepth: Int? = null, pub minSamplesSplit:
         let (codes, cl) = encoded(labelsOf(y, n, "DecisionTreeClassifier"))
         classes = cl
         var random = Random(seed = seed)
-        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, true, cl.count)
-        tree = grow(v, d, codes, allRows(n), g, &random)
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, true, cl.count, criterion, false, minImpurityDecrease)
+        tree = grow(v, d, codes, allRows(n), g, &random, if balanced { balancedWeights(codes, cl.count) } else { [] })
     }
+
+    // How much each feature's splits lower the impurity, as shares.
+    pub get featureImportances: List<f64> = asShares(tree.gains)
 
     // Class probabilities, [samples, classes].
     pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
@@ -354,18 +486,25 @@ pub class DecisionTreeClassifier(pub maxDepth: Int? = null, pub minSamplesSplit:
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // A decision tree regressor: squared error, best split per node.
-pub class DecisionTreeRegressor(pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub seed: Int = 0) : Estimator {
+pub class DecisionTreeRegressor(pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub seed: Int = 0, pub minImpurityDecrease: f64 = 0.0) : Estimator {
     internal var tree: Tree = Tree()
 
     pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
         let (v, n, d) = matrix(x, "DecisionTreeRegressor")
         var random = Random(seed = seed)
-        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, false, 1)
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, false, 1, minGain = minImpurityDecrease)
         tree = grow(v, d, targets(y, n, "DecisionTreeRegressor"), allRows(n), g, &random)
     }
+
+    // How much each feature's splits lower the impurity, as shares.
+    pub get featureImportances: List<f64> = asShares(tree.gains)
 
     pub fun predict(x: Tensor<f64>): Tensor<f64> {
         let (v, n, d) = matrix(x, "DecisionTreeRegressor")
@@ -382,7 +521,7 @@ pub class DecisionTreeRegressor(pub maxDepth: Int? = null, pub minSamplesSplit: 
 // Trees on bootstrap samples, each split choosing among `maxFeatures`
 // random features (the square root of the feature count by default);
 // probabilities are averaged over the trees.
-pub class RandomForestClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Probabilistic {
+pub class RandomForestClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0, pub criterion: Criterion = Criterion.Gini, pub balanced: Bool = false) : Probabilistic {
     pub var classes: List<Int> = []
     internal var forest: List<Tree> = []
 
@@ -392,32 +531,25 @@ pub class RandomForestClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int?
         classes = cl
         let features = if maxFeatures > 0 { maxFeatures } else { Int(f64(d).sqrt().floor()) }
         let picked = if features < 1 { 1 } else { features }
-        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, picked, true, cl.count)
-        forest = growForest(v, n, d, codes, g, trees, bootstrap, seed)
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, picked, true, cl.count, criterion)
+        forest = growForest(v, n, d, codes, g, trees, bootstrap, seed, if balanced { balancedWeights(codes, cl.count) } else { [] })
     }
+
+    // How much each feature's splits lower the impurity, as shares.
+    pub get featureImportances: List<f64> = meanGains(forest)
 
     pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
         let (v, n, d) = matrix(x, "RandomForestClassifier")
-        let w = classes.count
-        var out = repeatedF(0.0, n * w)
-        for t in forest {
-            for i in 0..<n {
-                let leaf = t.leafOf(v, i, d)
-                for c in 0..<w {
-                    out[i * w + c] += t.value[leaf * w + c]
-                }
-            }
-        }
-        let k = f64(forest.count)
-        for i in 0..<(n * w) {
-            out[i] /= k
-        }
-        return tensor(out, [n, w])
+        return tensor(meanValues(forest, v, n, d, classes.count), [n, classes.count])
     }
 
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // Regression trees on bootstrap samples, averaged; every feature is a
@@ -431,28 +563,109 @@ pub class RandomForestRegressor(pub trees: AtLeastOne = 100, pub maxDepth: Int? 
         forest = growForest(v, n, d, targets(y, n, "RandomForestRegressor"), g, trees, bootstrap, seed)
     }
 
+    // How much each feature's splits lower the impurity, as shares.
+    pub get featureImportances: List<f64> = meanGains(forest)
+
     pub fun predict(x: Tensor<f64>): Tensor<f64> {
         let (v, n, d) = matrix(x, "RandomForestRegressor")
-        var out = repeatedF(0.0, n)
-        for t in forest {
-            for i in 0..<n {
-                out[i] += t.value[t.leafOf(v, i, d)]
-            }
-        }
-        let k = f64(forest.count)
-        for i in 0..<n {
-            out[i] /= k
-        }
-        return tensor(out, [n])
+        return tensor(meanValues(forest, v, n, d, 1), [n])
     }
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
 }
 
+// A forest whose splits fall at random places: each split draws one
+// threshold for each of its random features and keeps the best. Every
+// tree sees every sample, unless `bootstrap`.
+pub class ExtraTreesClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = false, pub seed: Int = 0, pub criterion: Criterion = Criterion.Gini, pub balanced: Bool = false) : Probabilistic {
+    pub var classes: List<Int> = []
+    internal var forest: List<Tree> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "ExtraTreesClassifier")
+        let (codes, cl) = encoded(labelsOf(y, n, "ExtraTreesClassifier"))
+        classes = cl
+        let root = Int(f64(d).sqrt().floor())
+        let picked = if maxFeatures > 0 { maxFeatures } else if root < 1 { 1 } else { root }
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, picked, true, cl.count, criterion, true)
+        forest = growForest(v, n, d, codes, g, trees, bootstrap, seed, if balanced { balancedWeights(codes, cl.count) } else { [] })
+    }
+
+    // How much each feature's splits lower the impurity, as shares.
+    pub get featureImportances: List<f64> = meanGains(forest)
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "ExtraTreesClassifier")
+        return tensor(meanValues(forest, v, n, d, classes.count), [n, classes.count])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+// Regression trees whose splits fall at random places, averaged.
+pub class ExtraTreesRegressor(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = false, pub seed: Int = 0) : Estimator {
+    internal var forest: List<Tree> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "ExtraTreesRegressor")
+        let g = Growth(maxDepth ?? NO_LIMIT, minSamplesSplit, minSamplesLeaf, if maxFeatures > 0 { maxFeatures } else { d }, false, 1, randomCuts = true)
+        forest = growForest(v, n, d, targets(y, n, "ExtraTreesRegressor"), g, trees, bootstrap, seed)
+    }
+
+    // How much each feature's splits lower the impurity, as shares.
+    pub get featureImportances: List<f64> = meanGains(forest)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "ExtraTreesRegressor")
+        return tensor(meanValues(forest, v, n, d, 1), [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The mean over the trees of the values of each row's leaf, `w` per row.
+internal fun meanValues(forest: List<Tree>, v: List<f64>, n: Int, d: Int, w: Int): List<f64> {
+    var out = repeatedF(0.0, n * w)
+    for t in forest {
+        for i in 0..<n {
+            let leaf = t.leafOf(v, i, d)
+            for c in 0..<w {
+                out[i * w + c] += t.value[leaf * w + c]
+            }
+        }
+    }
+    let k = f64(forest.count)
+    for i in 0..<(n * w) {
+        out[i] /= k
+    }
+    return out
+}
+
+// The mean of the trees' importances, as shares: trees with no split say
+// nothing.
+internal fun meanGains(forest: List<Tree>): List<f64> {
+    if forest.count == 0 {
+        return []
+    }
+    var sum = repeatedF(0.0, forest[0].gains.count)
+    for t in forest {
+        for (j, g) in asShares(t.gains).indexed() {
+            sum[j] += g
+        }
+    }
+    return asShares(sum)
+}
+
 // Grows the trees of a forest, in parallel: tree `t` draws its rows and
 // features from its own generator, seeded from `seed` and `t`, so the
 // forest is the same whatever the number of cores.
-internal fun growForest(v: List<f64>, n: Int, d: Int, y: List<f64>, g: Growth, trees: AtLeastOne, bootstrap: Bool, seed: Int): List<Tree> {
+internal fun growForest(v: List<f64>, n: Int, d: Int, y: List<f64>, g: Growth, trees: AtLeastOne, bootstrap: Bool, seed: Int, weight: List<f64> = []): List<Tree> {
     var tasks: List<Task<Tree>> = []
     for t in 0..<trees {
         tasks.add(async {
@@ -465,7 +678,7 @@ internal fun growForest(v: List<f64>, n: Int, d: Int, y: List<f64>, g: Growth, t
             } else {
                 rows = allRows(n)
             }
-            grow(v, d, y, rows, g, &random)
+            grow(v, d, y, rows, g, &random, weight)
         })
     }
     var out: List<Tree> = []

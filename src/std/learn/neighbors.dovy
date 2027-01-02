@@ -224,6 +224,10 @@ pub class KNeighborsClassifier(pub neighbors: AtLeastOne = 5, pub weights: Weigh
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 // The share of the weight of each row's neighbours that each class has.
@@ -300,6 +304,10 @@ pub class RadiusNeighborsClassifier(pub radius: Penalty = 1.0, pub weights: Weig
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 internal fun someNear(near: List<Near>, radius: f64, what: String): List<Near> {
@@ -355,6 +363,8 @@ pub class NearestCentroid : Estimator {
     }
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
 }
 
 // The mean of each class's rows, class after class, and the classes'
