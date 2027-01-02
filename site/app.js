@@ -53,6 +53,8 @@ function inWords(r, metric) {
 }
 const inPlainWords = () => state.read === "words";
 const shownAs = (r, metric) => (inPlainWords() ? inWords(r, metric) : fmtRatio(r));
+// Under another language's figure, say who is faster: "Dovy 7% faster".
+const named = (text) => (inPlainWords() && !text.startsWith("same") ? "Dovy " : "") + text;
 const fmtValue = (v, metric) => metric !== "mib"
   ? (v < 1 ? (v * 1000).toFixed(0) + " ms" : v.toFixed(2) + " s")
   : v.toFixed(1) + " MiB";
@@ -290,7 +292,7 @@ function drawTable() {
     for (const l of ["Dovy"].concat(charted())) {
       const r = by[l];
       if (!r || !r[metric]) { html += `<td>${r && r.note ? "✗" : ""}</td>`; continue; }
-      const rel = l === "Dovy" ? "" : ` <span style="color:var(--ink-2)">(${shownAs(ratio(b, l, metric), metric)})</span>`;
+      const rel = l === "Dovy" ? "" : ` <span style="color:var(--ink-2)">(${named(shownAs(ratio(b, l, metric), metric))})</span>`;
       html += `<td>${fmtValue(r[metric], metric)}${rel}</td>`;
     }
     html += "</tr>";
