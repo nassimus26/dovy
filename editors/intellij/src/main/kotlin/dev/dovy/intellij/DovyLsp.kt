@@ -73,7 +73,7 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
         GeneralCommandLine(DovySettings.dovyExecutable(project), "lsp")
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
             .withCharset(Charsets.UTF_8)
-            .apply { project.basePath?.let { withWorkingDirectory(java.nio.file.Path.of(it)) } }
+            .apply { project.basePath?.let { java.nio.file.Path.of(it) }?.takeIf { java.nio.file.Files.isDirectory(it) }?.let { withWorkingDirectory(it) } }
 
     override fun getLanguageId(file: VirtualFile): String =
         when (file.extension) {
