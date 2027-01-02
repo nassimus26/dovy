@@ -102,7 +102,7 @@ INCLUDED = {
     "Machine learning": [
         ("ml", "Neural networks", "Builds and trains neural networks: layers, attention, losses and optimizers, with PyTorch's names.", AI + "layers-and-models.html"),
         ("tensor", "Tensors", "Computes on arrays of any shape.", AI + "tensors.html"),
-        ("learn", "Classical machine learning", "scikit-learn's models written in Dovy, with no Python: regression, trees, random forests, k-means and pipelines.", AI + "classical-machine-learning.html"),
+        ("learn", "Classical machine learning", "scikit-learn's models written in Dovy, with no Python: regression, support vectors, trees, boosting, clustering, text and searches.", AI + "classical-machine-learning.html"),
     ],
     PYTHON: [
         ("interop.python.sklearn", "scikit-learn", "Calls scikit-learn itself, for the models Dovy's own version does not have.", LIBS + "#scikit-learn"),

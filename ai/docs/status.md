@@ -12,7 +12,7 @@ Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 86% done (ch
 | The layer library at PyTorch's breadth: convolution, pooling, normalization, attention and transformers, recurrent layers, quantization | 96% | 6% |
 | Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 97% | 8% |
 | Migration from Python: profiling, the porting kit, `compat.py`, the PyTorch mapping, `dovy migrate --from python` | Done | 7% |
-| Classical machine learning: the native `learn` package (done, checked against scikit-learn), its porting pair and benchmark, and the typed `python.sklearn` binding | Done | 7% |
+| Classical machine learning: the native `learn` package (done, checked against scikit-learn: nearly all of what its users commonly take), its porting pair and benchmark, and the typed `python.sklearn` binding | Done | 7% |
 | Benchmark against PyTorch on the reference models: run and published on the CPU against PyTorch and JAX, training and inference, with the largest batch that fits; on the CPU a training step is faster than PyTorch's on seven models of eight and level on the largest; CUDA and Metal left | 85% | 6% |
 | genta rewritten in Dovy, its results matched and its step time measured against PyTorch: text, audio, speech-to-text and video train, the text tasks still slower than PyTorch's | 40% | 7% |
 
