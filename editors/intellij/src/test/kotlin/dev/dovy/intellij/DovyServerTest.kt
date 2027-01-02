@@ -9,10 +9,12 @@ import com.intellij.codeInsight.template.impl.TemplateManagerImpl
 import com.intellij.openapi.actionSystem.IdeActions
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspServerState
 import com.intellij.testFramework.PlatformTestUtil
+import com.intellij.testFramework.PsiTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import java.io.File
 
@@ -44,6 +46,10 @@ class DovyServerTest : BasePlatformTestCase() {
         VfsRootAccess.allowRootAccess(testRootDisposable, dir.path)
         File(dir, "dovy.toml").writeText("[package]\nname = \"edited\"\nversion = \"0.1.0\"\n")
         val main = File(dir, "src/main.dovy").apply { parentFile.mkdirs(); writeText(text.replace("|", "")) }
+        // A server starts for the files of the project only.
+        val root = LocalFileSystem.getInstance().refreshAndFindFileByIoFile(dir)!!
+        PsiTestUtil.addContentRoot(module, root)
+        content = root
         myFixture.openFileInEditor(LocalFileSystem.getInstance().refreshAndFindFileByIoFile(main)!!)
         myFixture.editor.caretModel.moveToOffset(text.indexOf('|').coerceAtLeast(0))
         LspClientManager.getInstance(project).startClientsIfNeeded(DovyLspServerSupportProvider::class.java)
@@ -54,8 +60,11 @@ class DovyServerTest : BasePlatformTestCase() {
         return true
     }
 
+    private var content: VirtualFile? = null
+
     override fun tearDown() {
         try {
+            content?.let { PsiTestUtil.removeContentEntry(module, it) }
             LspClientManager.getInstance(project).stopClients(DovyLspServerSupportProvider::class.java)
         } finally {
             super.tearDown()
