@@ -18,8 +18,13 @@ import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
 import com.intellij.platform.lsp.api.customization.LspCompletionCustomizer
 import com.intellij.platform.lsp.api.customization.LspCompletionSupport
 import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspDocumentHighlightsCustomizer
+import com.intellij.platform.lsp.api.customization.LspDocumentHighlightsSupport
+import com.intellij.platform.lsp.api.customization.LspRenameCustomizer
+import com.intellij.platform.lsp.api.customization.LspRenameSupport
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensCustomizer
 import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
+import com.intellij.psi.PsiFile
 import org.eclipse.lsp4j.CompletionItem
 import org.jetbrains.plugins.textmate.api.TextMateBundleProvider
 
@@ -44,6 +49,15 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
     override val lspCustomization: LspCustomization = object : LspCustomization() {
         override val semanticTokensCustomizer: LspSemanticTokensCustomizer = DovySemanticTokens
         override val completionCustomizer: LspCompletionCustomizer = DovyCompletion
+
+        // The platform asks a server for these only in files without a language
+        // of their own, unless told to.
+        override val renameCustomizer: LspRenameCustomizer = object : LspRenameSupport() {
+            override fun shouldRunRename(psiFile: PsiFile): Boolean = true
+        }
+        override val documentHighlightsCustomizer: LspDocumentHighlightsCustomizer = object : LspDocumentHighlightsSupport() {
+            override fun shouldAskServerForDocumentHighlights(psiFile: PsiFile): Boolean = true
+        }
     }
 
     override fun createCommandLine(): GeneralCommandLine =

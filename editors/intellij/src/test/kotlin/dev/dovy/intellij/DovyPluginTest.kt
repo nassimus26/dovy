@@ -18,6 +18,8 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.platform.lsp.api.customization.LspDocumentHighlightsSupport
+import com.intellij.platform.lsp.api.customization.LspRenameSupport
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensSupport
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
@@ -125,6 +127,14 @@ class DovyPluginTest : BasePlatformTestCase() {
     }
 
     /** The IDE asks for the libraries under a read action, where waiting for a program freezes it. */
+    /** What the platform leaves to files without a language, unless told otherwise. */
+    fun testTheServerRenamesAndMarksTheUses() {
+        val file = myFixture.configureByText("main.dovy", source)
+        val asked = DovyLspServerDescriptor(project).lspCustomization
+        assertTrue((asked.renameCustomizer as LspRenameSupport).shouldRunRename(file))
+        assertTrue((asked.documentHighlightsCustomizer as LspDocumentHighlightsSupport).shouldAskServerForDocumentHighlights(file))
+    }
+
     fun testDependenciesAreReadInTheBackground() {
         if (SystemInfo.isWindows) return
         val dir = FileUtil.createTempDirectory("dovy", "libraries").toPath()
