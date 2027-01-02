@@ -2149,7 +2149,8 @@ pub extern "C" fn dovy_rt_own_thread_join(thread: i64) -> u8 {
     let joins = unsafe {
         let me = (*w).current;
         let to = carriers().find(|c| *c as i64 == thread && (**c).own > 0);
-        let stays = me.is_null() || (*me).stack.is_null() || (*(*me).rest).pins > 0 || !(*w).sim.is_null() || (*w).pinned;
+        let stays =
+            me.is_null() || (*me).stack.is_null() || (*(*me).rest).pins > 0 || !(*w).sim.is_null() || (*w).pinned;
         match to.filter(|_| !stays) {
             Some(to) => {
                 (*(*me).rest).pins += 1;

@@ -328,6 +328,9 @@ fn collect() {
 /// A tool left: the profiler it may have started stops, so that a tool
 /// that was killed leaves nothing running.
 pub(crate) fn left() {
+    if OWN.load(Ordering::Relaxed) != 0 {
+        return;
+    }
     stop();
     crate::watch::stop();
 }
@@ -355,8 +358,58 @@ pub(crate) fn restart() {
     }
 }
 
+/// The recordings the program itself started (`perf.profile`): a bit each
+/// for `cpu`, `waits` and `memory`. A tool does not take them over.
+static OWN: AtomicU32 = AtomicU32::new(0);
+
+fn bit_of(what: &[u8]) -> u32 {
+    match what {
+        b"cpu" => 1,
+        b"waits" => 2,
+        b"memory" => 4,
+        _ => 0,
+    }
+}
+
+/// Answer one request of the program to itself.
+pub(crate) fn own_request(line: &[u8], out: &mut Text) {
+    let mut words = line.split(|b| *b == b' ').filter(|w| !w.is_empty());
+    let bit = bit_of(words.next().unwrap_or(b""));
+    let action = words.next().unwrap_or(b"");
+    if action == b"start" {
+        let runs = OWN.load(Ordering::Relaxed) & bit != 0;
+        let taken = match bit {
+            1 => cpu().every != 0,
+            2 => crate::watch::waits_on(),
+            4 => crate::watch::heap_on(),
+            _ => false,
+        };
+        if runs || taken {
+            out.push(if runs { b"!the program records this already\n" } else { b"!a tool records this already\n" });
+            return;
+        }
+    }
+    request(line, out);
+    match action {
+        b"start" if out.bytes().first() != Some(&b'!') => _ = OWN.fetch_or(bit, Ordering::Relaxed),
+        b"stop" => _ = OWN.fetch_and(!bit, Ordering::Relaxed),
+        _ => {}
+    }
+}
+
 /// Answer one request of a tool.
-pub(crate) fn request(line: &[u8], out: &mut Text) {
+pub(crate) fn tool_request(line: &[u8], out: &mut Text) {
+    let mut words = line.split(|b| *b == b' ').filter(|w| !w.is_empty());
+    let what = words.next().unwrap_or(b"");
+    if OWN.load(Ordering::Relaxed) & bit_of(what) != 0 && matches!(words.next(), Some(b"start" | b"stop")) {
+        out.push(b"!the program records this itself\n");
+        return;
+    }
+    request(line, out);
+}
+
+/// Answer one request.
+fn request(line: &[u8], out: &mut Text) {
     let mut words = line.split(|b| *b == b' ').filter(|w| !w.is_empty());
     match (words.next().unwrap_or(b""), words.next().unwrap_or(b"")) {
         (b"stats", _) => crate::fs::stats_text(&mut |b| out.push(b)),

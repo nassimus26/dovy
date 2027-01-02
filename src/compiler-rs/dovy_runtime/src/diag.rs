@@ -160,6 +160,9 @@ mod os {
         None
     }
     pub fn file(_: &[u8], _: fn(&mut super::Text)) {}
+    pub fn own(_: &[u8], out: &mut super::Text) {
+        out.push(b"!this system has no profiler\n");
+    }
 }
 
 #[cfg(any(
@@ -624,6 +627,48 @@ mod os {
         }
     }
 
+    /// A request of the program to itself: 0 for none, 1 while one is being
+    /// written down, 2 once it is, 3 when the answer is there.
+    static OWN: AtomicU32 = AtomicU32::new(0);
+    static mut OWN_ASKS: &[u8] = b"";
+    static mut OWN_TEXT: *mut Text = core::ptr::null_mut();
+
+    /// Have the thread answer `line` as it answers a tool. Waits for the
+    /// answer: not called on a carrier.
+    pub fn own(line: &[u8], out: &mut Text) {
+        start();
+        if STATE.load(Ordering::SeqCst) == 0 {
+            out.push(b"!the program runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`\n");
+            return;
+        }
+        while STATE.load(Ordering::SeqCst) != 2
+            || OWN.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
+        {
+            sys::pause(100_000);
+        }
+        // SAFETY: the one that set `OWN` to 1 writes these, the thread reads
+        // them between 2 and 3, and both live until this returns.
+        unsafe {
+            OWN_ASKS = core::mem::transmute::<&[u8], &'static [u8]>(line);
+            OWN_TEXT = out;
+        }
+        OWN.store(2, Ordering::SeqCst);
+        wake();
+        while OWN.load(Ordering::SeqCst) != 3 {
+            sys::pause(50_000);
+        }
+        OWN.store(0, Ordering::SeqCst);
+    }
+
+    /// Answer the program's own request, if there is one.
+    fn answer_own() {
+        if OWN.load(Ordering::SeqCst) == 2 {
+            // SAFETY: as in `own`.
+            unsafe { crate::sampler::own_request(OWN_ASKS, &mut *OWN_TEXT) };
+            OWN.store(3, Ordering::SeqCst);
+        }
+    }
+
     /// Whether a tool left word that it attaches; the file is removed.
     fn attach_asked() -> bool {
         // SAFETY: a C string.
@@ -652,6 +697,7 @@ mod os {
                 // SAFETY: `bytes` is writable; the pipe does not wait.
                 while unsafe { read(fds[0].fd, bytes.as_mut_ptr().cast(), bytes.len()) } > 0 {}
             }
+            answer_own();
             if ATTACH.swap(false, Ordering::SeqCst) && attach_asked() && fds[1].fd < 0 {
                 fds[1].fd = open_socket();
             }
@@ -778,7 +824,7 @@ mod os {
                         }
                         _ => out.push(b"runs\n"),
                     },
-                    line => crate::sampler::request(line, &mut out),
+                    line => crate::sampler::tool_request(line, &mut out),
                 }
                 let mut head = Text::new();
                 head.int(out.bytes().len() as u64);

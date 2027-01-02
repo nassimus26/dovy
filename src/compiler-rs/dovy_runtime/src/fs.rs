@@ -69,6 +69,11 @@ const COSTS: i64 = 81;
 /// nanoseconds after its start, as `dovy profile dump` reads it
 /// (`otel`'s profiles, 20.9); empty when it is off.
 const RECORDED: i64 = 82;
+/// Ask the program's own diagnostics thread what a tool asks it, in `a`:
+/// `cpu start 999`, `memory read` and the others (20.9), for a program that
+/// records itself (`perf.profile`, `runtime.profile`). The result is what
+/// the tool would read; it starts with `!` when it cannot be done.
+const ASK_OWN: i64 = 83;
 /// Ask for huge pages under a list's elements (`Bytes.allocate(size,
 /// hugePages = true)`): `a` is the list block's address and the byte
 /// count, in decimal; the result is "1" when the system took the advice.
@@ -505,9 +510,8 @@ fn recorded(op: i64, flags: i64) -> Recorded {
     use crate::record::{FILE, NETWORK, PROCESS, SIGNAL, SYSTEM};
     match op {
         READ | ENV if flags & SECRET != 0 => Recorded::Input(crate::record::SECRET, true),
-        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED => {
-            Recorded::Input(SYSTEM, true)
-        }
+        ENV | ENTROPY | CPU_COUNT | RUNTIME_STATS | COSTS | MEMORY | EXE_PATH | CURRENT_DIR | TERMINAL | RECORDED
+        | ASK_OWN => Recorded::Input(SYSTEM, true),
         HUGE_PAGES => Recorded::Input(SYSTEM, false),
         TARGET => Recorded::Computed,
         _ if crate::crypto::owns(op) => {
@@ -795,7 +799,7 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if crate::crypto::owns(op) {
         // Computation, without waiting: on this fiber.
         crate::crypto::run(&mut job);
-    } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
+    } else if op != ASK_OWN && op >= crate::net::FIRST && !crate::net::blocks(op) {
         // Sockets wait in the scheduler, on this fiber.
         crate::net::run(&mut job);
     } else if matches!(op, WRITE_FD | WRITE_AT)
@@ -921,7 +925,13 @@ pub extern "C" fn dovy_rt_fs_status() -> i64 {
 fn run(arg: *mut u8) {
     // SAFETY: `arg` is the parked fiber's job.
     let job = unsafe { &mut *arg.cast::<Job>() };
-    if job.op >= crate::net::FIRST {
+    if job.op == ASK_OWN {
+        // SAFETY: `a` is the NUL-terminated text of the operation.
+        let asked = unsafe { core::ffi::CStr::from_ptr(job.a.cast()) };
+        let mut text = crate::diag::Text::new();
+        crate::diag::own(asked.to_bytes(), &mut text);
+        job.push(text.bytes());
+    } else if job.op >= crate::net::FIRST {
         crate::net::run(job);
     } else if crate::process::owns(job.op) {
         crate::process::run(job);

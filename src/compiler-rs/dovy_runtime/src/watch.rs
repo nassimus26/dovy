@@ -338,7 +338,7 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
         }
         (false, b"read") => read_waits(out),
         (true, b"start") => {
-            stop();
+            stop_heap();
             fiber::short_lock(&BUSY);
             // SAFETY: `BUSY` is held.
             unsafe { (*(&raw mut HEAP)).clear() };
@@ -352,7 +352,11 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
         }
         (true, b"read") => read_heap(out),
         (_, b"stop") => {
-            stop();
+            if memory {
+                stop_heap()
+            } else {
+                stop_waits()
+            }
             out.push(b"ok\n");
         }
         _ => out.push(b"?"),
@@ -361,12 +365,20 @@ pub(crate) fn request(memory: bool, what: &[u8], number: Option<u64>, out: &mut 
 
 /// Stop both recordings; what they hold can still be read.
 pub(crate) fn stop() {
+    stop_waits();
+    stop_heap();
+}
+
+fn stop_waits() {
     if waits_on() {
         unfinished(WAITS_FROM.load(Ordering::Relaxed), LEAST.load(Ordering::Relaxed), &mut record);
         LEAST.store(u64::MAX, Ordering::Relaxed);
         least();
         WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
     }
+}
+
+fn stop_heap() {
     if RATE.swap(0, Ordering::Relaxed) != 0 {
         fiber::tell_mode();
     }
