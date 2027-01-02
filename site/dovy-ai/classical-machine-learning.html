@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Classical machine learning · Dovy-AI documentation</title>
-<meta name="description" content="The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same estimators with the same parameters, fit and predict, transformers, Pipeline, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships i…">
+<meta name="description" content="The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same models with the same parameters, fit and predict, transformers, Pipeline, searches, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it s…">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/classical-machine-learning.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/classical-machine-learning.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Classical machine learning · Dovy-AI documentation">
-<meta property="og:description" content="The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same estimators with the same parameters, fit and predict, transformers, Pipeline, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships i…">
+<meta property="og:description" content="The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same models with the same parameters, fit and predict, transformers, Pipeline, searches, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it s…">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/classical-machine-learning.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Classical machine learning",
-  "description": "The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same estimators with the same parameters, fit and predict, transformers, Pipeline, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships i…",
+  "description": "The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same models with the same parameters, fit and predict, transformers, Pipeline, searches, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it s…",
   "url": "https://dovy.cc/dovy-ai/classical-machine-learning.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -115,7 +115,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Classical machine learning</h1>
-<p class="hero-lead">The <code>learn</code> package is classical machine learning for scikit-learn users, written in Dovy over <code>tensor</code>: the same estimators with the same parameters, <code>fit</code> and <code>predict</code>, transformers, <code>Pipeline</code>, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships in the program's binary. Each estimator is checked against scikit-learn 1.10's results on the same data by a conformance test.</p>
+<p class="hero-lead">The <code>learn</code> package is classical machine learning for scikit-learn users, written in Dovy over <code>tensor</code>: the same models with the same parameters, <code>fit</code> and <code>predict</code>, transformers, <code>Pipeline</code>, searches, cross-validation and metrics. It is not a binding: nothing runs in Python, and a model fitted with it ships in the program's binary. Each model is checked against scikit-learn 1.10 on the same data by a conformance test (<a href="#how-it-is-checked">How it is checked</a>).</p>
 </header>
 <h2 id="a-first-model">A first model</h2>
 <p>Samples are the rows of a <code>Tensor&lt;f64&gt;</code> of shape <code>[samples, features]</code>; targets are a <code>Tensor&lt;f64&gt;</code> with one value per sample, class labels being whole numbers.</p>
@@ -132,27 +132,87 @@ fun main() {
     model.fit(trainX, trainY)
     print(accuracyScore(testY, model.predict(testX)))
 }</code></pre></div>
+<h2 id="choosing-settings">Choosing settings</h2>
+<p>A search tries each setting by cross-validation and keeps the best, fitted again on all the samples. A setting is any value: a number, a tuple or a <code>value</code> of your own. Splits keep each class's share for a classifier.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import learn.{GridSearch, SVC, Pipeline, StandardScaler, loadIris, scorer}
+
+fun main() {
+    let iris = loadIris()
+    let search = GridSearch([(0.1, 0.1), (1.0, 0.1), (10.0, 0.1), (1.0, 1.0)], { p -&gt; Pipeline([StandardScaler()], SVC(C = p.0, gamma = p.1)) }, scoring = scorer("f1_macro"))
+    search.fit(iris.x, iris.y)
+    print(search.bestParams)
+    print(search.bestScore &gt; 0.9)
+}</code></pre></div>
+<p>What fits a model several times (<code>crossValScore</code>, <code>GridSearch</code>, <code>BaggingClassifier</code>, <code>StackingClassifier</code>) takes a function that makes it, where scikit-learn copies the one it is given.</p>
+<h2 id="texts">Texts</h2>
+<p>A vectorizer turns texts into sparse samples, which keep only the words that are there. <code>TextPipeline</code> joins it to a model.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{tensor}
+import learn.{TextPipeline, TfidfVectorizer, MultinomialNB, englishStopWords}
+
+fun main() {
+    let texts = ["The cat slept on the mat", "A dog chased the cat", "Stock prices fell", "Markets and prices rose"]
+    let topics = tensor([0.0, 0.0, 1.0, 1.0], [4])
+    let model = TextPipeline(TfidfVectorizer(stopWords = englishStopWords()), MultinomialNB())
+    model.fit(texts, topics)
+    print(model.predict(["my dog slept", "prices of stock"]).toList())
+}</code></pre></div>
+<p>Every model takes sparse samples, with <code>fitSparse</code> and <code>predictSparse</code>. <code>MultinomialNB</code>, <code>ComplementNB</code>, <code>BernoulliNB</code>, <code>LogisticRegression</code>, <code>LinearSVC</code>, <code>SGDClassifier</code>, <code>SGDRegressor</code> and <code>TruncatedSVD</code> work on them as they are; the others on a dense copy.</p>
 <h2 id="what-it-has">What it has</h2>
+<p>Names are scikit-learn's. Parameters are in camelCase and keep their meaning; the table gives those whose name differs.</p>
 <div class="table"><table>
 <tr><th>scikit-learn</th><th><code>learn</code></th></tr>
-<tr><td><code>LinearRegression</code>, <code>Ridge(alpha)</code></td><td><code>LinearRegression()</code>, <code>Ridge(alpha)</code>: <code>coef</code>, <code>intercept</code></td></tr>
-<tr><td><code>LogisticRegression(alpha, max_iter, tol)</code></td><td><code>LogisticRegression(alpha, maxIter, tolerance)</code>: two classes or a softmax over several, L-BFGS; <code>predictProba</code></td></tr>
-<tr><td><code>DecisionTreeClassifier</code>, <code>DecisionTreeRegressor</code></td><td>Same names: <code>maxDepth</code>, <code>minSamplesSplit</code>, <code>minSamplesLeaf</code>, <code>maxFeatures</code>, <code>seed</code></td></tr>
-<tr><td><code>RandomForestClassifier</code>, <code>RandomForestRegressor</code></td><td>Same names, <code>trees</code> for <code>n_estimators</code>: trees grown in parallel on every core, the same forest whatever the core count</td></tr>
-<tr><td><code>KMeans(n_clusters, n_init)</code></td><td><code>KMeans(clusters, starts)</code>: k-means++ starts, <code>centres</code>, <code>labels</code>, <code>inertia</code></td></tr>
-<tr><td><code>StandardScaler</code>, <code>MinMaxScaler</code>, <code>OneHotEncoder</code>, <code>LabelEncoder</code></td><td>Same names; <code>inverseTransform</code> where scikit-learn has it</td></tr>
-<tr><td><code>make_pipeline</code>, <code>Pipeline</code></td><td><code>Pipeline(transformers, estimator)</code></td></tr>
-<tr><td><code>train_test_split</code>, <code>KFold</code>, <code>cross_val_score</code></td><td><code>trainTestSplit</code>, <code>KFold</code>, <code>crossValScore</code></td></tr>
-<tr><td><code>accuracy_score</code>, <code>confusion_matrix</code>, <code>precision_recall_fscore_support</code>, <code>r2_score</code>, <code>mean_squared_error</code>, <code>mean_absolute_error</code>, <code>log_loss</code>, <code>roc_auc_score</code>, <code>adjusted_rand_score</code></td><td><code>accuracyScore</code>, <code>confusionMatrix</code>, <code>precisionRecallF1</code>, <code>r2Score</code>, <code>meanSquaredError</code>, <code>meanAbsoluteError</code>, <code>logLoss</code>, <code>rocAucScore</code>, <code>adjustedRandScore</code></td></tr>
+<tr><td><code>linear_model</code></td><td><code>LinearRegression</code>, <code>Ridge</code>, <code>RidgeCV</code>, <code>RidgeClassifier</code>, <code>Lasso</code>, <code>LassoCV</code>, <code>ElasticNet</code>, <code>ElasticNetCV</code>, <code>LogisticRegression</code> (<code>alpha</code> is 1 / <code>C</code><details class="more"><summary>Read more</summary><ul><li><code>l1Ratio</code>, <code>balanced</code>), <code>SGDClassifier</code>, <code>SGDRegressor</code>, <code>Perceptron</code>, <code>HuberRegressor</code>, <code>PoissonRegressor</code>, <code>GammaRegressor</code>, <code>TweedieRegressor</code>, <code>BayesianRidge</code>, <code>RANSACRegressor</code></li></ul></details></td></tr>
+<tr><td><code>svm</code>, <code>kernel_ridge</code></td><td><code>SVC</code>, <code>SVR</code>, <code>LinearSVC</code>, <code>LinearSVR</code>, <code>OneClassSVM</code>, <code>KernelRidge</code>, with the kernels <code>Kernel.Linear</code>, <code>Rbf</code>, <code>Poly</code> and <code>Sigmoid</code></td></tr>
+<tr><td><code>neighbors</code></td><td><code>KNeighborsClassifier</code>, <code>KNeighborsRegressor</code>, <code>RadiusNeighborsClassifier</code>, <code>RadiusNeighborsRegressor</code>, <code>NearestNeighbors</code>, <code>NearestCentroid</code>, <code>LocalOutlierFactor</code>, <code>KernelDensity</code> (the Gaussian kernel); <code>neighbors</code> for <code>n_neighbors</code></td></tr>
+<tr><td><code>naive_bayes</code>, <code>discriminant_analysis</code></td><td><code>GaussianNB</code>, <code>MultinomialNB</code>, <code>ComplementNB</code>, <code>BernoulliNB</code>, <code>CategoricalNB</code>, <code>LinearDiscriminantAnalysis</code>, <code>QuadraticDiscriminantAnalysis</code></td></tr>
+<tr><td><code>tree</code>, <code>ensemble</code></td><td><code>DecisionTree</code>, <code>RandomForest</code>, <code>ExtraTrees</code>, <code>GradientBoosting</code>, <code>HistGradientBoosting</code>, <code>AdaBoost</code>, <code>Bagging</code>, <code>Voting</code> and <code>Stacking</code>, each as <code>...Classifier</code> and <code>...Regressor</code>, and <code>IsolationForest</code>; <code>trees</code> for <code>n_estimators</code>.<details class="more"><summary>Read more</summary><ul><li>Forests grow in parallel on every core, the same whatever the core count</li></ul></details></td></tr>
+<tr><td><code>multiclass</code>, <code>calibration</code>, <code>dummy</code>, <code>isotonic</code></td><td><code>OneVsRestClassifier</code>, <code>OneVsOneClassifier</code>, <code>CalibratedClassifier</code>, <code>calibrationCurve</code>, <code>DummyClassifier</code>, <code>DummyRegressor</code>, <code>IsotonicRegression</code></td></tr>
 </table></div>
-<p>Estimators implement the <code>Estimator</code> trait (<code>fit</code>, <code>predict</code>, <code>score</code>) and transformers the <code>Transformer</code> trait (<code>fit</code>, <code>transform</code>, <code>fitTransform</code>), so a model of your own takes part in <code>Pipeline</code> and <code>crossValScore</code> like the built-in ones. Shuffles and bootstrap samples come from <code>learn.Random</code> with a seed, so they are the same on every machine, but not the same rows as NumPy's generator draws.</p>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>scikit-learn</th><th><code>learn</code></th></tr>
+<tr><td><code>neural_network</code></td><td><code>MLPClassifier</code>, <code>MLPRegressor</code>; for larger networks and for a GPU, <a href="layers-and-models.html">layers and models</a></td></tr>
+<tr><td><code>cluster</code>, <code>mixture</code></td><td><code>KMeans</code>, <code>MiniBatchKMeans</code>, <code>AgglomerativeClustering</code>, <code>DBSCAN</code>, <code>HDBSCAN</code>, <code>OPTICS</code>, <code>MeanShift</code>, <code>SpectralClustering</code>, <code>AffinityPropagation</code>, <code>GaussianMixture</code>; <code>clusters</code> for <code>n_clusters</code>, <code>starts</code> for <code>n_init</code></td></tr>
+<tr><td><code>decomposition</code>, <code>manifold</code></td><td><code>PCA</code>, <code>TruncatedSVD</code>, <code>NMF</code>, <code>KernelPCA</code>, <code>FastICA</code>, <code>TSNE</code>, <code>Isomap</code>, <code>ClassicalMDS</code>, <code>SpectralEmbedding</code>, <code>trustworthiness</code>; <code>count</code> for <code>n_components</code></td></tr>
+<tr><td><code>preprocessing</code></td><td><code>StandardScaler</code>, <code>MinMaxScaler</code>, <code>MaxAbsScaler</code>, <code>RobustScaler</code>, <code>Normalizer</code>, <code>Binarizer</code>, <code>PolynomialFeatures</code>, <code>KBinsDiscretizer</code>, <code>QuantileTransformer</code>, <code>PowerTransformer</code>, <code>FunctionTransformer</code>, <code>OneHotEncoder</code>, <code>OrdinalEncoder</code>, <code>LabelEncoder</code>, <code>LabelBinarizer</code>, <code>MultiLabelBinarizer</code></td></tr>
+<tr><td><code>impute</code>, <code>compose</code>, <code>pipeline</code></td><td><code>SimpleImputer</code>, <code>KNNImputer</code>, <code>ColumnTransformer</code>, <code>FeatureUnion</code>, <code>Pipeline(transformers, model)</code></td></tr>
+<tr><td><code>feature_extraction</code></td><td><code>CountVectorizer</code>, <code>TfidfTransformer</code>, <code>TfidfVectorizer</code>, <code>HashingVectorizer</code>, <code>DictVectorizer</code></td></tr>
+<tr><td><code>feature_selection</code></td><td><code>VarianceThreshold</code>, <code>SelectKBest</code>, <code>SelectPercentile</code>, <code>SelectFromModel</code>, <code>RFE</code>, <code>fClassif</code>, <code>fRegression</code>, <code>rRegression</code>, <code>chi2</code>, <code>mutualInfoClassif</code>, <code>mutualInfoRegression</code></td></tr>
+<tr><td><code>model_selection</code>, <code>inspection</code></td><td><code>trainTestSplit</code>, <code>KFold</code>, <code>StratifiedKFold</code>, <code>GroupKFold</code>, <code>LeaveOneOut</code>, <code>LeaveOneGroupOut</code>, <code>ShuffleSplit</code>, <code>StratifiedShuffleSplit</code>, <code>RepeatedKFold</code>, <code>TimeSeriesSplit</code><details class="more"><summary>Read more</summary><ul><li><code>crossValScore</code>, <code>crossValPredict</code>, <code>crossValPredictProba</code>, <code>GridSearch</code>, <code>randomizedSearch</code>, <code>learningCurve</code>, <code>permutationImportance</code></li></ul></details></td></tr>
+<tr><td><code>metrics</code></td><td>For classes: accuracy, precision, recall, F1, F-beta, Jaccard, balanced accuracy, Matthews, kappa, Brier, hinge, top-k, log loss, ROC and precision-recall curves and their areas, <code>classificationReport</code>, <code>confusionMatrix</code>.<details class="more"><summary>Read more</summary><ul><li>For numbers: squared, absolute, median, largest, percentage, logarithmic, pinball, Poisson and gamma errors, R², explained variance.</li><li>For groups: silhouette, Calinski-Harabasz, Davies-Bouldin, Rand, mutual information, homogeneity, completeness, V-measure, Fowlkes-Mallows.</li><li>Distances and kernels between samples, DCG and NDCG</li></ul></details></td></tr>
+<tr><td><code>datasets</code></td><td><code>loadIris</code>, <code>makeBlobs</code>, <code>makeMoons</code>, <code>makeCircles</code>, <code>makeRegression</code>, <code>makeClassification</code></td></tr>
+</table></div>
+<p>Models implement the <code>Estimator</code> trait (<code>fit</code>, <code>predict</code>, <code>score</code>), transformers the <code>Transformer</code> trait (<code>fit</code>, <code>transform</code>, <code>fitTransform</code>) and clusterings the <code>Clusterer</code> trait, so a model of your own takes part in pipelines, searches and votes like the built-in ones.</p>
+</details>
+<h2 id="what-it-does-not-have">What it does not have</h2>
+<ul>
+<li><code>NuSVC</code>, <code>NuSVR</code>, <code>Birch</code>, <code>BisectingKMeans</code>, <code>BayesianGaussianMixture</code>, <code>IncrementalPCA</code>, <code>IterativeImputer</code>, <code>TargetEncoder</code>, <code>SplineTransformer</code>, <code>QuantileRegressor</code>, <code>TheilSenRegressor</code> and the least-angle models (<code>Lars</code>).</li>
+<li>The modules <code>gaussian_process</code>, <code>covariance</code>, <code>cross_decomposition</code>, <code>semi_supervised</code>, <code>random_projection</code>, <code>kernel_approximation</code> and <code>multioutput</code>.</li>
+<li>Several targets at once, weights per sample, and <code>partial_fit</code>.</li>
+<li><code>NaN</code> outside the imputers and histogram gradient boosting: fill missing values first.</li>
+</ul>
+<p><code>t-SNE</code>, <code>Isomap</code>, spectral methods and the clusterings that compare all pairs of samples hold a square of the samples in memory: use them for up to a few thousand.</p>
+<p>For these, <code>import py "sklearn"</code> takes the Python package, name by name.</p>
 <h2 id="porting-scikit-learn-code">Porting scikit-learn code</h2>
-<p>The porting kit's <code>sklearn</code> pair (<code>dovy migrate kit --from python</code>) is a scikit-learn script and its translation to <code>learn</code>, which print the same text. Parameters keep their meaning under camelCase names: <code>max_depth</code> is <code>maxDepth</code>, <code>n_clusters</code> is <code>clusters</code>, <code>n_init</code> is <code>starts</code>, <code>n_estimators</code> is <code>trees</code>.</p>
-<h2 id="speed">Speed</h2>
-<p><code>bench/ai/learn/</code> fits the same models on the same data with both libraries, on one thread and on every core; the results are in the <a href="https://github.com/nassimus26/dovy/blob/main/bench/README.md">benchmarks</a> and on the website's benchmark page.</p>
+<p><code>import py "sklearn"</code> binds <code>learn</code> under scikit-learn's own names, parameters and defaults, with no Python: <code>C</code>, <code>n_estimators</code> as <code>nEstimators</code>, options as strings, and <code>coef_</code> for what a model has learned (<a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>).</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "sklearn" as sk
+
+fun main() {
+    let iris = sk.load_iris()
+    let model = sk.make_pipeline([sk.StandardScaler()], sk.SVC(C = 2.0, kernel = "rbf"))
+    model.fit(iris.data, iris.target)
+    print(sk.f1_score(iris.target, model.predict(iris.data), average = "macro") &gt; 0.95)
+    let search = sk.GridSearchCV({ p -&gt; sk.SVC(C = p["C"] ?? 1.0, gamma = p["gamma"]) }, sk.ParameterGrid(["C": [0.1, 1.0, 10.0], "gamma": [0.1, 1.0]]), cv = 3)
+    search.fit(iris.data, iris.target)
+    print(search.bestScore_ &gt; 0.95)
+}</code></pre></div>
+<p>The porting kit's <code>sklearn</code> pair (<code>dovy migrate kit --from python</code>) is a scikit-learn script and its translation to <code>learn</code>, which print the same text.</p>
 <p>For code that keeps scikit-learn itself, the typed <a href="../docs/23-data-science-libraries.html#scikit-learn"><code>python.sklearn</code></a> binding makes its estimators with the same camelCase parameters, checked by the compiler, with arrays lent without a copy.</p>
-<div class="note"><p><strong>Planned.</strong> <code>import py "sklearn"</code> binding <code>learn</code>'s facade with scikit-learn's own names (<a href="../spec/15-interop.html#1510-native-dovy-libraries-first">15.10</a>).</p>
-</div>
+<h2 id="how-it-is-checked">How it is checked</h2>
+<p><code>tests/learn/reference.py</code> runs scikit-learn 1.10 and writes its results into the conformance tests <code>learn_*.dovy</code>, which need no Python. Most results agree to 1e-8 or better; those of iterative solvers to between 1e-4 and 1e-7, since each library stops a little short of the same minimum.</p>
+<p>What draws at random cannot give scikit-learn's numbers, as <code>learn.Random</code> is not NumPy's generator. Forests, bagging, mini-batch k-means, isolation forests and t-SNE are checked by how well they do. A seed gives the same result on every machine.</p>
+<h2 id="speed">Speed</h2>
+<p><code>bench/ai/learn/</code> fits the same models on the same data with both libraries, on one thread and on every core; the results are in the <a href="https://github.com/nassimus26/dovy/blob/main/bench/README.md">benchmarks</a> and on the website's benchmark page. It covers linear and logistic regression, trees, forests and k-means; the other models have not been measured.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is the author's creative work, licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">Creative Commons Attribution-NonCommercial-NoDerivatives 4.0</a> (CC BY-NC-ND 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Language models may learn from it, but no book, article or other publication may be based on it, written by a person or generated by a model, without written permission. Commercial use needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Its code examples may be used in your programs under MIT or Apache 2.0. The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -162,8 +222,12 @@ fun main() {
 <p>On this page</p>
 <ul>
 <li><a href="#a-first-model">A first model</a></li>
+<li><a href="#choosing-settings">Choosing settings</a></li>
+<li><a href="#texts">Texts</a></li>
 <li><a href="#what-it-has">What it has</a></li>
+<li><a href="#what-it-does-not-have">What it does not have</a></li>
 <li><a href="#porting-scikit-learn-code">Porting scikit-learn code</a></li>
+<li><a href="#how-it-is-checked">How it is checked</a></li>
 <li><a href="#speed">Speed</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

@@ -1,0 +1,21 @@
+classes ok
+each label ok
+ROC curve ok
+true
+precision-recall curve ok
+true
+scores ok
+numbers ok
+              precision    recall  f1-score   support
+
+           0       0.84      0.84      0.84        19
+           1       0.81      0.81      0.81        16
+           2       0.87      0.87      0.87        15
+
+    accuracy                           0.84        50
+   macro avg       0.84      0.84      0.84        50
+weighted avg       0.84      0.84      0.84        50
+
+clusterings ok
+silhouettes ok
+distances and kernels ok

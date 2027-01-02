@@ -1486,7 +1486,7 @@ fun main() {
     let groups = sk.KMeans(nClusters = 2)
     groups.fit(tensor([0.0, 5.0], [2, 1]))
     print(sk.accuracy_score(kinds, kinds))
-    print(sk.SVC)
+    print(sk.NuSVC)
 }
 "#;
 
@@ -1584,19 +1584,19 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
     for (dependency, shown) in [
         (
             "\">=1.5\"",
-            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   SVC\n",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   NuSVC\n",
         ),
         (
             "{ version = \"1.5\", native = \"learn\" }",
-            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   SVC\n",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    python   NuSVC\n",
         ),
         (
             "{ native = \"only\" }",
-            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    missing  SVC\n",
+            "scikit-learn: `learn`, as learn.compat.sklearn\n    native   KMeans, accuracy_score\n    missing  NuSVC\n",
         ),
         (
             "{ native = false }",
-            "scikit-learn: kept in Python; `learn` would replace it\n    python   KMeans, SVC, accuracy_score\n",
+            "scikit-learn: kept in Python; `learn` would replace it\n    python   KMeans, NuSVC, accuracy_score\n",
         ),
     ] {
         let manifest = format!(
@@ -1624,8 +1624,8 @@ fn dovyc_runs_creates_and_describes_projects_as_dovy_does() {
         "[package]\nname = \"science\"\nversion = \"0.1.0\"\n\n[python-dependencies]\nscikit-learn = { native = \"only\" }\n",
     );
     let gap = step([science.as_path(), science.as_path()], &["run"]);
-    assert!(gap.0 == Some(1) && gap.2.contains("Dovy's own `sklearn` has no `SVC`"), "{gap:?}");
-    write(&science, "src/main.dovy", &SCIENCE.replace("    print(sk.SVC)\n", ""));
+    assert!(gap.0 == Some(1) && gap.2.contains("Dovy's own `sklearn` has no `NuSVC`"), "{gap:?}");
+    write(&science, "src/main.dovy", &SCIENCE.replace("    print(sk.NuSVC)\n", ""));
     let ran = step([science.as_path(), science.as_path()], &["run"]);
     assert_eq!((ran.0, ran.1.as_str()), (Some(0), "1\n"), "{ran:?}");
     assert!(!science.join("target/python").exists() && !science.join("dovy.lock").exists());

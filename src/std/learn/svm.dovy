@@ -1,0 +1,722 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Support vector machines, as scikit-learn's `sklearn.svm`: `SVC`, `SVR`
+// and `OneClassSVM` by sequential minimal optimization (the method of
+// LIBSVM, which scikit-learn calls), `LinearSVC` and `LinearSVR` by dual
+// coordinate descent (that of LIBLINEAR).
+
+import tensor.{Tensor, tensor}
+
+// How alike two samples are.
+pub enum Kernel {
+    // `a · b`
+    Linear
+    // `exp(-gamma |a - b|²)`
+    Rbf
+    // `(gamma a · b + coef0) ^ degree`
+    Poly
+    // `tanh(gamma a · b + coef0)`
+    Sigmoid
+}
+
+// A cost or a width, above 0.
+pub type Positive = f64 where it > 0.0
+
+internal value KernelOf(internal kernel: Kernel, internal gamma: f64, internal degree: Int, internal coef0: f64) {
+    // Between row `i` of `a` and row `j` of `b`, of `d` features each.
+    internal fun of(a: List<f64>, i: Int, b: List<f64>, j: Int, d: Int): f64 {
+        if kernel == Kernel.Rbf {
+            return (-gamma * squaredDistance(a, i, b, j, d)).exp()
+        }
+        var s = 0.0
+        for q in 0..<d {
+            s += a[i * d + q] * b[j * d + q]
+        }
+        return match kernel {
+            Kernel.Poly -> (gamma * s + coef0).pow(f64(degree))
+            Kernel.Sigmoid -> (gamma * s + coef0).tanh()
+            else -> s
+        }
+    }
+}
+
+// `gamma`, or one over the number of features times the variance of the
+// samples (scikit-learn's "scale") when it is null.
+internal fun gammaFor(gamma: f64?, v: List<f64>, d: Int): f64 {
+    if gamma != null {
+        return gamma
+    }
+    var mean = 0.0
+    for e in v {
+        mean += e
+    }
+    mean = mean / f64(v.count)
+    var variance = 0.0
+    for e in v {
+        variance += (e - mean) * (e - mean)
+    }
+    variance = variance / f64(v.count)
+    return if variance == 0.0 { 1.0 } else { 1.0 / (f64(d) * variance) }
+}
+
+// The rows of a kernel matrix, made when first read; the oldest go when
+// more than `most` are held.
+internal class KernelRows(internal let v: List<f64>, internal let n: Int, internal let d: Int, internal let kernel: KernelOf) {
+    var kept: Map<Int, List<f64>> = [:]
+    var order: List<Int> = []
+    var oldest = 0
+    let most = 2 + 25_000_000 / (n + 1)
+
+    internal fun row(i: Int): List<f64> {
+        let known = kept[i]
+        if known != null {
+            return known
+        }
+        var out: List<f64> = []
+        out.reserve(n)
+        for j in 0..<n {
+            out.add(kernel.of(v, i, v, j, d))
+        }
+        if kept.count >= most {
+            kept.remove(order[oldest])
+            oldest += 1
+        }
+        kept[i] = out
+        order.add(i)
+        return out
+    }
+}
+
+internal value Solved(internal alpha: List<f64>, internal rho: f64)
+
+// Minimizes `aᵀ Q a / 2 + pᵀ a` with `yᵀ a` kept as it starts and
+// `0 <= a[i] <= cost[i]`, where `Q[i][j] = y[i] y[j] K(at[i], at[j])`:
+// two variables at a time, picked by second-order information, until no
+// pair breaks the optimality conditions by more than `eps`.
+internal fun solvePairs(rows: KernelRows, at: List<Int>, p: List<f64>, y: List<f64>, start: List<f64>, cost: List<f64>, eps: f64, maxIter: Int): Solved {
+    let l = at.count
+    let tiny = 1e-12
+    var a = start
+    var g = p
+    var diagonal: List<f64> = []
+    for i in 0..<l {
+        diagonal.add(rows.kernel.of(rows.v, at[i], rows.v, at[i], rows.d))
+    }
+    for i in 0..<l {
+        if a[i] > 0.0 {
+            let k = rows.row(at[i])
+            for j in 0..<l {
+                g[j] = g[j] + a[i] * y[i] * y[j] * k[at[j]]
+            }
+        }
+    }
+    var iter = 0
+    while maxIter < 0 or iter < maxIter {
+        // The first of the pair: the worst violator.
+        var i = -1
+        var top = -1.0e308
+        for t in 0..<l {
+            let free = if y[t] > 0.0 { a[t] < cost[t] } else { a[t] > 0.0 }
+            if free and -y[t] * g[t] >= top {
+                top = -y[t] * g[t]
+                i = t
+            }
+        }
+        if i < 0 {
+            break
+        }
+        let ki = rows.row(at[i])
+        // The second: the one that lowers the objective the most.
+        var j = -1
+        var low = -1.0e308
+        var best = 1.0e308
+        for t in 0..<l {
+            let free = if y[t] > 0.0 { a[t] > 0.0 } else { a[t] < cost[t] }
+            if not free {
+                continue
+            }
+            let s = y[t] * g[t]
+            if s >= low {
+                low = s
+            }
+            let gap = top + s
+            if gap > 0.0 {
+                var curve = diagonal[i] + diagonal[t] - 2.0 * ki[at[t]]
+                if curve <= 0.0 {
+                    curve = tiny
+                }
+                let gain = -(gap * gap) / curve
+                if gain <= best {
+                    best = gain
+                    j = t
+                }
+            }
+        }
+        if top + low < eps or j < 0 {
+            break
+        }
+        iter += 1
+        let kj = rows.row(at[j])
+        var curve = diagonal[i] + diagonal[j] - 2.0 * ki[at[j]]
+        if curve <= 0.0 {
+            curve = tiny
+        }
+        let oldI = a[i]
+        let oldJ = a[j]
+        var ai = oldI
+        var aj = oldJ
+        if y[i] != y[j] {
+            let delta = (-g[i] - g[j]) / curve
+            let diff = ai - aj
+            ai += delta
+            aj += delta
+            if diff > 0.0 {
+                if aj < 0.0 {
+                    aj = 0.0
+                    ai = diff
+                }
+            } else if ai < 0.0 {
+                ai = 0.0
+                aj = -diff
+            }
+            if diff > cost[i] - cost[j] {
+                if ai > cost[i] {
+                    ai = cost[i]
+                    aj = cost[i] - diff
+                }
+            } else if aj > cost[j] {
+                aj = cost[j]
+                ai = cost[j] + diff
+            }
+        } else {
+            let delta = (g[i] - g[j]) / curve
+            let sum = ai + aj
+            ai -= delta
+            aj += delta
+            if sum > cost[i] {
+                if ai > cost[i] {
+                    ai = cost[i]
+                    aj = sum - cost[i]
+                }
+            } else if aj < 0.0 {
+                aj = 0.0
+                ai = sum
+            }
+            if sum > cost[j] {
+                if aj > cost[j] {
+                    aj = cost[j]
+                    ai = sum - cost[j]
+                }
+            } else if ai < 0.0 {
+                ai = 0.0
+                aj = sum
+            }
+        }
+        a[i] = ai
+        a[j] = aj
+        let di = (ai - oldI) * y[i]
+        let dj = (aj - oldJ) * y[j]
+        for t in 0..<l {
+            g[t] = g[t] + y[t] * (di * ki[at[t]] + dj * kj[at[t]])
+        }
+    }
+    // The threshold: the mean over the free variables, or the middle of
+    // what the bounded ones allow.
+    var sum = 0.0
+    var frees = 0
+    var upper = 1.0e308
+    var lower = -1.0e308
+    for t in 0..<l {
+        let s = y[t] * g[t]
+        if a[t] >= cost[t] {
+            if y[t] < 0.0 { upper = smaller(upper, s) } else { lower = larger(lower, s) }
+        } else if a[t] <= 0.0 {
+            if y[t] > 0.0 { upper = smaller(upper, s) } else { lower = larger(lower, s) }
+        } else {
+            sum += s
+            frees += 1
+        }
+    }
+    return Solved(a, if frees > 0 { sum / f64(frees) } else { (upper + lower) / 2.0 })
+}
+
+// The machine between two classes: `Σ weights[i] K(support[i], x) +
+// intercept`, above 0 for the first.
+internal value Machine(internal support: List<Int>, internal weights: List<f64>, internal intercept: f64)
+
+// Support vector classification: one machine per pair of classes, and
+// the class with the most votes. `C` is the cost of an error; `gamma`
+// null is one over the features times the variance of `x`, scikit-learn's
+// "scale". `balanced` raises the cost of errors on rare classes, as
+// `class_weight="balanced"`.
+pub class SVC(pub C: Positive = 1.0, pub kernel: Kernel = Kernel.Rbf, pub gamma: f64? = null, pub degree: Int = 3, pub coef0: f64 = 0.0, pub balanced: Bool = false, pub tolerance: f64 = 1e-3, pub maxIter: Int = -1) : Scored {
+    pub var classes: List<Int> = []
+    // The rows of the samples that hold the boundary, class after class.
+    pub var support: List<Int> = []
+    var vectors: List<f64> = []
+    var machines: List<Machine> = []
+    var d = 0
+    var measure: KernelOf = KernelOf(Kernel.Linear, 1.0, 1, 0.0)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, features) = matrix(x, "SVC")
+        let labels = labelsOf(y, n, "SVC")
+        classes = severalClasses(labels, "SVC")
+        d = features
+        measure = KernelOf(kernel, gammaFor(gamma, v, d), degree, coef0)
+        let rowsOfK = KernelRows(v, n, d, measure)
+        let k = classes.count
+        var members: List<List<Int>> = []
+        for cl in classes {
+            var of: List<Int> = []
+            for i in 0..<n {
+                if labels[i] == cl {
+                    of.add(i)
+                }
+            }
+            members.add(of)
+        }
+        let c = C
+        let costs = members.map { if balanced { c * f64(n) / (f64(k) * f64(it.count)) } else { f64(c) } }
+        var pairs: List<Machine> = []
+        var used: List<Bool> = []
+        for _ in 0..<n {
+            used.add(false)
+        }
+        for i in 0..<k {
+            for j in i + 1..<k {
+                var at = members[i]
+                at.addAll(members[j])
+                var signs = repeatedF(1.0, members[i].count)
+                signs.addAll(repeatedF(-1.0, members[j].count))
+                var cost = repeatedF(costs[i], members[i].count)
+                cost.addAll(repeatedF(costs[j], members[j].count))
+                let s = solvePairs(rowsOfK, at, repeatedF(-1.0, at.count), signs, repeatedF(0.0, at.count), cost, tolerance, maxIter)
+                var held: List<Int> = []
+                var weights: List<f64> = []
+                for q in 0..<at.count {
+                    if s.alpha[q] > 0.0 {
+                        held.add(at[q])
+                        weights.add(s.alpha[q] * signs[q])
+                        used[at[q]] = true
+                    }
+                }
+                pairs.add(Machine(held, weights, -s.rho))
+            }
+        }
+        // Keep the support vectors alone, and number them among themselves.
+        var number: Map<Int, Int> = [:]
+        support = []
+        vectors = []
+        for of in members {
+            for i in of {
+                if used[i] {
+                    number[i] = support.count
+                    support.add(i)
+                    vectors.addAll(v.slice(i * d, i * d + d))
+                }
+            }
+        }
+        machines = pairs.map { m -> Machine(m.support.map { number[it] ?? 0 }, m.weights, m.intercept) }
+    }
+
+    // The samples that hold the boundary: `[support.count, features]`.
+    pub get supportVectors: Tensor<f64> = tensor(vectors, [support.count, d])
+
+    // The weight of each feature, for a linear kernel: one row per pair
+    // of classes, or one row whose positive side is the second of two.
+    pub get coef: Tensor<f64> {
+        if kernel != Kernel.Linear {
+            fail("SVC: only a linear kernel has coefficients")
+        }
+        var out: List<f64> = []
+        let side = if classes.count == 2 { -1.0 } else { 1.0 }
+        for m in machines {
+            var w = repeatedF(0.0, d)
+            for (q, s) in m.support.indexed() {
+                for j in 0..<d {
+                    w[j] = w[j] + side * m.weights[q] * vectors[s * d + j]
+                }
+            }
+            out.addAll(w)
+        }
+        return tensor(out, [machines.count, d])
+    }
+
+    pub get intercept: Tensor<f64> {
+        let side = if classes.count == 2 { -1.0 } else { 1.0 }
+        return tensor(machines.map { side * it.intercept }, [machines.count])
+    }
+
+    // The value of each pair's machine for each row.
+    fun pairValues(x: Tensor<f64>): (List<f64>, Int) {
+        let (v, n, features) = matrix(x, "SVC")
+        if machines.count == 0 or features != d {
+            fail("SVC: fitted on ${d} features, given ${features}; call fit first")
+        }
+        var out: List<f64> = []
+        for r in 0..<n {
+            var near: List<f64> = []
+            for s in 0..<support.count {
+                near.add(measure.of(v, r, vectors, s, d))
+            }
+            for m in machines {
+                var s = m.intercept
+                for (q, at) in m.support.indexed() {
+                    s += m.weights[q] * near[at]
+                }
+                out.add(s)
+            }
+        }
+        return (out, n)
+    }
+
+    // For two classes, one score per row, above 0 for the second. For
+    // more, one column per class: its votes, and the sum of its margins
+    // squeezed below one vote.
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let (values, n) = pairValues(x)
+        let k = classes.count
+        if k == 2 {
+            return tensor(values.map { -it }, [n])
+        }
+        var out: List<f64> = []
+        for r in 0..<n {
+            var votes = repeatedF(0.0, k)
+            var sums = repeatedF(0.0, k)
+            var at = r * machines.count
+            for i in 0..<k {
+                for j in i + 1..<k {
+                    let s = values[at]
+                    sums[i] = sums[i] + s
+                    sums[j] = sums[j] - s
+                    if s > 0.0 { votes[i] = votes[i] + 1.0 } else { votes[j] = votes[j] + 1.0 }
+                    at += 1
+                }
+            }
+            for c in 0..<k {
+                out.add(votes[c] + sums[c] / (3.0 * (sums[c].abs() + 1.0)))
+            }
+        }
+        return tensor(out, [n, k])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (values, n) = pairValues(x)
+        let k = classes.count
+        var out: List<f64> = []
+        for r in 0..<n {
+            var votes = repeatedF(0.0, k)
+            var at = r * machines.count
+            for i in 0..<k {
+                for j in i + 1..<k {
+                    if values[at] > 0.0 { votes[i] = votes[i] + 1.0 } else { votes[j] = votes[j] + 1.0 }
+                    at += 1
+                }
+            }
+            var best = 0
+            for c in 1..<k {
+                if votes[c] > votes[best] {
+                    best = c
+                }
+            }
+            out.add(f64(classes[best]))
+        }
+        return tensor(out, [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// Support vector regression: errors below `epsilon` cost nothing, larger
+// ones `C` times what they exceed it by.
+pub class SVR(pub C: Positive = 1.0, pub epsilon: Penalty = 0.1, pub kernel: Kernel = Kernel.Rbf, pub gamma: f64? = null, pub degree: Int = 3, pub coef0: f64 = 0.0, pub tolerance: f64 = 1e-3, pub maxIter: Int = -1) : Estimator {
+    let inner = OneSided("SVR")
+    pub get support: List<Int> = inner.support
+    pub get supportVectors: Tensor<f64> = tensor(inner.vectors, [inner.support.count, inner.d])
+    // The weight of each support vector.
+    pub get dualCoef: List<f64> = inner.weights
+    pub get intercept: f64 = inner.intercept
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "SVR")
+        let t = targets(y, n, "SVR")
+        let measure = KernelOf(kernel, gammaFor(gamma, v, d), degree, coef0)
+        var at = allRows(n)
+        at.addAll(allRows(n))
+        var p = t.map { epsilon - it }
+        p.addAll(t.map { epsilon + it })
+        var signs = repeatedF(1.0, n)
+        signs.addAll(repeatedF(-1.0, n))
+        let s = solvePairs(KernelRows(v, n, d, measure), at, p, signs, repeatedF(0.0, 2 * n), repeatedF(C, 2 * n), tolerance, maxIter)
+        var weights: List<f64> = []
+        for i in 0..<n {
+            weights.add(s.alpha[i] - s.alpha[i + n])
+        }
+        inner.keep(v, n, d, measure, weights, -s.rho)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = inner.values(x)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// Finds samples unlike those it was fitted on: `predict` gives 1 for the
+// usual ones and -1 for the others. `nu` bounds the share of the fitted
+// samples left outside.
+pub class OneClassSVM(pub nu: Share = 0.5, pub kernel: Kernel = Kernel.Rbf, pub gamma: f64? = null, pub degree: Int = 3, pub coef0: f64 = 0.0, pub tolerance: f64 = 1e-3, pub maxIter: Int = -1) {
+    let inner = OneSided("OneClassSVM")
+    pub get support: List<Int> = inner.support
+    pub get intercept: f64 = inner.intercept
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "OneClassSVM")
+        let measure = KernelOf(kernel, gammaFor(gamma, v, d), degree, coef0)
+        let whole = nu * f64(n)
+        var start = repeatedF(0.0, n)
+        for i in 0..<n {
+            start[i] = within(whole - f64(i), 0.0, 1.0)
+        }
+        let s = solvePairs(KernelRows(v, n, d, measure), allRows(n), repeatedF(0.0, n), repeatedF(1.0, n), start, repeatedF(1.0, n), tolerance, maxIter)
+        inner.keep(v, n, d, measure, s.alpha, -s.rho)
+    }
+
+    // Above 0 for the usual samples.
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = inner.values(x)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = decisionFunction(x).map({ if it > 0.0 { 1.0 } else { -1.0 } })
+}
+
+// The support vectors of a machine with one output, and its values.
+internal class OneSided(let what: String) {
+    internal var support: List<Int> = []
+    internal var vectors: List<f64> = []
+    internal var weights: List<f64> = []
+    internal var intercept: f64 = 0.0
+    internal var d = 0
+    var fitted = false
+    var measure: KernelOf = KernelOf(Kernel.Linear, 1.0, 1, 0.0)
+
+    internal fun keep(v: List<f64>, n: Int, features: Int, kernel: KernelOf, all: List<f64>, b: f64) {
+        support = []
+        vectors = []
+        weights = []
+        for i in 0..<n {
+            if all[i] != 0.0 {
+                support.add(i)
+                weights.add(all[i])
+                vectors.addAll(v.slice(i * features, i * features + features))
+            }
+        }
+        d = features
+        measure = kernel
+        intercept = b
+        fitted = true
+    }
+
+    internal fun values(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, what)
+        if not fitted or features != d {
+            fail("${what}: fitted on ${d} features, given ${features}; call fit first")
+        }
+        var out: List<f64> = []
+        for r in 0..<n {
+            var s = intercept
+            for q in 0..<support.count {
+                s += weights[q] * measure.of(v, r, vectors, q, d)
+            }
+            out.add(s)
+        }
+        return tensor(out, [n])
+    }
+}
+
+// What a linear classifier pays for a sample on the wrong side of its
+// margin.
+pub enum MarginLoss {
+    // The distance to the margin.
+    Hinge
+    // Its square.
+    SquaredHinge
+}
+
+// A linear support vector classifier, one fit per class against the
+// others. The intercept is penalized with the weights, as scikit-learn's
+// `LinearSVC`. Quicker than `SVC(kernel = Kernel.Linear)` on many samples.
+pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.SquaredHinge, pub fitIntercept: Bool = true, pub balanced: Bool = false, pub maxIter: Int = 1000, pub tolerance: f64 = 1e-4, pub seed: Int = 0) : Scored {
+    pub var classes: List<Int> = []
+    // `[classes, features]`, or `[1, features]` for two classes.
+    pub var coef: Tensor<f64> = tensor([], [0, 0])
+    pub var intercept: Tensor<f64> = tensor([], [0])
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { fitSparse(sparse(x), y) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) {
+        let (n, d) = (x.rows, x.columns)
+        let labels = labelsOf(y, n, "LinearSVC")
+        classes = severalClasses(labels, "LinearSVC")
+        var costs = repeatedF(C, n)
+        if balanced {
+            var counts: Map<Int, Int> = [:]
+            for l in labels {
+                counts[l] = (counts[l] ?? 0) + 1
+            }
+            costs = labels.map { C * f64(n) / (f64(classes.count) * f64(counts[it] ?? 1)) }
+        }
+        var w: List<f64> = []
+        var b: List<f64> = []
+        for cl in againstTheRest(classes) {
+            let signs = labels.map { if it == cl { 1.0 } else { -1.0 } }
+            let fitted = marginDescent(x, signs, costs)
+            w.addAll(fitted.slice(0, d))
+            b.add(fitted[d])
+        }
+        coef = tensor(w, [b.count, d])
+        intercept = tensor(b, [b.count])
+    }
+
+    fun marginDescent(x: Sparse, y: List<f64>, costs: List<f64>): List<f64> {
+        let (n, d) = (x.rows, x.columns)
+        let squared = loss == MarginLoss.SquaredHinge
+        let bias = if fitIntercept { 1.0 } else { 0.0 }
+        var w = repeatedF(0.0, d + 1)
+        var a = repeatedF(0.0, n)
+        var norms: List<f64> = []
+        for i in 0..<n {
+            var s = bias
+            for p in x.starts[i]..<x.starts[i + 1] {
+                s += x.values[p] * x.values[p]
+            }
+            norms.add(s)
+        }
+        var random = Random(seed = seed)
+        for _ in 0..<maxIter {
+            var high = -1.0e308
+            var low = 1.0e308
+            for i in random.permutation(n) {
+                let extra = if squared { 0.5 / costs[i] } else { 0.0 }
+                let s = w[d] * bias + x.dotRow(i, w)
+                let g = y[i] * s - 1.0 + extra * a[i]
+                var pg = g
+                if a[i] == 0.0 {
+                    pg = smaller(g, 0.0)
+                } else if not squared and a[i] >= costs[i] {
+                    pg = larger(g, 0.0)
+                }
+                high = larger(high, pg)
+                low = smaller(low, pg)
+                if pg != 0.0 and norms[i] + extra > 0.0 {
+                    let old = a[i]
+                    var next = larger(old - g / (norms[i] + extra), 0.0)
+                    if not squared {
+                        next = smaller(next, costs[i])
+                    }
+                    a[i] = next
+                    let move = (next - old) * y[i]
+                    for p in x.starts[i]..<x.starts[i + 1] {
+                        w[x.indices[p]] = w[x.indices[p]] + move * x.values[p]
+                    }
+                    w[d] = w[d] + move * bias
+                }
+            }
+            if high - low <= tolerance {
+                break
+            }
+        }
+        return w
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef, intercept, "LinearSVC")
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+
+    pub override fun marginsSparse(x: Sparse): Tensor<f64>? = sparseScores(x, coef, intercept.toList(), "LinearSVC")
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = highestScore(sparseScores(x, coef, intercept.toList(), "LinearSVC"), classes)
+}
+
+// Linear support vector regression: errors below `epsilon` cost nothing.
+// The intercept is penalized with the weights, as scikit-learn's
+// `LinearSVR`.
+pub class LinearSVR(pub C: Positive = 1.0, pub epsilon: Penalty = 0.0, pub fitIntercept: Bool = true, pub maxIter: Int = 1000, pub tolerance: f64 = 1e-4, pub seed: Int = 0) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "LinearSVR")
+        let t = targets(y, n, "LinearSVR")
+        let bias = if fitIntercept { 1.0 } else { 0.0 }
+        var w = repeatedF(0.0, d + 1)
+        var b = repeatedF(0.0, n)
+        var norms: List<f64> = []
+        for i in 0..<n {
+            var s = bias
+            for j in 0..<d {
+                s += v[i * d + j] * v[i * d + j]
+            }
+            norms.add(s)
+        }
+        var random = Random(seed = seed)
+        var first = -1.0
+        for _ in 0..<maxIter {
+            var broken = 0.0
+            for i in random.permutation(n) {
+                if norms[i] == 0.0 {
+                    continue
+                }
+                var g = w[d] * bias - t[i]
+                for j in 0..<d {
+                    g += v[i * d + j] * w[j]
+                }
+                let up = g + epsilon
+                let down = g - epsilon
+                // How far this sample is from its optimality condition.
+                broken += if b[i] == 0.0 {
+                    if up < 0.0 { -up } else if down > 0.0 { down } else { 0.0 }
+                } else if b[i] >= C {
+                    larger(up, 0.0)
+                } else if b[i] <= -C {
+                    larger(-down, 0.0)
+                } else if b[i] > 0.0 {
+                    up.abs()
+                } else {
+                    down.abs()
+                }
+                let h = norms[i]
+                let move = if up < h * b[i] { -up / h } else if down > h * b[i] { -down / h } else { -b[i] }
+                let next = within(b[i] + move, -C, C)
+                let change = next - b[i]
+                if change != 0.0 {
+                    b[i] = next
+                    for j in 0..<d {
+                        w[j] = w[j] + change * v[i * d + j]
+                    }
+                    w[d] = w[d] + change * bias
+                }
+            }
+            if first < 0.0 {
+                first = broken
+            }
+            if broken <= tolerance * first {
+                break
+            }
+        }
+        coef = tensor(w.slice(0, d), [d])
+        intercept = w[d]
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "LinearSVR")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}

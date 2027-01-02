@@ -1,0 +1,43 @@
+CountVectorizer ok
+true
+CountVectorizer, pairs ok
+true
+CountVectorizer, letters ok
+true
+CountVectorizer, within words ok
+true
+TfidfVectorizer ok
+true
+TfidfVectorizer, other rules ok
+true
+HashingVectorizer ok
+[1, 2, 0, 0]
+[3, 1.5, 4, 0]
+[age, height]
+[8, 39] 59 true
+Sparse, samples picked ok
+MultinomialNB ok
+MultinomialNB, dense ok
+true
+ComplementNB ok
+ComplementNB, dense ok
+true
+BernoulliNB ok
+BernoulliNB, dense ok
+true
+LogisticRegression ok
+LogisticRegression, dense ok
+true
+LogisticRegression, balanced ok
+LogisticRegression, balanced, dense ok
+true
+LinearSVC ok
+TruncatedSVD ok
+TruncatedSVD, shares ok
+TruncatedSVD, dense ok
+1 [0, 1]
+[0, 1]
+LogisticRegression, L1 ok
+LogisticRegression, L1, intercept ok
+true
+LogisticRegression, elastic net ok

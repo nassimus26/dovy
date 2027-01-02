@@ -1,0 +1,62 @@
+MinMaxScaler ok
+MinMaxScaler, back ok
+MaxAbsScaler ok
+MaxAbsScaler, back ok
+RobustScaler ok
+RobustScaler, back ok
+RobustScaler, other quantiles ok
+Normalizer, L1 ok
+Normalizer, L2 ok
+Normalizer, max ok
+PolynomialFeatures ok
+PolynomialFeatures, products only ok
+KBinsDiscretizer, uniform ok
+KBinsDiscretizer, quantile ok
+KBinsDiscretizer, k-means ok
+KBinsDiscretizer, one-hot ok
+QuantileTransformer ok
+QuantileTransformer, back ok
+QuantileTransformer, normal ok
+QuantileTransformer, normal, back ok
+PowerTransformer ok
+PowerTransformer, powers ok
+PowerTransformer, back ok
+PowerTransformer, Box-Cox ok
+PowerTransformer, Box-Cox, powers ok
+PowerTransformer, Box-Cox, back ok
+SimpleImputer, and where ok
+SimpleImputer, median ok
+[1, 2, 2, 2]
+[1, -1, 2, -1, 2, -1, -1, -1]
+KNNImputer ok
+KNNImputer, weighted ok
+ColumnTransformer ok
+[24, 1]
+[0.5, -1, 0, 1, -2, 1]
+[0, 1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1]
+true
+[1, 0, 0, 0]
+[0, 0, 0, 1, 1, 0, 0, 0, 1]
+[1, 2, 0, 0, 1, 1]
+[-1, 2]
+[[blue, medium]]
+[1, 0, 1]
+[yes, no]
+[0, 0, 1, 1, 0, 0, 0, 1, 0]
+[2]
+[1, 0, 1, 0, 1, 0, 0, 0, 0]
+[[a, c], []]
+fClassif ok
+fClassif, p-values ok
+chi2 ok
+chi2, p-values ok
+fRegression ok
+fRegression, p-values ok
+mutualInfoClassif ok
+mutualInfoRegression ok
+SelectKBest true [24, 2]
+SelectPercentile true
+RFE true
+SelectFromModel true
+[1, 2]
+Pipeline true

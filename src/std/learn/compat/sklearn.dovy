@@ -12,31 +12,111 @@
 // differently each time; here the seed is 0, so a run can be repeated.
 
 import learn
-import learn.{Estimator, Transformer}
+import learn.{Clusterer, Estimator, Probabilistic, Scored, Splitter, TextVectorizer, Transformer}
 import tensor.Tensor
 
-// ------------------------------------------------------- linear_model
+// ---------------------------------------------------------- linear_model
 
-pub class LinearRegression(pub fitIntercept: Bool = true) : Estimator {
+pub class LinearRegression(pub fitIntercept: Bool = true) : Estimator by model {
     let model = learn.LinearRegression(fitIntercept)
-
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
 
     pub get coef_: Tensor<f64> = model.coef
     pub get intercept_: f64 = model.intercept
 }
 
-pub class Ridge(pub alpha: f64 = 1.0, pub fitIntercept: Bool = true) : Estimator {
+pub class Ridge(pub alpha: f64 = 1.0, pub fitIntercept: Bool = true) : Estimator by model {
     let model = learn.Ridge(alpha, fitIntercept)
-
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
 
     pub get coef_: Tensor<f64> = model.coef
     pub get intercept_: f64 = model.intercept
+}
+
+pub class RidgeCV(
+    pub alphas: List<f64> = [0.1, 1.0, 10.0],
+    pub fitIntercept: Bool = true,
+) : Estimator by model {
+    let model = learn.RidgeCV(alphas, fitIntercept)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get alpha_: f64 = model.alpha
+}
+
+pub class RidgeClassifier(
+    pub alpha: f64 = 1.0,
+    pub fitIntercept: Bool = true,
+) : Scored by model {
+    let model = learn.RidgeClassifier(alpha, fitIntercept)
+
+    pub get classes_: List<Int> = model.classes
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+}
+
+pub class Lasso(
+    pub alpha: f64 = 1.0,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.Lasso(alpha, fitIntercept, maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get nIter_: Int = model.iterations
+}
+
+pub class LassoCV(
+    pub alphas: List<f64> = [],
+    pub nAlphas: Int = 100,
+    pub cv: Int = 5,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.LassoCV(alphas, nAlphas, learn.KFold(cv), fitIntercept, maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get alpha_: f64 = model.alpha
+}
+
+pub class ElasticNet(
+    pub alpha: f64 = 1.0,
+    pub l1Ratio: f64 = 0.5,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.ElasticNet(alpha, l1Ratio, fitIntercept, maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get nIter_: Int = model.iterations
+}
+
+pub class ElasticNetCV(
+    pub l1Ratio: f64 = 0.5,
+    pub alphas: List<f64> = [],
+    pub nAlphas: Int = 100,
+    pub cv: Int = 5,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.ElasticNetCV(
+        l1Ratio,
+        alphas,
+        nAlphas,
+        learn.KFold(cv),
+        fitIntercept,
+        maxIter,
+        tol,
+    )
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get alpha_: f64 = model.alpha
 }
 
 // `C` is the inverse of the penalty's strength, as in scikit-learn.
@@ -44,36 +124,526 @@ pub class LogisticRegression(
     pub C: f64 = 1.0,
     pub maxIter: Int = 100,
     pub tol: f64 = 1e-4,
-) : Estimator {
-    let model = learn.LogisticRegression(1.0 / C, maxIter, tol)
+    pub l1Ratio: f64 = 0.0,
+    pub classWeight: String? = null,
+) : Probabilistic by model {
+    let model = learn.LogisticRegression(
+        1.0 / C,
+        maxIter,
+        tol,
+        l1Ratio,
+        isBalanced(classWeight),
+    )
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+    pub get classes_: List<Int> = model.classes
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+    pub get nIter_: Int = model.iterations
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class SGDClassifier(
+    pub loss: String = "hinge",
+    pub penalty: String? = "l2",
+    pub alpha: f64 = 1e-4,
+    pub l1Ratio: f64 = 0.15,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-3,
+    pub shuffle: Bool = true,
+    pub randomState: Int = 0,
+    pub learningRate: String = "optimal",
+    pub eta0: f64 = 0.01,
+    pub powerT: f64 = 0.5,
+    pub nIterNoChange: Int = 5,
+    pub classWeight: String? = null,
+    pub average: Bool = false,
+) : Scored by model {
+    let model = learn.SGDClassifier(
+        sgdLoss(loss),
+        if penalty == null { 0.0 } else { alpha },
+        l1Share(penalty, l1Ratio),
+        fitIntercept,
+        maxIter,
+        tol,
+        nIterNoChange,
+        sgdRate(learningRate, eta0, powerT),
+        shuffle,
+        isBalanced(classWeight),
+        average,
+        randomState,
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+    pub get nIter_: Int = model.iterations
+    // Under `log_loss` and `modified_huber` only.
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> =
+        (model.chances(x) ?? fail("SGDClassifier: no probabilities under the loss ${loss}")).values
+}
+
+pub class SGDRegressor(
+    pub loss: String = "squared_error",
+    pub penalty: String? = "l2",
+    pub alpha: f64 = 1e-4,
+    pub l1Ratio: f64 = 0.15,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-3,
+    pub shuffle: Bool = true,
+    pub epsilon: f64 = 0.1,
+    pub randomState: Int = 0,
+    pub learningRate: String = "invscaling",
+    pub eta0: f64 = 0.01,
+    pub powerT: f64 = 0.25,
+    pub nIterNoChange: Int = 5,
+    pub average: Bool = false,
+) : Estimator by model {
+    let model = learn.SGDRegressor(
+        sgdRegressionLoss(loss, epsilon),
+        if penalty == null { 0.0 } else { alpha },
+        l1Share(penalty, l1Ratio),
+        fitIntercept,
+        maxIter,
+        tol,
+        nIterNoChange,
+        sgdRate(learningRate, eta0, powerT),
+        shuffle,
+        average,
+        randomState,
+    )
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get nIter_: Int = model.iterations
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class Perceptron(
+    pub maxIter: Int = 1000,
+    pub tol: f64 = 1e-3,
+    pub shuffle: Bool = true,
+    pub eta0: f64 = 1.0,
+    pub randomState: Int = 0,
+) : Scored by model {
+    let model = learn.Perceptron(maxIter, tol, shuffle, eta0, randomState)
 
     pub get classes_: List<Int> = model.classes
     pub get coef_: Tensor<f64> = model.coef
     pub get intercept_: Tensor<f64> = model.intercept
 }
 
-// --------------------------------------------------- tree and ensemble
+pub class HuberRegressor(
+    pub epsilon: f64 = 1.35,
+    pub maxIter: Int = 100,
+    pub alpha: f64 = 1e-4,
+    pub tol: f64 = 1e-5,
+) : Estimator by model {
+    let model = learn.HuberRegressor(epsilon, alpha, maxIter, tol)
 
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get scale_: f64 = model.scale
+}
+
+pub class PoissonRegressor(
+    pub alpha: f64 = 1.0,
+    pub maxIter: Int = 100,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.PoissonRegressor(alpha, maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class GammaRegressor(
+    pub alpha: f64 = 1.0,
+    pub maxIter: Int = 100,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.GammaRegressor(alpha, maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class TweedieRegressor(
+    pub power: f64 = 0.0,
+    pub alpha: f64 = 1.0,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 100,
+    pub tol: f64 = 1e-4,
+) : Estimator by model {
+    let model = learn.TweedieRegressor(power, alpha, fitIntercept, maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class BayesianRidge(pub maxIter: Int = 300, pub tol: f64 = 1e-3) : Estimator by model {
+    let model = learn.BayesianRidge(maxIter, tol)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+    pub get alpha_: f64 = model.noisePrecision
+    pub get lambda_: f64 = model.weightPrecision
+    pub get sigma_: Tensor<f64> = model.sigma
+}
+
+pub class RANSACRegressor(
+    pub estimator: () -> any Estimator = { learn.LinearRegression() },
+    pub minSamples: Int? = null,
+    pub residualThreshold: f64? = null,
+    pub maxTrials: Int = 100,
+    pub randomState: Int = 0,
+) : Estimator by model {
+    let model = learn.RANSACRegressor(
+        estimator,
+        minSamples,
+        residualThreshold,
+        maxTrials,
+        randomState,
+    )
+
+    // The samples that agree with the model.
+    pub get inliers_: List<Int> = model.inliers
+}
+
+// ----------------------------------------------------- svm, kernel_ridge
+
+// `gamma` left out is scikit-learn's "scale".
+pub class SVC(
+    pub C: f64 = 1.0,
+    pub kernel: String = "rbf",
+    pub degree: Int = 3,
+    pub gamma: f64? = null,
+    pub coef0: f64 = 0.0,
+    pub tol: f64 = 1e-3,
+    pub classWeight: String? = null,
+    pub maxIter: Int = -1,
+) : Scored by model {
+    let model = learn.SVC(
+        C,
+        kernelOf(kernel),
+        gamma,
+        degree,
+        coef0,
+        isBalanced(classWeight),
+        tol,
+        maxIter,
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get support_: List<Int> = model.support
+    pub get supportVectors_: Tensor<f64> = model.supportVectors
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+}
+
+pub class SVR(
+    pub kernel: String = "rbf",
+    pub degree: Int = 3,
+    pub gamma: f64? = null,
+    pub coef0: f64 = 0.0,
+    pub tol: f64 = 1e-3,
+    pub C: f64 = 1.0,
+    pub epsilon: f64 = 0.1,
+    pub maxIter: Int = -1,
+) : Estimator by model {
+    let model = learn.SVR(C, epsilon, kernelOf(kernel), gamma, degree, coef0, tol, maxIter)
+
+    pub get support_: List<Int> = model.support
+    pub get supportVectors_: Tensor<f64> = model.supportVectors
+    pub get dualCoef_: List<f64> = model.dualCoef
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class LinearSVC(
+    pub C: f64 = 1.0,
+    pub loss: String = "squared_hinge",
+    pub tol: f64 = 1e-4,
+    pub fitIntercept: Bool = true,
+    pub classWeight: String? = null,
+    pub maxIter: Int = 1000,
+    pub randomState: Int = 0,
+) : Scored by model {
+    let model = learn.LinearSVC(
+        C,
+        if loss == "hinge" { learn.MarginLoss.Hinge } else { learn.MarginLoss.SquaredHinge },
+        fitIntercept,
+        isBalanced(classWeight),
+        maxIter,
+        tol,
+        randomState,
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+}
+
+pub class LinearSVR(
+    pub epsilon: f64 = 0.0,
+    pub tol: f64 = 1e-4,
+    pub C: f64 = 1.0,
+    pub fitIntercept: Bool = true,
+    pub maxIter: Int = 1000,
+    pub randomState: Int = 0,
+) : Estimator by model {
+    let model = learn.LinearSVR(C, epsilon, fitIntercept, maxIter, tol, randomState)
+
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: f64 = model.intercept
+}
+
+pub class OneClassSVM(
+    pub kernel: String = "rbf",
+    pub degree: Int = 3,
+    pub gamma: f64? = null,
+    pub coef0: f64 = 0.0,
+    pub tol: f64 = 1e-3,
+    pub nu: f64 = 0.5,
+    pub maxIter: Int = -1,
+) {
+    let model = learn.OneClassSVM(nu, kernelOf(kernel), gamma, degree, coef0, tol, maxIter)
+
+    pub get support_: List<Int> = model.support
+    pub get intercept_: f64 = model.intercept
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class KernelRidge(
+    pub alpha: f64 = 1.0,
+    pub kernel: String = "linear",
+    pub gamma: f64? = null,
+    pub degree: Int = 3,
+    pub coef0: f64 = 1.0,
+) : Estimator by model {
+    let model = learn.KernelRidge(alpha, kernelOf(kernel), gamma, degree, coef0)
+
+    pub get dualCoef_: List<f64> = model.dualCoef
+}
+
+// ------------------------------------------------------------- neighbors
+
+pub class KNeighborsClassifier(
+    pub nNeighbors: Int = 5,
+    pub weights: String = "uniform",
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+) : Probabilistic by model {
+    let model = learn.KNeighborsClassifier(nNeighbors, weightsOf(weights), metricOf(metric, p))
+
+    pub get classes_: List<Int> = model.classes
+}
+
+pub class KNeighborsRegressor(
+    pub nNeighbors: Int = 5,
+    pub weights: String = "uniform",
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+) : Estimator by model {
+    let model = learn.KNeighborsRegressor(nNeighbors, weightsOf(weights), metricOf(metric, p))
+}
+
+pub class RadiusNeighborsClassifier(
+    pub radius: f64 = 1.0,
+    pub weights: String = "uniform",
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+) : Probabilistic by model {
+    let model = learn.RadiusNeighborsClassifier(
+        radius,
+        weightsOf(weights),
+        metricOf(metric, p),
+    )
+
+    pub get classes_: List<Int> = model.classes
+}
+
+pub class RadiusNeighborsRegressor(
+    pub radius: f64 = 1.0,
+    pub weights: String = "uniform",
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+) : Estimator by model {
+    let model = learn.RadiusNeighborsRegressor(radius, weightsOf(weights), metricOf(metric, p))
+}
+
+pub class NearestCentroid : Estimator by model {
+    let model = learn.NearestCentroid()
+
+    pub get classes_: List<Int> = model.classes
+    pub get centroids_: Tensor<f64> = model.centroids
+}
+
+pub class NearestNeighbors(
+    pub nNeighbors: Int = 5,
+    pub radius: f64 = 1.0,
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+) {
+    let model = learn.NearestNeighbors(nNeighbors, radius, metricOf(metric, p))
+
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    // The distances of the nearest samples to each row, and their numbers.
+    pub fun kneighbors(x: Tensor<f64>, nNeighbors: Int? = null): (Tensor<f64>, Tensor<Int>) = model.kneighbors(x, nNeighbors)
+    pub fun radiusNeighbors(x: Tensor<f64>): (List<List<f64>>, List<List<Int>>) = model.radiusNeighbors(x)
+}
+
+pub class LocalOutlierFactor(
+    pub nNeighbors: Int = 20,
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+    pub contamination: f64? = null,
+) {
+    let model = learn.LocalOutlierFactor(nNeighbors, metricOf(metric, p), contamination)
+
+    pub get negativeOutlierFactor_: List<f64> = model.negativeOutlierFactor
+    pub get offset_: f64 = model.offset
+    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> = model.fitPredict(x)
+}
+
+// The Gaussian kernel.
+pub class KernelDensity(pub bandwidth: f64 = 1.0) {
+    let model = learn.KernelDensity(bandwidth)
+
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    pub fun scoreSamples(x: Tensor<f64>): Tensor<f64> = model.scoreSamples(x)
+}
+
+// ----------------------------- naive_bayes, discriminant_analysis, dummy
+
+pub class GaussianNB(pub varSmoothing: f64 = 1e-9) : Probabilistic by model {
+    let model = learn.GaussianNB(varSmoothing)
+
+    pub get classes_: List<Int> = model.classes
+    pub get theta_: Tensor<f64> = model.theta
+    pub get var_: Tensor<f64> = model.variance
+    pub get classPrior_: List<f64> = model.classPrior
+}
+
+pub class MultinomialNB(
+    pub alpha: f64 = 1.0,
+    pub fitPrior: Bool = true,
+) : Probabilistic by model {
+    let model = learn.MultinomialNB(alpha, fitPrior)
+
+    pub get classes_: List<Int> = model.classes
+    pub get featureLogProb_: Tensor<f64> = model.featureLogProb
+    pub get classLogPrior_: List<f64> = model.classLogPrior
+}
+
+pub class ComplementNB(pub alpha: f64 = 1.0, pub norm: Bool = false) : Probabilistic by model {
+    let model = learn.ComplementNB(alpha, norm)
+
+    pub get classes_: List<Int> = model.classes
+    pub get featureLogProb_: Tensor<f64> = model.featureLogProb
+}
+
+pub class BernoulliNB(
+    pub alpha: f64 = 1.0,
+    pub binarize: f64 = 0.0,
+    pub fitPrior: Bool = true,
+) : Probabilistic by model {
+    let model = learn.BernoulliNB(alpha, binarize, fitPrior)
+
+    pub get classes_: List<Int> = model.classes
+    pub get featureLogProb_: Tensor<f64> = model.featureLogProb
+    pub get classLogPrior_: List<f64> = model.classLogPrior
+}
+
+pub class CategoricalNB(
+    pub alpha: f64 = 1.0,
+    pub fitPrior: Bool = true,
+) : Probabilistic by model {
+    let model = learn.CategoricalNB(alpha, fitPrior)
+
+    pub get classes_: List<Int> = model.classes
+    pub get classLogPrior_: List<f64> = model.classLogPrior
+}
+
+pub class LinearDiscriminantAnalysis(
+    pub priors: List<f64> = [],
+    pub nComponents: Int? = null,
+    pub tol: f64 = 1e-4,
+) : Probabilistic by model {
+    let model = learn.LinearDiscriminantAnalysis(nComponents, priors, tol)
+
+    pub get classes_: List<Int> = model.classes
+    pub get coef_: Tensor<f64> = model.coef
+    pub get intercept_: Tensor<f64> = model.intercept
+    pub get means_: Tensor<f64> = model.means
+    pub get explainedVarianceRatio_: List<f64> = model.explainedVarianceRatio
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+    pub fun transform(x: Tensor<f64>): Tensor<f64> = model.transform(x)
+    pub fun fitTransform(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> = model.fitTransform(x, y)
+}
+
+pub class QuadraticDiscriminantAnalysis(
+    pub priors: List<f64> = [],
+    pub regParam: f64 = 0.0,
+    pub tol: f64 = 1e-4,
+) : Probabilistic by model {
+    let model = learn.QuadraticDiscriminantAnalysis(priors, regParam, tol)
+
+    pub get classes_: List<Int> = model.classes
+    pub get means_: Tensor<f64> = model.means
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class DummyClassifier(
+    pub strategy: String = "prior",
+    pub constant: Int = 0,
+    pub randomState: Int = 0,
+) : Probabilistic by model {
+    let model = learn.DummyClassifier(guessOf(strategy, constant), randomState)
+
+    pub get classes_: List<Int> = model.classes
+    pub get classPrior_: List<f64> = model.classPrior
+}
+
+pub class DummyRegressor(
+    pub strategy: String = "mean",
+    pub quantile: f64 = 0.5,
+) : Estimator by model {
+    let model = learn.DummyRegressor(
+        if strategy == "mean" { null } else if strategy == "median" { 0.5 } else { quantile },
+    )
+
+    pub get constant_: f64 = model.constant
+}
+
+// -------------------------------------------------------- tree, ensemble
+
+// `maxFeatures` is a number of features, in all the trees; 0 is
+// scikit-learn's default.
 pub class DecisionTreeClassifier(
     pub maxDepth: Int? = null,
     pub minSamplesSplit: Int = 2,
     pub minSamplesLeaf: Int = 1,
     pub randomState: Int = 0,
-) : Estimator {
-    let model =
-        learn.DecisionTreeClassifier(maxDepth, minSamplesSplit, minSamplesLeaf, seed = randomState)
-
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+    pub maxFeatures: Int = 0,
+    pub criterion: String = "gini",
+    pub classWeight: String? = null,
+    pub minImpurityDecrease: f64 = 0.0,
+) : Probabilistic by model {
+    let model = learn.DecisionTreeClassifier(
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        maxFeatures,
+        randomState,
+        criterionOf(criterion),
+        isBalanced(classWeight),
+        minImpurityDecrease,
+    )
 
     pub get classes_: List<Int> = model.classes
+    pub get featureImportances_: List<f64> = model.featureImportances
 }
 
 pub class DecisionTreeRegressor(
@@ -81,13 +651,19 @@ pub class DecisionTreeRegressor(
     pub minSamplesSplit: Int = 2,
     pub minSamplesLeaf: Int = 1,
     pub randomState: Int = 0,
-) : Estimator {
-    let model =
-        learn.DecisionTreeRegressor(maxDepth, minSamplesSplit, minSamplesLeaf, seed = randomState)
+    pub maxFeatures: Int = 0,
+    pub minImpurityDecrease: f64 = 0.0,
+) : Estimator by model {
+    let model = learn.DecisionTreeRegressor(
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        maxFeatures,
+        randomState,
+        minImpurityDecrease,
+    )
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+    pub get featureImportances_: List<f64> = model.featureImportances
 }
 
 pub class RandomForestClassifier(
@@ -97,22 +673,24 @@ pub class RandomForestClassifier(
     pub minSamplesLeaf: Int = 1,
     pub bootstrap: Bool = true,
     pub randomState: Int = 0,
-) : Estimator {
+    pub maxFeatures: Int = 0,
+    pub criterion: String = "gini",
+    pub classWeight: String? = null,
+) : Probabilistic by model {
     let model = learn.RandomForestClassifier(
         nEstimators,
         maxDepth,
         minSamplesSplit,
         minSamplesLeaf,
-        bootstrap = bootstrap,
-        seed = randomState,
+        maxFeatures,
+        bootstrap,
+        randomState,
+        criterionOf(criterion),
+        isBalanced(classWeight),
     )
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
-
     pub get classes_: List<Int> = model.classes
+    pub get featureImportances_: List<f64> = model.featureImportances
 }
 
 pub class RandomForestRegressor(
@@ -122,22 +700,419 @@ pub class RandomForestRegressor(
     pub minSamplesLeaf: Int = 1,
     pub bootstrap: Bool = true,
     pub randomState: Int = 0,
-) : Estimator {
+    pub maxFeatures: Int = 0,
+) : Estimator by model {
     let model = learn.RandomForestRegressor(
         nEstimators,
         maxDepth,
         minSamplesSplit,
         minSamplesLeaf,
-        bootstrap = bootstrap,
-        seed = randomState,
+        maxFeatures,
+        bootstrap,
+        randomState,
     )
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+    pub get featureImportances_: List<f64> = model.featureImportances
 }
 
-// ------------------------------------------------------------- cluster
+pub class ExtraTreesClassifier(
+    pub nEstimators: Int = 100,
+    pub maxDepth: Int? = null,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub bootstrap: Bool = false,
+    pub randomState: Int = 0,
+    pub maxFeatures: Int = 0,
+    pub criterion: String = "gini",
+    pub classWeight: String? = null,
+) : Probabilistic by model {
+    let model = learn.ExtraTreesClassifier(
+        nEstimators,
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        maxFeatures,
+        bootstrap,
+        randomState,
+        criterionOf(criterion),
+        isBalanced(classWeight),
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get featureImportances_: List<f64> = model.featureImportances
+}
+
+pub class ExtraTreesRegressor(
+    pub nEstimators: Int = 100,
+    pub maxDepth: Int? = null,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub bootstrap: Bool = false,
+    pub randomState: Int = 0,
+    pub maxFeatures: Int = 0,
+) : Estimator by model {
+    let model = learn.ExtraTreesRegressor(
+        nEstimators,
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        maxFeatures,
+        bootstrap,
+        randomState,
+    )
+
+    pub get featureImportances_: List<f64> = model.featureImportances
+}
+
+pub class GradientBoostingClassifier(
+    pub learningRate: f64 = 0.1,
+    pub nEstimators: Int = 100,
+    pub subsample: f64 = 1.0,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub maxDepth: Int? = 3,
+    pub randomState: Int = 0,
+    pub maxFeatures: Int = 0,
+) : Probabilistic by model {
+    let model = learn.GradientBoostingClassifier(
+        nEstimators,
+        learningRate,
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        subsample,
+        maxFeatures,
+        randomState,
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get featureImportances_: List<f64> = model.featureImportances
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class GradientBoostingRegressor(
+    pub loss: String = "squared_error",
+    pub learningRate: f64 = 0.1,
+    pub nEstimators: Int = 100,
+    pub subsample: f64 = 1.0,
+    pub minSamplesSplit: Int = 2,
+    pub minSamplesLeaf: Int = 1,
+    pub maxDepth: Int? = 3,
+    pub randomState: Int = 0,
+    pub maxFeatures: Int = 0,
+    pub alpha: f64 = 0.9,
+) : Estimator by model {
+    let model = learn.GradientBoostingRegressor(
+        nEstimators,
+        learningRate,
+        maxDepth,
+        minSamplesSplit,
+        minSamplesLeaf,
+        subsample,
+        maxFeatures,
+        regressionLoss(loss, alpha),
+        randomState,
+    )
+
+    pub get trainScore_: List<f64> = model.trainScore
+    pub get featureImportances_: List<f64> = model.featureImportances
+}
+
+pub class HistGradientBoostingClassifier(
+    pub learningRate: f64 = 0.1,
+    pub maxIter: Int = 100,
+    pub maxLeafNodes: Int = 31,
+    pub maxDepth: Int? = null,
+    pub minSamplesLeaf: Int = 20,
+    pub l2Regularization: f64 = 0.0,
+    pub earlyStopping: Bool? = null,
+    pub nIterNoChange: Int = 10,
+    pub tol: f64 = 1e-7,
+    pub randomState: Int = 0,
+) : Probabilistic by model {
+    let model = learn.HistGradientBoostingClassifier(
+        maxIter,
+        learningRate,
+        maxLeafNodes,
+        maxDepth,
+        minSamplesLeaf,
+        l2Regularization,
+        earlyStopping,
+        nIterNoChange,
+        tol,
+        randomState,
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get nIter_: Int = model.iterations
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class HistGradientBoostingRegressor(
+    pub learningRate: f64 = 0.1,
+    pub maxIter: Int = 100,
+    pub maxLeafNodes: Int = 31,
+    pub maxDepth: Int? = null,
+    pub minSamplesLeaf: Int = 20,
+    pub l2Regularization: f64 = 0.0,
+    pub earlyStopping: Bool? = null,
+    pub nIterNoChange: Int = 10,
+    pub tol: f64 = 1e-7,
+    pub randomState: Int = 0,
+) : Estimator by model {
+    let model = learn.HistGradientBoostingRegressor(
+        maxIter,
+        learningRate,
+        maxLeafNodes,
+        maxDepth,
+        minSamplesLeaf,
+        l2Regularization,
+        earlyStopping,
+        nIterNoChange,
+        tol,
+        randomState,
+    )
+
+    pub get nIter_: Int = model.iterations
+}
+
+// Over trees of `maxDepth`.
+pub class AdaBoostClassifier(
+    pub nEstimators: Int = 50,
+    pub learningRate: f64 = 1.0,
+    pub randomState: Int = 0,
+    pub maxDepth: Int = 1,
+) : Probabilistic by model {
+    let model = learn.AdaBoostClassifier(nEstimators, learningRate, maxDepth, randomState)
+
+    pub get classes_: List<Int> = model.classes
+    pub get estimatorWeights_: List<f64> = model.weights
+    pub get estimatorErrors_: List<f64> = model.errors
+    pub get featureImportances_: List<f64> = model.featureImportances
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class AdaBoostRegressor(
+    pub nEstimators: Int = 50,
+    pub learningRate: f64 = 1.0,
+    pub randomState: Int = 0,
+    pub maxDepth: Int = 3,
+) : Estimator by model {
+    let model = learn.AdaBoostRegressor(nEstimators, learningRate, maxDepth, randomState)
+
+    pub get estimatorWeights_: List<f64> = model.weights
+}
+
+pub class VotingClassifier(
+    pub estimators: List<(String, any Estimator)>,
+    pub voting: String = "hard",
+    pub weights: List<f64> = [],
+) : Estimator by model {
+    let model = learn.VotingClassifier(estimators.map { it.1 }, voting == "soft", weights)
+
+    pub get classes_: List<Int> = model.classes
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
+}
+
+pub class VotingRegressor(
+    pub estimators: List<(String, any Estimator)>,
+    pub weights: List<f64> = [],
+) : Estimator by model {
+    let model = learn.VotingRegressor(estimators.map { it.1 }, weights)
+}
+
+// Each estimator is given without a name, as a function that makes it,
+// `{ sk.SVC() }`: it is fitted several times.
+pub class StackingClassifier(
+    pub estimators: List<() -> any Estimator>,
+    pub finalEstimator: any Estimator = learn.LogisticRegression(),
+    pub cv: Int = 5,
+    pub passthrough: Bool = false,
+) : Estimator by model {
+    let model = learn.StackingClassifier(
+        estimators,
+        finalEstimator,
+        learn.StratifiedKFold(cv),
+        passthrough,
+    )
+}
+
+pub class StackingRegressor(
+    pub estimators: List<() -> any Estimator>,
+    pub finalEstimator: any Estimator = learn.RidgeCV(),
+    pub cv: Int = 5,
+    pub passthrough: Bool = false,
+) : Estimator by model {
+    let model = learn.StackingRegressor(
+        estimators,
+        finalEstimator,
+        learn.KFold(cv),
+        passthrough,
+    )
+}
+
+pub class BaggingClassifier(
+    pub estimator: () -> any Estimator = { learn.DecisionTreeClassifier() },
+    pub nEstimators: Int = 10,
+    pub maxSamples: f64 = 1.0,
+    pub maxFeatures: f64 = 1.0,
+    pub bootstrap: Bool = true,
+    pub randomState: Int = 0,
+) : Probabilistic by model {
+    let model = learn.BaggingClassifier(
+        estimator,
+        nEstimators,
+        maxSamples,
+        maxFeatures,
+        bootstrap,
+        randomState,
+    )
+
+    pub get classes_: List<Int> = model.classes
+}
+
+pub class BaggingRegressor(
+    pub estimator: () -> any Estimator = { learn.DecisionTreeRegressor() },
+    pub nEstimators: Int = 10,
+    pub maxSamples: f64 = 1.0,
+    pub maxFeatures: f64 = 1.0,
+    pub bootstrap: Bool = true,
+    pub randomState: Int = 0,
+) : Estimator by model {
+    let model = learn.BaggingRegressor(
+        estimator,
+        nEstimators,
+        maxSamples,
+        maxFeatures,
+        bootstrap,
+        randomState,
+    )
+}
+
+pub class IsolationForest(
+    pub nEstimators: Int = 100,
+    pub maxSamples: Int = 256,
+    pub contamination: f64? = null,
+    pub randomState: Int = 0,
+) {
+    let model = learn.IsolationForest(nEstimators, maxSamples, contamination, randomState)
+
+    pub get offset_: f64 = model.offset
+    pub fun fit(x: Tensor<f64>) { model.fit(x) }
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> = model.fitPredict(x)
+    pub fun scoreSamples(x: Tensor<f64>): Tensor<f64> = model.scoreSamples(x)
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+// ------------------------------- multiclass, calibration, neural_network
+
+pub class OneVsRestClassifier(pub estimator: () -> any Estimator) : Estimator by model {
+    let model = learn.OneVsRestClassifier(estimator)
+
+    pub get classes_: List<Int> = model.classes
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class OneVsOneClassifier(pub estimator: () -> any Estimator) : Estimator by model {
+    let model = learn.OneVsOneClassifier(estimator)
+
+    pub get classes_: List<Int> = model.classes
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+}
+
+pub class CalibratedClassifierCV(
+    pub estimator: () -> any Estimator,
+    pub method: String = "sigmoid",
+    pub cv: Int = 5,
+) : Probabilistic by model {
+    let model = learn.CalibratedClassifier(
+        estimator,
+        if method == "isotonic" { learn.Calibration.Isotonic } else { learn.Calibration.Sigmoid },
+        learn.StratifiedKFold(cv),
+    )
+
+    pub get classes_: List<Int> = model.classes
+}
+
+pub class MLPClassifier(
+    pub hiddenLayerSizes: List<Int> = [100],
+    pub activation: String = "relu",
+    pub solver: String = "adam",
+    pub alpha: f64 = 1e-4,
+    pub batchSize: Int = 200,
+    pub learningRateInit: f64 = 0.001,
+    pub maxIter: Int = 200,
+    pub shuffle: Bool = true,
+    pub randomState: Int = 0,
+    pub tol: f64 = 1e-4,
+    pub warmStart: Bool = false,
+    pub momentum: f64 = 0.9,
+    pub earlyStopping: Bool = false,
+    pub validationFraction: f64 = 0.1,
+    pub nIterNoChange: Int = 10,
+) : Probabilistic by model {
+    let model = learn.MLPClassifier(
+        hiddenLayerSizes,
+        activationOf(activation),
+        solverOf(solver),
+        alpha,
+        batchSize,
+        learningRateInit,
+        momentum,
+        maxIter,
+        tol,
+        nIterNoChange,
+        shuffle,
+        earlyStopping,
+        validationFraction,
+        warmStart,
+        randomState,
+    )
+
+    pub get classes_: List<Int> = model.classes
+    pub get lossCurve_: List<f64> = model.lossCurve
+}
+
+pub class MLPRegressor(
+    pub hiddenLayerSizes: List<Int> = [100],
+    pub activation: String = "relu",
+    pub solver: String = "adam",
+    pub alpha: f64 = 1e-4,
+    pub batchSize: Int = 200,
+    pub learningRateInit: f64 = 0.001,
+    pub maxIter: Int = 200,
+    pub shuffle: Bool = true,
+    pub randomState: Int = 0,
+    pub tol: f64 = 1e-4,
+    pub warmStart: Bool = false,
+    pub momentum: f64 = 0.9,
+    pub earlyStopping: Bool = false,
+    pub validationFraction: f64 = 0.1,
+    pub nIterNoChange: Int = 10,
+) : Estimator by model {
+    let model = learn.MLPRegressor(
+        hiddenLayerSizes,
+        activationOf(activation),
+        solverOf(solver),
+        alpha,
+        batchSize,
+        learningRateInit,
+        momentum,
+        maxIter,
+        tol,
+        nIterNoChange,
+        shuffle,
+        earlyStopping,
+        validationFraction,
+        warmStart,
+        randomState,
+    )
+
+    pub get lossCurve_: List<f64> = model.lossCurve
+}
+
+// ------------------------------------------------------ cluster, mixture
 
 pub class KMeans(
     pub nClusters: Int = 8,
@@ -145,47 +1120,673 @@ pub class KMeans(
     pub maxIter: Int = 300,
     pub tol: f64 = 1e-4,
     pub randomState: Int = 0,
-) {
+) : Clusterer by model {
     let model = learn.KMeans(nClusters, nInit, maxIter, tol, randomState)
-
-    pub fun fit(x: Tensor<f64>) { model.fit(x) }
-    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
-    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> = model.fitPredict(x)
 
     pub get labels_: List<Int> = model.labels
     pub get clusterCenters_: Tensor<f64> = model.centres
     pub get inertia_: f64 = model.inertia
+    pub get nIter_: Int = model.iterations
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
 }
 
-// ------------------------------------------------------- preprocessing
+pub class MiniBatchKMeans(
+    pub nClusters: Int = 8,
+    pub maxIter: Int = 100,
+    pub batchSize: Int = 1024,
+    pub randomState: Int = 0,
+    pub maxNoImprovement: Int = 10,
+    pub nInit: Int = 3,
+) : Clusterer by model {
+    let model = learn.MiniBatchKMeans(
+        nClusters,
+        batchSize,
+        maxIter,
+        maxNoImprovement,
+        nInit,
+        randomState,
+    )
 
-pub class StandardScaler(pub withMean: Bool = true, pub withStd: Bool = true) : Transformer {
-    let model = learn.StandardScaler(withMean, withStd)
+    pub get labels_: List<Int> = model.labels
+    pub get clusterCenters_: Tensor<f64> = model.centres
+    pub get inertia_: f64 = model.inertia
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+}
 
-    pub fun fit(x: Tensor<f64>) { model.fit(x) }
-    pub fun transform(x: Tensor<f64>): Tensor<f64> = model.transform(x)
+pub class AgglomerativeClustering(
+    pub nClusters: Int = 2,
+    pub metric: String = "euclidean",
+    pub linkage: String = "ward",
+    pub distanceThreshold: f64? = null,
+) : Clusterer by model {
+    let model = learn.AgglomerativeClustering(
+        nClusters,
+        linkageOf(linkage),
+        metricOf(metric, 2.0),
+        distanceThreshold,
+    )
+
+    pub get labels_: List<Int> = model.labels
+    pub get children_: List<(Int,Int)> = model.children
+    pub get distances_: List<f64> = model.distances
+}
+
+pub class DBSCAN(
+    pub eps: f64 = 0.5,
+    pub minSamples: Int = 5,
+    pub metric: String = "euclidean",
+) : Clusterer by model {
+    let model = learn.DBSCAN(eps, minSamples, metricOf(metric, 2.0))
+
+    pub get labels_: List<Int> = model.labels
+    pub get coreSampleIndices_: List<Int> = model.coreIndices
+}
+
+pub class HDBSCAN(
+    pub minClusterSize: Int = 5,
+    pub minSamples: Int? = null,
+    pub metric: String = "euclidean",
+    pub clusterSelectionMethod: String = "eom",
+    pub allowSingleCluster: Bool = false,
+) : Clusterer by model {
+    let model = learn.HDBSCAN(
+        minClusterSize,
+        minSamples,
+        metricOf(metric, 2.0),
+        if clusterSelectionMethod == "leaf" { learn.Selection.Leaf } else { learn.Selection.ExcessOfMass },
+        allowSingleCluster,
+    )
+
+    pub get labels_: List<Int> = model.labels
+    pub get probabilities_: List<f64> = model.probabilities
+}
+
+pub class OPTICS(
+    pub minSamples: Int = 5,
+    pub maxEps: f64 = 1.0 / 0.0,
+    pub metric: String = "minkowski",
+    pub p: f64 = 2.0,
+    pub xi: f64 = 0.05,
+    pub minClusterSize: Int? = null,
+) : Clusterer by model {
+    let model = learn.OPTICS(minSamples, maxEps, metricOf(metric, p), xi, minClusterSize)
+
+    pub get labels_: List<Int> = model.labels
+    pub get ordering_: List<Int> = model.ordering
+    pub get reachability_: List<f64> = model.reachability
+    pub get coreDistances_: List<f64> = model.coreDistances_
+    pub get predecessor_: List<Int> = model.predecessor
+}
+
+pub class MeanShift(
+    pub bandwidth: f64? = null,
+    pub clusterAll: Bool = true,
+    pub maxIter: Int = 300,
+) : Clusterer by model {
+    let model = learn.MeanShift(bandwidth, clusterAll, maxIter)
+
+    pub get labels_: List<Int> = model.labels
+    pub get clusterCenters_: Tensor<f64> = model.centres
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+}
+
+pub class SpectralClustering(
+    pub nClusters: Int = 8,
+    pub randomState: Int = 0,
+    pub nInit: Int = 10,
+    pub gamma: f64 = 1.0,
+    pub affinity: String = "rbf",
+    pub nNeighbors: Int = 10,
+) : Clusterer by model {
+    let model = learn.SpectralClustering(
+        nClusters,
+        affinityOf(affinity, gamma, nNeighbors),
+        nInit,
+        randomState,
+    )
+
+    pub get labels_: List<Int> = model.labels
+}
+
+pub class AffinityPropagation(
+    pub damping: f64 = 0.5,
+    pub maxIter: Int = 200,
+    pub convergenceIter: Int = 15,
+    pub preference: f64? = null,
+) : Clusterer by model {
+    let model = learn.AffinityPropagation(damping, maxIter, convergenceIter, preference)
+
+    pub get labels_: List<Int> = model.labels
+    pub get clusterCentersIndices_: List<Int> = model.centreIndices
+    pub get clusterCenters_: Tensor<f64> = model.centres
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+}
+
+pub class GaussianMixture(
+    pub nComponents: Int = 1,
+    pub covarianceType: String = "full",
+    pub tol: f64 = 1e-3,
+    pub regCovar: f64 = 1e-6,
+    pub maxIter: Int = 100,
+    pub nInit: Int = 1,
+    pub randomState: Int = 0,
+) : Clusterer by model {
+    let model = learn.GaussianMixture(
+        nComponents,
+        covarianceOf(covarianceType),
+        tol,
+        regCovar,
+        maxIter,
+        nInit,
+        randomState,
+    )
+
+    pub get weights_: List<f64> = model.weights
+    pub get means_: Tensor<f64> = model.means
+    pub get covariances_: Tensor<f64> = model.covariances
+    pub get converged_: Bool = model.converged
+    pub get nIter_: Int = model.iterations
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = model.predictProba(x)
+    pub fun scoreSamples(x: Tensor<f64>): Tensor<f64> = model.scoreSamples(x)
+    pub fun score(x: Tensor<f64>): f64 = model.score(x)
+    pub fun bic(x: Tensor<f64>): f64 = model.bic(x)
+    pub fun aic(x: Tensor<f64>): f64 = model.aic(x)
+}
+
+// ----------------------------------------------- decomposition, manifold
+
+pub class PCA(pub nComponents: Int? = null, pub whiten: Bool = false) : Transformer by model {
+    let model = learn.PCA(nComponents, whiten = whiten)
+
+    pub get mean_: List<f64> = model.mean
+    pub get components_: Tensor<f64> = model.components
+    pub get explainedVariance_: List<f64> = model.explainedVariance
+    pub get explainedVarianceRatio_: List<f64> = model.explainedVarianceRatio
+    pub get singularValues_: List<f64> = model.singularValues
+    pub get noiseVariance_: f64 = model.noiseVariance
     pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class TruncatedSVD(pub nComponents: Int = 2) : Transformer by model {
+    let model = learn.TruncatedSVD(nComponents)
+
+    pub get components_: Tensor<f64> = model.components
+    pub get explainedVariance_: List<f64> = model.explainedVariance
+    pub get explainedVarianceRatio_: List<f64> = model.explainedVarianceRatio
+    pub get singularValues_: List<f64> = model.singularValues
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+    pub fun fitSparse(x: learn.Sparse) { model.fitSparse(x) }
+    pub fun transformSparse(x: learn.Sparse): Tensor<f64> = model.transformSparse(x)
+}
+
+pub class NMF(
+    pub nComponents: Int = 2,
+    pub tol: f64 = 1e-4,
+    pub maxIter: Int = 200,
+    pub alphaW: f64 = 0.0,
+    pub alphaH: f64? = null,
+    pub l1Ratio: f64 = 0.0,
+) : Transformer by model {
+    let model = learn.NMF(nComponents, tol, maxIter, alphaW, alphaH, l1Ratio)
+
+    pub get components_: Tensor<f64> = model.components
+    pub get reconstructionErr_: f64 = model.reconstructionError
+    pub get nIter_: Int = model.iterations
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class KernelPCA(
+    pub nComponents: Int = 2,
+    pub kernel: String = "linear",
+    pub gamma: f64? = null,
+    pub degree: Int = 3,
+    pub coef0: f64 = 1.0,
+) : Transformer by model {
+    let model = learn.KernelPCA(nComponents, kernelOf(kernel), gamma, degree, coef0)
+
+    pub get eigenvalues_: List<f64> = model.eigenvalues
+    pub get eigenvectors_: Tensor<f64> = model.eigenvectors
+}
+
+// scikit-learn's `fun` is `fun_`.
+pub class FastICA(
+    pub nComponents: Int? = null,
+    pub fun_: String = "logcosh",
+    pub maxIter: Int = 200,
+    pub tol: f64 = 1e-4,
+    pub randomState: Int = 0,
+) : Transformer by model {
+    let model = learn.FastICA(nComponents, contrastOf(fun_), tol, maxIter, randomState)
+
+    pub get components_: Tensor<f64> = model.components
+    pub get mixing_: Tensor<f64> = model.mixing
+    pub get mean_: List<f64> = model.mean
+    pub get nIter_: Int = model.iterations
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class TSNE(
+    pub nComponents: Int = 2,
+    pub perplexity: f64 = 30.0,
+    pub earlyExaggeration: f64 = 12.0,
+    pub learningRate: f64? = null,
+    pub maxIter: Int = 1000,
+) {
+    let model = learn.TSNE(nComponents, perplexity, earlyExaggeration, learningRate, maxIter)
+
+    pub get embedding_: Tensor<f64> = model.embedding
+    pub get klDivergence_: f64 = model.divergence
+    pub get nIter_: Int = model.iterations
+    pub fun fitTransform(x: Tensor<f64>): Tensor<f64> = model.fitTransform(x)
+}
+
+pub class Isomap(pub nNeighbors: Int = 5, pub nComponents: Int = 2) {
+    let model = learn.Isomap(nNeighbors, nComponents)
+
+    pub get embedding_: Tensor<f64> = model.embedding
+    pub get distMatrix_: Tensor<f64> = model.distances
+    pub fun fitTransform(x: Tensor<f64>): Tensor<f64> = model.fitTransform(x)
+}
+
+pub class SpectralEmbedding(
+    pub nComponents: Int = 2,
+    pub affinity: String = "nearest_neighbors",
+    pub gamma: f64 = 1.0,
+    pub nNeighbors: Int? = null,
+) {
+    let model = learn.SpectralEmbedding(
+        nComponents,
+        embeddingAffinity(affinity, gamma, nNeighbors),
+    )
+
+    pub get embedding_: Tensor<f64> = model.embedding
+    pub fun fitTransform(x: Tensor<f64>): Tensor<f64> = model.fitTransform(x)
+}
+
+// --------------------------------------------------------- preprocessing
+
+pub class StandardScaler(
+    pub withMean: Bool = true,
+    pub withStd: Bool = true,
+) : Transformer by model {
+    let model = learn.StandardScaler(withMean, withStd)
 
     pub get mean_: List<f64> = model.mean
     pub get scale_: List<f64> = model.scale
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
 }
 
-pub class MinMaxScaler(pub featureRange: (f64, f64) = (0.0, 1.0)) : Transformer {
+pub class MinMaxScaler(pub featureRange: (f64, f64) = (0.0, 1.0)) : Transformer by model {
     let model = learn.MinMaxScaler(featureRange.0, featureRange.1)
-
-    pub fun fit(x: Tensor<f64>) { model.fit(x) }
-    pub fun transform(x: Tensor<f64>): Tensor<f64> = model.transform(x)
 
     pub get dataMin_: List<f64> = model.dataMin
     pub get dataMax_: List<f64> = model.dataMax
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
 }
 
-// ------------------------------------------- pipeline and model_selection
+pub class MaxAbsScaler : Transformer by model {
+    let model = learn.MaxAbsScaler()
+
+    pub get scale_: List<f64> = model.scale
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class RobustScaler(
+    pub withCentering: Bool = true,
+    pub withScaling: Bool = true,
+    pub quantileRange: (f64, f64) = (25.0, 75.0),
+) : Transformer by model {
+    let model = learn.RobustScaler(withCentering, withScaling, quantileRange)
+
+    pub get center_: List<f64> = model.centre
+    pub get scale_: List<f64> = model.scale
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class Normalizer(pub norm: String = "l2") : Transformer by model {
+    let model = learn.Normalizer(normOfName(norm))
+}
+
+pub class Binarizer(pub threshold: f64 = 0.0) : Transformer by model {
+    let model = learn.Binarizer(threshold)
+}
+
+pub class FunctionTransformer(pub func: (Tensor<f64>) -> Tensor<f64>) : Transformer by model {
+    let model = learn.FunctionTransformer(func)
+}
+
+pub class PolynomialFeatures(
+    pub degree: Int = 2,
+    pub interactionOnly: Bool = false,
+    pub includeBias: Bool = true,
+) : Transformer by model {
+    let model = learn.PolynomialFeatures(degree, interactionOnly, includeBias)
+}
+
+pub class KBinsDiscretizer(
+    pub nBins: Int = 5,
+    pub encode: String = "onehot-dense",
+    pub strategy: String = "quantile",
+) : Transformer by model {
+    let model = learn.KBinsDiscretizer(nBins, binsBy(strategy), encode != "ordinal")
+
+    pub get binEdges_: List<List<f64>> = model.edges
+}
+
+pub class QuantileTransformer(
+    pub nQuantiles: Int = 1000,
+    pub outputDistribution: String = "uniform",
+) : Transformer by model {
+    let model = learn.QuantileTransformer(
+        nQuantiles,
+        if outputDistribution == "normal" { learn.Spread.Normal } else { learn.Spread.Uniform },
+    )
+
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class PowerTransformer(
+    pub method: String = "yeo-johnson",
+    pub standardize: Bool = true,
+) : Transformer by model {
+    let model = learn.PowerTransformer(
+        if method == "box-cox" { learn.PowerMethod.BoxCox } else { learn.PowerMethod.YeoJohnson },
+        standardize,
+    )
+
+    pub get lambdas_: List<f64> = model.lambdas
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+// Always dense; categories are whole numbers.
+pub class OneHotEncoder(
+    pub drop: String? = null,
+    pub handleUnknown: String = "error",
+) : Transformer by model {
+    let model = learn.OneHotEncoder(
+        if handleUnknown == "ignore" { learn.Unknown.Ignore } else { learn.Unknown.Error },
+        dropOf(drop),
+    )
+
+    pub get categories_: List<List<Int>> = model.categories
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> = model.inverseTransform(x)
+}
+
+pub class LabelEncoder<T: Ord + Hash> {
+    let model = learn.LabelEncoder<T>()
+
+    pub fun fit(y: List<T>) { model.fit(y) }
+    pub fun transform(y: List<T>): Tensor<f64> = model.transform(y)
+    pub fun fitTransform(y: List<T>): Tensor<f64> = model.fitTransform(y)
+    pub fun inverseTransform(y: Tensor<f64>): List<T> = model.inverseTransform(y)
+
+    pub get classes_: List<T> = model.classes
+}
+
+pub class LabelBinarizer<T: Ord + Hash> {
+    let model = learn.LabelBinarizer<T>()
+
+    pub fun fit(y: List<T>) { model.fit(y) }
+    pub fun transform(y: List<T>): Tensor<f64> = model.transform(y)
+    pub fun fitTransform(y: List<T>): Tensor<f64> = model.fitTransform(y)
+    pub fun inverseTransform(y: Tensor<f64>): List<T> = model.inverseTransform(y)
+
+    pub get classes_: List<T> = model.classes
+}
+
+pub class MultiLabelBinarizer<T: Ord + Hash> {
+    let model = learn.MultiLabelBinarizer<T>()
+
+    pub fun fit(y: List<List<T>>) { model.fit(y) }
+    pub fun transform(y: List<List<T>>): Tensor<f64> = model.transform(y)
+    pub fun fitTransform(y: List<List<T>>): Tensor<f64> = model.fitTransform(y)
+    pub fun inverseTransform(y: Tensor<f64>): List<List<T>> = model.inverseTransform(y)
+
+    pub get classes_: List<T> = model.classes
+}
+
+pub class OrdinalEncoder<T: Ord + Hash>(pub unknownValue: f64? = null) {
+    let model = learn.OrdinalEncoder<T>(unknownValue)
+
+    pub fun fit(y: List<List<T>>) { model.fit(y) }
+    pub fun transform(y: List<List<T>>): Tensor<f64> = model.transform(y)
+    pub fun fitTransform(y: List<List<T>>): Tensor<f64> = model.fitTransform(y)
+    pub fun inverseTransform(y: Tensor<f64>): List<List<T>> = model.inverseTransform(y)
+
+    pub get categories_: List<List<T>> = model.categories
+}
+
+// --------------------------------------------- impute, compose, pipeline
+
+pub class SimpleImputer(
+    pub strategy: String = "mean",
+    pub fillValue: f64 = 0.0,
+    pub addIndicator: Bool = false,
+) : Transformer by model {
+    let model = learn.SimpleImputer(fillOf(strategy, fillValue), addIndicator)
+
+    pub get statistics_: List<f64> = model.statistics
+}
+
+pub class KNNImputer(
+    pub nNeighbors: Int = 5,
+    pub weights: String = "uniform",
+) : Transformer by model {
+    let model = learn.KNNImputer(nNeighbors, weightsOf(weights))
+}
+
+pub class ColumnTransformer(
+    pub transformers: List<(String, any Transformer, List<Int>)>,
+    pub remainder: String = "drop",
+) : Transformer by model {
+    let model = learn.ColumnTransformer(
+        transformers.map { learn.OnColumns(it.2, it.1) },
+        if remainder == "passthrough" { learn.Remainder.Passthrough } else { learn.Remainder.Drop },
+    )
+}
+
+pub class FeatureUnion(
+    pub transformerList: List<(String, any Transformer)>,
+) : Transformer by model {
+    let model = learn.FeatureUnion(transformerList.map { it.1 })
+}
+
+// The steps, then the model, apart from them.
+pub class Pipeline(
+    pub steps: List<(String, any Transformer)>,
+    pub estimator: (String, any Estimator),
+) : Estimator by model {
+    let model = learn.Pipeline(steps.map { it.1 }, estimator.1)
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> =
+        (model.chances(x) ?? fail("Pipeline: its model gives no probabilities")).values
+}
 
 // `make_pipeline(StandardScaler(), LogisticRegression())`: the steps in a
 // list, then the model.
 pub fun makePipeline(steps: List<any Transformer>, model: any Estimator): learn.Pipeline =
     learn.Pipeline(steps, model)
+
+// ----------------------------------------------------- feature_selection
+
+pub class VarianceThreshold(pub threshold: f64 = 0.0) : Transformer by model {
+    let model = learn.VarianceThreshold(threshold)
+
+    pub get variances_: List<f64> = model.variance
+}
+
+pub class SelectKBest(
+    pub scoreFunc: (Tensor<f64>, Tensor<f64>) -> learn.FeatureScores = learn.fClassif,
+    pub k: Int = 10,
+) : Transformer by model {
+    let model = learn.SelectKBest(scoreFunc, k)
+
+    pub get scores_: List<f64> = model.scores
+    pub get pvalues_: List<f64> = model.pValues
+    pub fun getSupport(): List<Int> = model.chosen
+}
+
+pub class SelectPercentile(
+    pub scoreFunc: (Tensor<f64>, Tensor<f64>) -> learn.FeatureScores = learn.fClassif,
+    pub percentile: f64 = 10.0,
+) : Transformer by model {
+    let model = learn.SelectPercentile(scoreFunc, percentile)
+
+    pub get scores_: List<f64> = model.scores
+    pub fun getSupport(): List<Int> = model.chosen
+}
+
+// `importances` gives the weight of each feature once the estimator is
+// fitted: `{ it.featureImportances_ }`.
+pub class SelectFromModel<M: Estimator>(
+    pub estimator: M,
+    pub importances: (M) -> List<f64>,
+    pub threshold: f64? = null,
+) : Transformer by model {
+    let model = learn.SelectFromModel<M>(estimator, importances, threshold)
+
+    pub fun getSupport(): List<Int> = model.chosen
+}
+
+pub class RFE<M: Estimator>(
+    pub estimator: M,
+    pub importances: (M) -> List<f64>,
+    pub nFeaturesToSelect: Int? = null,
+    pub step: Int = 1,
+) : Transformer by model {
+    let model = learn.RFE<M>(estimator, importances, nFeaturesToSelect, step)
+
+    pub get ranking_: List<Int> = model.ranking
+    pub fun getSupport(): List<Int> = model.chosen
+}
+
+pub fun fClassif(x: Tensor<f64>, y: Tensor<f64>): learn.FeatureScores = learn.fClassif(x, y)
+
+pub fun chi2(x: Tensor<f64>, y: Tensor<f64>): learn.FeatureScores = learn.chi2(x, y)
+
+pub fun fRegression(x: Tensor<f64>, y: Tensor<f64>): learn.FeatureScores = learn.fRegression(x, y)
+
+pub fun rRegression(x: Tensor<f64>, y: Tensor<f64>): List<f64> = learn.rRegression(x, y)
+
+pub fun mutualInfoClassif(x: Tensor<f64>, y: Tensor<f64>, nNeighbors: Int = 3): List<f64> =
+    learn.mutualInfoClassif(x, y, nNeighbors).scores
+
+pub fun mutualInfoRegression(x: Tensor<f64>, y: Tensor<f64>, nNeighbors: Int = 3): List<f64> =
+    learn.mutualInfoRegression(x, y, nNeighbors).scores
+
+// ---------------------------------------------------- feature_extraction
+
+// Texts become sparse samples: models take them with `fitSparse` and
+// `predictSparse`, and `learn.TextPipeline` joins both. `minDf` is a number of
+// texts and `maxDf` a share of them.
+pub class CountVectorizer(
+    pub lowercase: Bool = true,
+    pub stopWords: String? = null,
+    pub ngramRange: (Int, Int) = (1, 1),
+    pub analyzer: String = "word",
+    pub maxDf: f64 = 1.0,
+    pub minDf: Int = 1,
+    pub maxFeatures: Int? = null,
+    pub vocabulary: List<String> = [],
+    pub binary: Bool = false,
+) : TextVectorizer by model {
+    let model = learn.CountVectorizer(
+        analyzerOf(analyzer),
+        lowercase,
+        ngramRange,
+        stopWordsOf(stopWords),
+        learn.Documents.Count(minDf),
+        learn.Documents.Of(maxDf),
+        maxFeatures,
+        binary,
+        vocabulary,
+    )
+
+    pub fun getFeatureNamesOut(): List<String> = model.names
+}
+
+pub class TfidfVectorizer(
+    pub lowercase: Bool = true,
+    pub stopWords: String? = null,
+    pub ngramRange: (Int, Int) = (1, 1),
+    pub analyzer: String = "word",
+    pub maxDf: f64 = 1.0,
+    pub minDf: Int = 1,
+    pub maxFeatures: Int? = null,
+    pub vocabulary: List<String> = [],
+    pub binary: Bool = false,
+    pub norm: String? = "l2",
+    pub useIdf: Bool = true,
+    pub smoothIdf: Bool = true,
+    pub sublinearTf: Bool = false,
+) : TextVectorizer by model {
+    let model = learn.TfidfVectorizer(
+        analyzerOf(analyzer),
+        lowercase,
+        ngramRange,
+        stopWordsOf(stopWords),
+        learn.Documents.Count(minDf),
+        learn.Documents.Of(maxDf),
+        maxFeatures,
+        binary,
+        vocabulary,
+        normOrNone(norm),
+        useIdf,
+        smoothIdf,
+        sublinearTf,
+    )
+
+    pub get idf_: List<f64> = model.idf
+    pub fun getFeatureNamesOut(): List<String> = model.names
+}
+
+pub class HashingVectorizer(
+    pub lowercase: Bool = true,
+    pub stopWords: String? = null,
+    pub ngramRange: (Int, Int) = (1, 1),
+    pub analyzer: String = "word",
+    pub nFeatures: Int = 1048576,
+    pub binary: Bool = false,
+    pub norm: String? = "l2",
+    pub alternateSign: Bool = true,
+) : TextVectorizer by model {
+    let model = learn.HashingVectorizer(
+        nFeatures,
+        analyzerOf(analyzer),
+        lowercase,
+        ngramRange,
+        stopWordsOf(stopWords),
+        normOrNone(norm),
+        alternateSign,
+        binary,
+    )
+}
+
+pub class TfidfTransformer(
+    pub norm: String? = "l2",
+    pub useIdf: Bool = true,
+    pub smoothIdf: Bool = true,
+    pub sublinearTf: Bool = false,
+) {
+    let model = learn.TfidfTransformer(normOrNone(norm), useIdf, smoothIdf, sublinearTf)
+
+    pub get idf_: List<f64> = model.idf
+    pub fun fit(x: learn.Sparse) { model.fit(x) }
+    pub fun transform(x: learn.Sparse): learn.Sparse = model.transform(x)
+    pub fun fitTransform(x: learn.Sparse): learn.Sparse = model.fitTransform(x)
+}
+
+pub class DictVectorizer {
+    let model = learn.DictVectorizer()
+
+    pub fun fit(x: List<Map<String, f64>>) { model.fit(x) }
+    pub fun transform(x: List<Map<String, f64>>): learn.Sparse = model.transform(x)
+    pub fun fitTransform(x: List<Map<String, f64>>): learn.Sparse = model.fitTransform(x)
+    pub fun getFeatureNamesOut(): List<String> = model.names
+}
+
+// ------------------------------------------------------- model_selection
 
 pub fun trainTestSplit(
     x: Tensor<f64>,
@@ -193,19 +1794,756 @@ pub fun trainTestSplit(
     testSize: f64 = 0.25,
     shuffle: Bool = true,
     randomState: Int = 0,
+    stratify: Bool = false,
 ): (Tensor<f64>, Tensor<f64>, Tensor<f64>, Tensor<f64>) =
-    learn.trainTestSplit(x, y, testSize, shuffle, randomState)
+    learn.trainTestSplit(x, y, testSize, shuffle, randomState, stratify)
 
-// ------------------------------------------------------------- metrics
+pub class KFold(
+    pub nSplits: Int = 5,
+    pub shuffle: Bool = false,
+    pub randomState: Int = 0,
+) : Splitter by model {
+    let model = learn.KFold(nSplits, shuffle, randomState)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+pub class StratifiedKFold(
+    pub nSplits: Int = 5,
+    pub shuffle: Bool = false,
+    pub randomState: Int = 0,
+) : Splitter by model {
+    let model = learn.StratifiedKFold(nSplits, shuffle, randomState)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+// The groups are given here, and not to `split`.
+pub class GroupKFold(pub groups: List<Int>, pub nSplits: Int = 5) : Splitter by model {
+    let model = learn.GroupKFold(groups, nSplits)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+pub class LeaveOneOut : Splitter by model {
+    let model = learn.LeaveOneOut()
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+pub class LeaveOneGroupOut(pub groups: List<Int>) : Splitter by model {
+    let model = learn.LeaveOneGroupOut(groups)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+pub class ShuffleSplit(
+    pub nSplits: Int = 10,
+    pub testSize: f64 = 0.1,
+    pub randomState: Int = 0,
+) : Splitter by model {
+    let model = learn.ShuffleSplit(nSplits, testSize, randomState)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+pub class StratifiedShuffleSplit(
+    pub nSplits: Int = 10,
+    pub testSize: f64 = 0.1,
+    pub randomState: Int = 0,
+) : Splitter by model {
+    let model = learn.StratifiedShuffleSplit(nSplits, testSize, randomState)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+pub class RepeatedKFold(
+    pub nSplits: Int = 5,
+    pub nRepeats: Int = 10,
+    pub randomState: Int = 0,
+) : Splitter by model {
+    let model = learn.RepeatedKFold(nSplits, nRepeats, false, randomState)
+}
+
+pub class RepeatedStratifiedKFold(
+    pub nSplits: Int = 5,
+    pub nRepeats: Int = 10,
+    pub randomState: Int = 0,
+) : Splitter by model {
+    let model = learn.RepeatedKFold(nSplits, nRepeats, true, randomState)
+}
+
+pub class TimeSeriesSplit(pub nSplits: Int = 5, pub gap: Int = 0) : Splitter by model {
+    let model = learn.TimeSeriesSplit(nSplits, gap)
+
+    pub fun split(x: Tensor<f64>, y: Tensor<f64>): List<(List<Int>, List<Int>)> = model.splits(y)
+}
+
+// What follows fits its model several times, so the model is given as a
+// function that makes it: `cross_val_score({ sk.SVC(C = 2.0) }, x, y)`.
+// `cv` is a number of parts, stratified for a classifier; `splitter` takes
+// any other way to split.
+pub fun crossValScore(
+    estimator: () -> any Estimator,
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    scoring: String? = null,
+    cv: Int = 5,
+    splitter: (any Splitter)? = null,
+): List<f64> = learn.crossValScore(estimator, x, y, splitBy(cv, splitter), scorerOf(scoring))
+
+pub fun crossValPredict(
+    estimator: () -> any Estimator,
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    cv: Int = 5,
+    splitter: (any Splitter)? = null,
+    method: String = "predict",
+): Tensor<f64> {
+    let parts = splitBy(cv, splitter)
+    return if method == "predict_proba" { learn.crossValPredictProba(estimator, x, y, parts) } else { learn.crossValPredict(estimator, x, y, parts) }
+}
+
+// Every choice of one value per name: `{"C": [1, 10], "gamma": [0.1, 1]}`
+// is 4 maps.
+pub fun ParameterGrid<V>(grid: Map<String, List<V>>): List<Map<String, V>> {
+    var out: List<Map<String, V>> = [[:]]
+    for (name, values) in grid {
+        var next: List<Map<String, V>> = []
+        for known in out {
+            for v in values {
+                var one = known
+                one[name] = v
+                next.add(one)
+            }
+        }
+        out = next
+    }
+    return out
+}
+
+// The best of several settings, whatever their type: `paramGrid` lists
+// them, and `estimator` makes a model from one.
+//
+//     sk.GridSearchCV({ p -> sk.SVC(C = p["C"] ?? 1.0) }, sk.ParameterGrid(["C": [0.1, 1.0]]))
+pub class GridSearchCV<P>(
+    pub estimator: (P) -> any Estimator,
+    pub paramGrid: List<P>,
+    pub scoring: String? = null,
+    pub cv: Int = 5,
+    pub splitter: (any Splitter)? = null,
+) : Estimator by model {
+    let model = learn.GridSearch<P>(paramGrid, estimator, splitBy(cv, splitter), scorerOf(scoring))
+
+    pub get bestParams_: P = model.bestParams
+    pub get bestScore_: f64 = model.bestScore
+    pub get bestEstimator_: any Estimator = model.bestEstimator
+    pub get cvResults_: List<learn.Trial<P>> = model.trials
+}
+
+// As `GridSearchCV`, on `nIter` settings that `paramDistributions` draws.
+pub class RandomizedSearchCV<P>(
+    pub estimator: (P) -> any Estimator,
+    pub paramDistributions: (learn.Random) -> P,
+    pub nIter: Int = 10,
+    pub scoring: String? = null,
+    pub cv: Int = 5,
+    pub splitter: (any Splitter)? = null,
+    pub randomState: Int = 0,
+) : Estimator by model {
+    let model = learn.randomizedSearch<P>(
+        paramDistributions,
+        estimator,
+        nIter,
+        splitBy(cv, splitter),
+        scorerOf(scoring),
+        randomState,
+    )
+
+    pub get bestParams_: P = model.bestParams
+    pub get bestScore_: f64 = model.bestScore
+    pub get bestEstimator_: any Estimator = model.bestEstimator
+    pub get cvResults_: List<learn.Trial<P>> = model.trials
+}
+
+// The sizes, the scores on the samples fitted on, and those on the others.
+pub fun learningCurve(
+    estimator: () -> any Estimator,
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    trainSizes: List<f64> = [0.1, 0.325, 0.55, 0.775, 1.0],
+    scoring: String? = null,
+    cv: Int = 5,
+    splitter: (any Splitter)? = null,
+): (List<Int>, List<List<f64>>, List<List<f64>>) {
+    let c = learn.learningCurve(estimator, x, y, trainSizes, splitBy(cv, splitter), scorerOf(scoring))
+    return (c.sizes, c.trainScores, c.testScores)
+}
+
+// How much the score drops when each feature is shuffled, `nRepeats` times.
+pub fun permutationImportance(
+    estimator: any Estimator,
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    scoring: String? = null,
+    nRepeats: Int = 5,
+    randomState: Int = 0,
+): List<List<f64>> =
+    learn.permutationImportance(estimator, x, y, nRepeats, scorerOf(scoring), randomState)
+
+// --------------------------------------------------------------- metrics
 
 pub fun accuracyScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
     learn.accuracyScore(yTrue, yPred)
+
 pub fun meanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
     learn.meanSquaredError(yTrue, yPred)
+
 pub fun meanAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
     learn.meanAbsoluteError(yTrue, yPred)
+
 pub fun r2Score(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.r2Score(yTrue, yPred)
+
+pub fun rootMeanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.rootMeanSquaredError(yTrue, yPred)
+
+pub fun meanAbsolutePercentageError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.meanAbsolutePercentageError(yTrue, yPred)
+
+pub fun medianAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.medianAbsoluteError(yTrue, yPred)
+
+pub fun maxError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.maxError(yTrue, yPred)
+
+pub fun explainedVarianceScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.explainedVarianceScore(yTrue, yPred)
+
+pub fun meanSquaredLogError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.meanSquaredLogError(yTrue, yPred)
+
+pub fun rootMeanSquaredLogError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.rootMeanSquaredLogError(yTrue, yPred)
+
+pub fun meanPoissonDeviance(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.meanPoissonDeviance(yTrue, yPred)
+
+pub fun meanGammaDeviance(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.meanGammaDeviance(yTrue, yPred)
+
+pub fun matthewsCorrcoef(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 =
+    learn.matthewsCorrcoef(yTrue, yPred)
+
+pub fun zeroOneLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.zeroOneLoss(yTrue, yPred)
+
+pub fun hammingLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.hammingLoss(yTrue, yPred)
+
+pub fun meanPinballLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>, alpha: f64 = 0.5): f64 =
+    learn.meanPinballLoss(yTrue, yPred, alpha)
+
 pub fun confusionMatrix(yTrue: Tensor<f64>, yPred: Tensor<f64>): Tensor<Int> =
     learn.confusionMatrix(yTrue, yPred)
-pub fun logLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 = learn.logLoss(yTrue, yPred)
-pub fun rocAucScore(yTrue: Tensor<f64>, yScore: Tensor<f64>): f64 = learn.rocAucScore(yTrue, yScore)
+
+pub fun balancedAccuracyScore(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    adjusted: Bool = false,
+): f64 = learn.balancedAccuracyScore(yTrue, yPred, adjusted)
+
+pub fun precisionScore(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    average: String = "binary",
+    posLabel: f64 = 1.0,
+): f64 = learn.precisionScore(yTrue, yPred, averageOf(average), posLabel)
+
+pub fun recallScore(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    average: String = "binary",
+    posLabel: f64 = 1.0,
+): f64 = learn.recallScore(yTrue, yPred, averageOf(average), posLabel)
+
+pub fun f1Score(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    average: String = "binary",
+    posLabel: f64 = 1.0,
+): f64 = learn.f1Score(yTrue, yPred, averageOf(average), posLabel)
+
+pub fun jaccardScore(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    average: String = "binary",
+    posLabel: f64 = 1.0,
+): f64 = learn.jaccardScore(yTrue, yPred, averageOf(average), posLabel)
+
+pub fun fbetaScore(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    beta: f64,
+    average: String = "binary",
+    posLabel: f64 = 1.0,
+): f64 = learn.fbetaScore(yTrue, yPred, beta, averageOf(average), posLabel)
+
+pub fun precisionRecallF1(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    average: String = "binary",
+    posLabel: f64 = 1.0,
+): (f64, f64, f64) = learn.precisionRecallF1(yTrue, yPred, averageOf(average), posLabel)
+
+pub fun classificationReport(
+    yTrue: Tensor<f64>,
+    yPred: Tensor<f64>,
+    targetNames: List<String> = [],
+    digits: Int = 2,
+): String = learn.classificationReport(yTrue, yPred, targetNames, digits)
+
+pub fun cohenKappaScore(y1: Tensor<f64>, y2: Tensor<f64>, weights: String? = null): f64 =
+    learn.cohenKappaScore(y1, y2, kappaOf(weights))
+
+pub fun logLoss(yTrue: Tensor<f64>, yPred: Tensor<f64>, labels: List<Int> = []): f64 =
+    learn.logLoss(yTrue, yPred, labels)
+
+pub fun brierScoreLoss(yTrue: Tensor<f64>, yProba: Tensor<f64>): f64 =
+    learn.brierScoreLoss(yTrue, yProba)
+
+pub fun hingeLoss(yTrue: Tensor<f64>, predDecision: Tensor<f64>): f64 =
+    learn.hingeLoss(yTrue, predDecision)
+
+// `multiClass` is needed for more than two classes, as in scikit-learn.
+pub fun rocAucScore(
+    yTrue: Tensor<f64>,
+    yScore: Tensor<f64>,
+    average: String = "macro",
+    multiClass: String? = null,
+): f64 =
+    if multiClass == null { learn.rocAucScore(yTrue, yScore) } else { learn.rocAucScoreOfClasses(yTrue, yScore, multiClass == "ovo", average == "weighted") }
+
+// The false and true positive rates, and their thresholds.
+pub fun rocCurve(yTrue: Tensor<f64>, yScore: Tensor<f64>): (List<f64>, List<f64>, List<f64>) {
+    let c = learn.rocCurve(yTrue, yScore)
+    return (c.x, c.y, c.thresholds)
+}
+
+// The precisions, the recalls, and their thresholds.
+pub fun precisionRecallCurve(
+    yTrue: Tensor<f64>,
+    yScore: Tensor<f64>,
+): (List<f64>, List<f64>, List<f64>) {
+    let c = learn.precisionRecallCurve(yTrue, yScore)
+    return (c.y, c.x, c.thresholds)
+}
+
+pub fun averagePrecisionScore(yTrue: Tensor<f64>, yScore: Tensor<f64>): f64 =
+    learn.averagePrecisionScore(yTrue, yScore)
+
+pub fun auc(x: List<f64>, y: List<f64>): f64 = learn.auc(x, y)
+
+pub fun topKAccuracyScore(yTrue: Tensor<f64>, yScore: Tensor<f64>, k: Int = 2): f64 =
+    learn.topKAccuracyScore(yTrue, yScore, k)
+
+pub fun ndcgScore(yTrue: Tensor<f64>, yScore: Tensor<f64>, k: Int? = null): f64 =
+    learn.ndcgScore(yTrue, yScore, k)
+
+pub fun dcgScore(yTrue: Tensor<f64>, yScore: Tensor<f64>, k: Int? = null): f64 =
+    learn.dcgScore(yTrue, yScore, k)
+
+pub fun adjustedRandScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.adjustedRandScore(labelsTrue.toList(), labelsPred.toList())
+
+pub fun randScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.randScore(labelsTrue, labelsPred)
+
+pub fun mutualInfoScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.mutualInfoScore(labelsTrue, labelsPred)
+
+pub fun normalizedMutualInfoScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.normalizedMutualInfoScore(labelsTrue, labelsPred)
+
+pub fun adjustedMutualInfoScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.adjustedMutualInfoScore(labelsTrue, labelsPred)
+
+pub fun homogeneityScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.homogeneityScore(labelsTrue, labelsPred)
+
+pub fun completenessScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.completenessScore(labelsTrue, labelsPred)
+
+pub fun vMeasureScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.vMeasureScore(labelsTrue, labelsPred)
+
+pub fun fowlkesMallowsScore(labelsTrue: Tensor<f64>, labelsPred: Tensor<f64>): f64 =
+    learn.fowlkesMallowsScore(labelsTrue, labelsPred)
+
+pub fun homogeneityCompletenessVMeasure(
+    labelsTrue: Tensor<f64>,
+    labelsPred: Tensor<f64>,
+): (f64, f64, f64) = learn.homogeneityCompletenessVMeasure(labelsTrue, labelsPred)
+
+pub fun silhouetteScore(
+    x: Tensor<f64>,
+    labels: Tensor<f64>,
+    metric: String = "euclidean",
+): f64 = learn.silhouetteScore(x, labels, metricOf(metric, 2.0))
+
+pub fun silhouetteSamples(
+    x: Tensor<f64>,
+    labels: Tensor<f64>,
+    metric: String = "euclidean",
+): List<f64> = learn.silhouetteSamples(x, labels, metricOf(metric, 2.0))
+
+pub fun calinskiHarabaszScore(x: Tensor<f64>, labels: Tensor<f64>): f64 =
+    learn.calinskiHarabaszScore(x, labels)
+
+pub fun daviesBouldinScore(x: Tensor<f64>, labels: Tensor<f64>): f64 =
+    learn.daviesBouldinScore(x, labels)
+
+pub fun pairwiseDistances(
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    metric: String = "euclidean",
+): Tensor<f64> = learn.pairwiseDistances(x, y, metricOf(metric, 2.0))
+
+pub fun euclideanDistances(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> =
+    learn.euclideanDistances(x, y)
+
+pub fun manhattanDistances(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> =
+    learn.manhattanDistances(x, y)
+
+pub fun cosineDistances(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> = learn.cosineDistances(x, y)
+
+pub fun cosineSimilarity(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> =
+    learn.cosineSimilarity(x, y)
+
+pub fun linearKernel(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> = learn.linearKernel(x, y)
+
+pub fun rbfKernel(x: Tensor<f64>, y: Tensor<f64>, gamma: f64? = null): Tensor<f64> =
+    learn.rbfKernel(x, y, gamma)
+
+pub fun laplacianKernel(x: Tensor<f64>, y: Tensor<f64>, gamma: f64? = null): Tensor<f64> =
+    learn.laplacianKernel(x, y, gamma)
+
+pub fun polynomialKernel(
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    degree: Int = 3,
+    gamma: f64? = null,
+    coef0: f64 = 1.0,
+): Tensor<f64> = learn.polynomialKernel(x, y, degree, gamma, coef0)
+
+pub fun sigmoidKernel(
+    x: Tensor<f64>,
+    y: Tensor<f64>,
+    gamma: f64? = null,
+    coef0: f64 = 1.0,
+): Tensor<f64> = learn.sigmoidKernel(x, y, gamma, coef0)
+
+pub fun calibrationCurve(
+    yTrue: Tensor<f64>,
+    yProb: Tensor<f64>,
+    nBins: Int = 5,
+    strategy: String = "uniform",
+): (List<f64>, List<f64>) = learn.calibrationCurve(yTrue, yProb, nBins, strategy == "quantile")
+
+pub fun trustworthiness(x: Tensor<f64>, xEmbedded: Tensor<f64>, nNeighbors: Int = 5): f64 =
+    learn.trustworthiness(x, xEmbedded, nNeighbors)
+
+pub fun estimateBandwidth(x: Tensor<f64>, quantile: f64 = 0.3): f64 =
+    learn.estimateBandwidth(x, quantile)
+
+// ---------------------------------------------------- isotonic, datasets
+
+// Takes its one feature as a list. `outOfBounds` is "nan" or "clip".
+pub class IsotonicRegression(
+    pub yMin: f64? = null,
+    pub yMax: f64? = null,
+    pub increasing: Bool = true,
+    pub outOfBounds: String = "nan",
+) {
+    let model = learn.IsotonicRegression(increasing, yMin, yMax, outOfBounds == "clip")
+
+    pub fun fit(x: List<f64>, y: List<f64>) { model.fit(x, y) }
+    pub fun predict(x: List<f64>): List<f64> = model.predict(x)
+}
+
+// What `load_iris` gives.
+pub value Bunch(
+    pub data: Tensor<f64>,
+    pub target: Tensor<f64>,
+    pub featureNames: List<String>,
+    pub targetNames: List<String>,
+)
+
+pub fun loadIris(): Bunch {
+    let d = learn.loadIris()
+    return Bunch(d.x, d.y, d.features, d.classes)
+}
+
+pub fun makeBlobs(
+    nSamples: Int = 100,
+    nFeatures: Int = 2,
+    centers: Int = 3,
+    clusterStd: f64 = 1.0,
+    shuffle: Bool = true,
+    randomState: Int = 0,
+): (Tensor<f64>, Tensor<f64>) =
+    learn.makeBlobs(nSamples, nFeatures, centers, clusterStd, shuffle, randomState)
+
+pub fun makeMoons(
+    nSamples: Int = 100,
+    shuffle: Bool = true,
+    noise: f64 = 0.0,
+    randomState: Int = 0,
+): (Tensor<f64>, Tensor<f64>) = learn.makeMoons(nSamples, noise, shuffle, randomState)
+
+pub fun makeCircles(
+    nSamples: Int = 100,
+    shuffle: Bool = true,
+    noise: f64 = 0.0,
+    randomState: Int = 0,
+    factor: f64 = 0.8,
+): (Tensor<f64>, Tensor<f64>) = learn.makeCircles(nSamples, noise, factor, shuffle, randomState)
+
+pub fun makeRegression(
+    nSamples: Int = 100,
+    nFeatures: Int = 100,
+    nInformative: Int = 10,
+    bias: f64 = 0.0,
+    noise: f64 = 0.0,
+    randomState: Int = 0,
+): (Tensor<f64>, Tensor<f64>) {
+    let (x, y, _) = learn.makeRegression(nSamples, nFeatures, nInformative, bias, noise, randomState)
+    return (x, y)
+}
+
+pub fun makeClassification(
+    nSamples: Int = 100,
+    nFeatures: Int = 20,
+    nInformative: Int = 2,
+    nRedundant: Int = 2,
+    nClasses: Int = 2,
+    nClustersPerClass: Int = 2,
+    flipY: f64 = 0.01,
+    classSep: f64 = 1.0,
+    shuffle: Bool = true,
+    randomState: Int = 0,
+): (Tensor<f64>, Tensor<f64>) =
+    learn.makeClassification(nSamples, nFeatures, nInformative, nRedundant, nClasses, nClustersPerClass, flipY, classSep, shuffle, randomState)
+
+// ------------------------------------------------- options given by name
+
+fun noOption(what: String, name: String): Never = fail("there is no ${what} \"${name}\"")
+
+fun isBalanced(classWeight: String?): Bool {
+    let given = classWeight ?? return false
+    return if given == "balanced" { true } else { noOption("class_weight", given) }
+}
+
+fun kernelOf(name: String): learn.Kernel = match name {
+    "linear" -> learn.Kernel.Linear
+    "rbf" -> learn.Kernel.Rbf
+    "poly" -> learn.Kernel.Poly
+    "polynomial" -> learn.Kernel.Poly
+    "sigmoid" -> learn.Kernel.Sigmoid
+    else -> noOption("kernel", name)
+}
+
+fun weightsOf(name: String): learn.Weights = match name {
+    "uniform" -> learn.Weights.Uniform
+    "distance" -> learn.Weights.Distance
+    else -> noOption("weights", name)
+}
+
+fun metricOf(name: String, p: f64): learn.Metric = match name {
+    "minkowski" -> if p == 2.0 { learn.Metric.Euclidean } else if p == 1.0 { learn.Metric.Manhattan } else { learn.Metric.Minkowski(p) }
+    "euclidean" -> learn.Metric.Euclidean
+    "l2" -> learn.Metric.Euclidean
+    "manhattan" -> learn.Metric.Manhattan
+    "l1" -> learn.Metric.Manhattan
+    "cityblock" -> learn.Metric.Manhattan
+    "chebyshev" -> learn.Metric.Chebyshev
+    "cosine" -> learn.Metric.Cosine
+    else -> noOption("metric", name)
+}
+
+fun criterionOf(name: String): learn.Criterion = match name {
+    "gini" -> learn.Criterion.Gini
+    "entropy" -> learn.Criterion.Entropy
+    "log_loss" -> learn.Criterion.Entropy
+    else -> noOption("criterion", name)
+}
+
+fun regressionLoss(name: String, alpha: f64): learn.RegressionLoss = match name {
+    "squared_error" -> learn.RegressionLoss.SquaredError
+    "absolute_error" -> learn.RegressionLoss.AbsoluteError
+    "huber" -> learn.RegressionLoss.Huber(alpha)
+    "quantile" -> learn.RegressionLoss.Quantile(alpha)
+    else -> noOption("loss", name)
+}
+
+fun sgdLoss(name: String): learn.SgdLoss = match name {
+    "hinge" -> learn.SgdLoss.Hinge
+    "squared_hinge" -> learn.SgdLoss.SquaredHinge
+    "log_loss" -> learn.SgdLoss.Log
+    "modified_huber" -> learn.SgdLoss.ModifiedHuber
+    "perceptron" -> learn.SgdLoss.Perceptron
+    else -> noOption("loss", name)
+}
+
+fun sgdRegressionLoss(name: String, epsilon: f64): learn.SgdRegressionLoss = match name {
+    "squared_error" -> learn.SgdRegressionLoss.SquaredError
+    "huber" -> learn.SgdRegressionLoss.Huber(epsilon)
+    "epsilon_insensitive" -> learn.SgdRegressionLoss.EpsilonInsensitive(epsilon)
+    else -> noOption("loss", name)
+}
+
+fun sgdRate(name: String, eta0: f64, power: f64): learn.LearningRate = match name {
+    "optimal" -> learn.LearningRate.Optimal
+    "invscaling" -> learn.LearningRate.InverseScaling(eta0, power)
+    "constant" -> learn.LearningRate.Constant(eta0)
+    "adaptive" -> learn.LearningRate.Adaptive(eta0)
+    else -> noOption("learning_rate", name)
+}
+
+fun l1Share(penalty: String?, l1Ratio: f64): f64 {
+    let given = penalty ?? return 0.0
+    return match given {
+        "l2" -> 0.0
+        "l1" -> 1.0
+        "elasticnet" -> l1Ratio
+        else -> noOption("penalty", given)
+    }
+}
+
+fun activationOf(name: String): learn.Activation = match name {
+    "relu" -> learn.Activation.Relu
+    "tanh" -> learn.Activation.Tanh
+    "logistic" -> learn.Activation.Logistic
+    "identity" -> learn.Activation.Identity
+    else -> noOption("activation", name)
+}
+
+fun solverOf(name: String): learn.Solver = match name {
+    "adam" -> learn.Solver.Adam
+    "sgd" -> learn.Solver.Sgd
+    "lbfgs" -> learn.Solver.Lbfgs
+    else -> noOption("solver", name)
+}
+
+fun linkageOf(name: String): learn.Linkage = match name {
+    "ward" -> learn.Linkage.Ward
+    "complete" -> learn.Linkage.Complete
+    "average" -> learn.Linkage.Average
+    "single" -> learn.Linkage.Single
+    else -> noOption("linkage", name)
+}
+
+fun affinityOf(name: String, gamma: f64, neighbors: Int): learn.Affinity = match name {
+    "rbf" -> learn.Affinity.Rbf(gamma)
+    "nearest_neighbors" -> learn.Affinity.NearestNeighbors(neighbors)
+    else -> noOption("affinity", name)
+}
+
+fun embeddingAffinity(name: String, gamma: f64, neighbors: Int?): learn.Affinity? {
+    if name == "nearest_neighbors" and neighbors == null {
+        return null
+    }
+    return affinityOf(name, gamma, neighbors ?? 1)
+}
+
+fun covarianceOf(name: String): learn.Covariance = match name {
+    "full" -> learn.Covariance.Full
+    "tied" -> learn.Covariance.Tied
+    "diag" -> learn.Covariance.Diagonal
+    "spherical" -> learn.Covariance.Spherical
+    else -> noOption("covariance_type", name)
+}
+
+fun contrastOf(name: String): learn.Contrast = match name {
+    "logcosh" -> learn.Contrast.LogCosh
+    "exp" -> learn.Contrast.Exp
+    "cube" -> learn.Contrast.Cube
+    else -> noOption("fun", name)
+}
+
+fun normOfName(name: String): learn.Norm = match name {
+    "l1" -> learn.Norm.L1
+    "l2" -> learn.Norm.L2
+    "max" -> learn.Norm.Max
+    else -> noOption("norm", name)
+}
+
+fun normOrNone(name: String?): learn.Norm? {
+    let given = name ?? return null
+    return normOfName(given)
+}
+
+fun binsBy(name: String): learn.BinStrategy = match name {
+    "uniform" -> learn.BinStrategy.Uniform
+    "quantile" -> learn.BinStrategy.Quantile
+    "kmeans" -> learn.BinStrategy.KMeans
+    else -> noOption("strategy", name)
+}
+
+fun dropOf(name: String?): learn.Drop {
+    let given = name ?? return learn.Drop.None
+    return match given {
+        "first" -> learn.Drop.First
+        "if_binary" -> learn.Drop.IfBinary
+        else -> noOption("drop", given)
+    }
+}
+
+fun fillOf(name: String, value: f64): learn.Fill = match name {
+    "mean" -> learn.Fill.Mean
+    "median" -> learn.Fill.Median
+    "most_frequent" -> learn.Fill.MostFrequent
+    "constant" -> learn.Fill.Constant(value)
+    else -> noOption("strategy", name)
+}
+
+fun guessOf(name: String, label: Int): learn.Guess = match name {
+    "prior" -> learn.Guess.MostFrequent
+    "most_frequent" -> learn.Guess.MostFrequent
+    "stratified" -> learn.Guess.Stratified
+    "uniform" -> learn.Guess.Uniform
+    "constant" -> learn.Guess.Always(label)
+    else -> noOption("strategy", name)
+}
+
+fun analyzerOf(name: String): learn.Analyzer = match name {
+    "word" -> learn.Analyzer.Word
+    "char" -> learn.Analyzer.Char
+    "char_wb" -> learn.Analyzer.CharInWord
+    else -> noOption("analyzer", name)
+}
+
+fun stopWordsOf(name: String?): Set<String> {
+    let given = name ?? return []
+    return if given == "english" { learn.englishStopWords() } else { noOption("list of stop words", given) }
+}
+
+fun averageOf(name: String): learn.Average = match name {
+    "binary" -> learn.Average.Binary
+    "macro" -> learn.Average.Macro
+    "weighted" -> learn.Average.Weighted
+    "micro" -> learn.Average.Micro
+    else -> noOption("average", name)
+}
+
+fun kappaOf(name: String?): learn.KappaWeights {
+    let given = name ?? return learn.KappaWeights.Same
+    return match given {
+        "linear" -> learn.KappaWeights.Linear
+        "quadratic" -> learn.KappaWeights.Quadratic
+        else -> noOption("weights", given)
+    }
+}
+
+fun splitBy(cv: Int, splitter: (any Splitter)?): any Splitter = splitter ?? learn.StratifiedOrPlain(cv)
+
+fun scorerOf(name: String?): learn.Scorer? {
+    let given = name ?? return null
+    return learn.scorer(given)
+}

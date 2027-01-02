@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Texts as features, as scikit-learn's `sklearn.feature_extraction`:
+// counts of words, weighted by how rare they are.
+
+import tensor.{Tensor, tensor}
+
+// Turns texts into sparse samples, one feature per word.
+pub trait TextVectorizer {
+    // Learns the words of `texts`.
+    fun fit(texts: List<String>)
+    fun transform(texts: List<String>): Sparse
+    // The word, or the run of words or letters, of each feature.
+    get names: List<String>
+    fun fitTransform(texts: List<String>): Sparse {
+        fit(texts)
+        return transform(texts)
+    }
+}
+
+// What a feature is.
+pub enum Analyzer {
+    // Runs of at least two letters, digits or underscores.
+    Word
+    // Runs of characters, spaces too.
+    Char
+    // Runs of characters within a word and the spaces around it.
+    CharInWord
+}
+
+// How many texts a word must be in.
+pub enum Documents {
+    Count(count: Int)
+    // A share of the texts.
+    Of(share: f64)
+}
+
+internal fun textsIn(limit: Documents, n: Int): f64 = match limit {
+    Documents.Count(count) -> f64(count)
+    Documents.Of(share) -> share * f64(n)
+}
+
+// How the texts are cut, for the vectorizers.
+internal value Cutting(internal analyzer: Analyzer, internal lowercase: Bool, internal shortest: Int, internal longest: Int, internal stopWords: Set<String>)
+
+internal fun joinedChars(c: List<Char>): String = c.map({ "${it}" }).join("")
+
+// The features of one text, in order, repeats too.
+internal fun termsOf(text: String, how: Cutting): List<String> {
+    let t = if how.lowercase { text.lower() } else { text }
+    var out: List<String> = []
+    if how.analyzer == Analyzer.Word {
+        var words: List<String> = []
+        var word: List<Char> = []
+        for c in t.chars() {
+            if c.isAlphanumeric or c == '_' {
+                word.add(c)
+                continue
+            }
+            if word.count > 1 {
+                words.add(joinedChars(word))
+            }
+            word = []
+        }
+        if word.count > 1 {
+            words.add(joinedChars(word))
+        }
+        words = words.filter { not how.stopWords.contains(it) }
+        for n in how.shortest..how.longest {
+            for i in 0..<words.count - n + 1 {
+                out.add(if n == 1 { words[i] } else { words.slice(i, i + n).join(" ") })
+            }
+        }
+        return out
+    }
+    // Runs of spaces count as one.
+    var letters: List<Char> = []
+    for c in t.chars() {
+        if not c.isWhitespace {
+            letters.add(c)
+        } else if letters.count == 0 or letters[letters.count - 1] != ' ' {
+            letters.add(' ')
+        }
+    }
+    if how.analyzer == Analyzer.Char {
+        for n in how.shortest..how.longest {
+            for i in 0..<letters.count - n + 1 {
+                out.add(joinedChars(letters.slice(i, i + n)))
+            }
+        }
+        return out
+    }
+    var start = 0
+    for i in 0..letters.count {
+        if i < letters.count and letters[i] != ' ' {
+            continue
+        }
+        if i > start {
+            var word = [' ']
+            word.addAll(letters.slice(start, i))
+            word.add(' ')
+            for n in how.shortest..how.longest {
+                // A word shorter than the run counts once, whole.
+                if n >= word.count {
+                    out.add(joinedChars(word))
+                    break
+                }
+                for a in 0..<word.count - n + 1 {
+                    out.add(joinedChars(word.slice(a, a + n)))
+                }
+            }
+        }
+        start = i + 1
+    }
+    return out
+}
+
+// How many times each word is in each text. Keeps the words that are in at
+// least `minTexts` texts and at most `maxTexts`, and of these the
+// `maxFeatures` most used. `ngrams` counts runs of words, from the first
+// number to the second. A `vocabulary` of your own is taken as it is.
+pub class CountVectorizer(pub analyzer: Analyzer = Analyzer.Word, pub lowercase: Bool = true, pub ngrams: (Int, Int) = (1, 1), pub stopWords: Set<String> = [], pub minTexts: Documents = Documents.Count(1), pub maxTexts: Documents = Documents.Of(1.0), pub maxFeatures: Int? = null, pub binary: Bool = false, pub vocabulary: List<String> = []) : TextVectorizer {
+    pub var names: List<String> = []
+    var index: Map<String, Int> = [:]
+
+    fun cutting(): Cutting {
+        if ngrams.0 < 1 or ngrams.1 < ngrams.0 {
+            fail("CountVectorizer: runs from ${ngrams.0} to ${ngrams.1} words")
+        }
+        return Cutting(analyzer, lowercase, ngrams.0, ngrams.1, stopWords)
+    }
+
+    pub fun fit(texts: List<String>) {
+        var kept = vocabulary
+        if kept.count == 0 {
+            let how = cutting()
+            var counts: Map<String, Int> = [:]
+            var inTexts: Map<String, Int> = [:]
+            for t in texts {
+                var here: Set<String> = []
+                for w in termsOf(t, how) {
+                    counts[w] = (counts[w] ?? 0) + 1
+                    if here.add(w) {
+                        inTexts[w] = (inTexts[w] ?? 0) + 1
+                    }
+                }
+            }
+            let (low, high) = (textsIn(minTexts, texts.count), textsIn(maxTexts, texts.count))
+            for (w, n) in inTexts {
+                if f64(n) >= low and f64(n) <= high {
+                    kept.add(w)
+                }
+            }
+            kept.sort()
+            let most = maxFeatures
+            if most != null {
+                if kept.count > most {
+                    kept = kept.sortedBy({ -(counts[it] ?? 0) }).slice(0, most)
+                    kept.sort()
+                }
+            }
+            if kept.count == 0 {
+                fail("CountVectorizer: no word is left; lower minTexts, raise maxTexts or drop fewer words")
+            }
+        }
+        names = kept
+        index = [:]
+        for (i, w) in names.indexed() {
+            index[w] = i
+        }
+    }
+
+    pub fun transform(texts: List<String>): Sparse {
+        if names.count == 0 {
+            if vocabulary.count == 0 {
+                fail("CountVectorizer is used before fit")
+            }
+            fit([])
+        }
+        let how = cutting()
+        return sparseRows(texts.map { t -> {
+            var row: Map<Int, f64> = [:]
+            for w in termsOf(t, how) {
+                let j = index[w]
+                if j != null {
+                    row[j] = if binary { 1.0 } else { (row[j] ?? 0.0) + 1.0 }
+                }
+            }
+            row
+        } }, names.count)
+    }
+}
+
+// Counts weighted so that words in many texts weigh less, each text then
+// scaled to length 1: tf-idf.
+pub class TfidfTransformer(pub norm: Norm? = Norm.L2, pub useIdf: Bool = true, pub smoothIdf: Bool = true, pub sublinear: Bool = false) {
+    // How rare each word is.
+    pub var idf: List<f64> = []
+
+    pub fun fit(counts: Sparse) {
+        let extra = if smoothIdf { 1.0 } else { 0.0 }
+        var inTexts = repeatedF(extra, counts.columns)
+        for (p, j) in counts.indices.indexed() {
+            if counts.values[p] != 0.0 {
+                inTexts[j] += 1.0
+            }
+        }
+        idf = inTexts.map { ((f64(counts.rows) + extra) / it).log() + 1.0 }
+    }
+
+    pub fun transform(counts: Sparse): Sparse {
+        checkFitted(idf.count, counts.columns, "TfidfTransformer")
+        return scaled(counts)
+    }
+
+    internal fun scaled(counts: Sparse): Sparse {
+        var v = counts.values
+        for p in 0..<v.count {
+            if sublinear {
+                v[p] = v[p].log() + 1.0
+            }
+            if useIdf {
+                v[p] *= idf[counts.indices[p]]
+            }
+        }
+        let by = norm
+        if by != null {
+            for i in 0..<counts.rows {
+                let length = normOf(by, v.slice(counts.starts[i], counts.starts[i + 1]))
+                for p in counts.starts[i]..<counts.starts[i + 1] {
+                    v[p] = if length > 0.0 { v[p] / length } else { v[p] }
+                }
+            }
+        }
+        return Sparse(counts.rows, counts.columns, counts.starts, counts.indices, v)
+    }
+
+    pub fun fitTransform(counts: Sparse): Sparse {
+        fit(counts)
+        return transform(counts)
+    }
+}
+
+// `CountVectorizer`, then `TfidfTransformer`.
+pub class TfidfVectorizer(analyzer: Analyzer = Analyzer.Word, lowercase: Bool = true, ngrams: (Int, Int) = (1, 1), stopWords: Set<String> = [], minTexts: Documents = Documents.Count(1), maxTexts: Documents = Documents.Of(1.0), maxFeatures: Int? = null, binary: Bool = false, vocabulary: List<String> = [], norm: Norm? = Norm.L2, useIdf: Bool = true, smoothIdf: Bool = true, sublinear: Bool = false) : TextVectorizer {
+    let counter = CountVectorizer(analyzer, lowercase, ngrams, stopWords, minTexts, maxTexts, maxFeatures, binary, vocabulary)
+    let weigher = TfidfTransformer(norm, useIdf, smoothIdf, sublinear)
+
+    pub get names: List<String> = counter.names
+    pub get idf: List<f64> = weigher.idf
+
+    pub fun fit(texts: List<String>) {
+        counter.fit(texts)
+        weigher.fit(counter.transform(texts))
+    }
+
+    pub fun transform(texts: List<String>): Sparse = weigher.transform(counter.transform(texts))
+}
+
+// Words, or runs of them, sent to one of `features` columns by a hash: no
+// words to learn or keep, and any number of texts. Two words may share a
+// column; the sign their hash gives makes them cancel out on average.
+pub class HashingVectorizer(pub features: Int = 1048576, pub analyzer: Analyzer = Analyzer.Word, pub lowercase: Bool = true, pub ngrams: (Int, Int) = (1, 1), pub stopWords: Set<String> = [], pub norm: Norm? = Norm.L2, pub alternateSign: Bool = true, pub binary: Bool = false) : TextVectorizer {
+    // A hash has no names.
+    pub get names: List<String> = []
+
+    pub fun fit(texts: List<String>) {}
+
+    pub fun transform(texts: List<String>): Sparse {
+        let how = Cutting(analyzer, lowercase, ngrams.0, ngrams.1, stopWords)
+        let counts = sparseRows(texts.map { t -> {
+            var row: Map<Int, f64> = [:]
+            for w in termsOf(t, how) {
+                let h = murmur3(w)
+                let j = (if h < 0 { -h } else { h }) % features
+                let sign = if h >= 0 or not alternateSign { 1.0 } else { -1.0 }
+                row[j] = (row[j] ?? 0.0) + sign
+            }
+            if binary {
+                row = row.mapValues { 1.0 }
+            }
+            row
+        } }, features)
+        return TfidfTransformer(norm, useIdf = false).scaled(counts)
+    }
+}
+
+// MurmurHash3 of 32 bits with the seed 0, as a signed number.
+internal fun murmur3(text: String): Int {
+    let b = text.bytes()
+    let mask = 0xffffffff
+    let turn = { x: Int, by: Int -> ((x << by) | (x >> (32 - by))) & mask }
+    let mix = { k: Int -> turn(k.wrappingMul(0xcc9e2d51) & mask, 15).wrappingMul(0x1b873593) & mask }
+    var h = 0
+    let whole = b.count / 4
+    for i in 0..<whole {
+        let k = Int(b[i * 4]) | (Int(b[i * 4 + 1]) << 8) | (Int(b[i * 4 + 2]) << 16) | (Int(b[i * 4 + 3]) << 24)
+        h = (turn(h ^ mix(k), 13) * 5 + 0xe6546b64) & mask
+    }
+    var k = 0
+    for i in whole * 4..<b.count {
+        k = k | (Int(b[i]) << (8 * (i - whole * 4)))
+    }
+    h = h ^ mix(k) ^ b.count
+    h = (h ^ (h >> 16)).wrappingMul(0x85ebca6b) & mask
+    h = (h ^ (h >> 13)).wrappingMul(0xc2b2ae35) & mask
+    h = h ^ (h >> 16)
+    return if h >= 0x80000000 { h - 0x100000000 } else { h }
+}
+
+// Samples as maps from a name to a number, one feature per name.
+pub class DictVectorizer {
+    pub var names: List<String> = []
+    var index: Map<String, Int> = [:]
+
+    pub fun fit(samples: List<Map<String, f64>>) {
+        var all: Set<String> = []
+        for s in samples {
+            for (k, _) in s {
+                all.add(k)
+            }
+        }
+        var sorted: List<String> = []
+        for k in all {
+            sorted.add(k)
+        }
+        sorted.sort()
+        names = sorted
+        index = [:]
+        for (i, k) in names.indexed() {
+            index[k] = i
+        }
+    }
+
+    // Names `fit` has not seen are left out.
+    pub fun transform(samples: List<Map<String, f64>>): Sparse = sparseRows(samples.map { s -> {
+        var row: Map<Int, f64> = [:]
+        for (k, v) in s {
+            let j = index[k]
+            if j != null {
+                row[j] = v
+            }
+        }
+        row
+    } }, names.count)
+
+    pub fun fitTransform(samples: List<Map<String, f64>>): Sparse {
+        fit(samples)
+        return transform(samples)
+    }
+}
+
+// A model of texts: a vectorizer, then an estimator on its sparse output.
+pub class TextPipeline(pub vectorizer: any TextVectorizer, pub model: any Estimator) {
+    pub fun fit(texts: List<String>, y: Tensor<f64>) { model.fitSparse(vectorizer.fitTransform(texts), y) }
+
+    pub fun predict(texts: List<String>): Tensor<f64> = model.predictSparse(vectorizer.transform(texts))
+
+    // The probability of each class, for a model that gives them.
+    pub fun chances(texts: List<String>): Chances? = model.chancesSparse(vectorizer.transform(texts))
+
+    pub fun score(texts: List<String>, y: Tensor<f64>): f64 = model.scoreSparse(vectorizer.transform(texts), y)
+}
+
+// The English words scikit-learn's `stop_words="english"` leaves out: too
+// common to tell texts apart.
+pub fun englishStopWords(): Set<String> {
+    var out: Set<String> = []
+    for w in STOP_WORDS.replace("\n", " ").split(" ") {
+        let word = w.trim()
+        if word != "" {
+            out.add(word)
+        }
+    }
+    return out
+}
+
+const STOP_WORDS: String = """
+    a about above across after afterwards again against all almost alone along already also
+    although always am among amongst amoungst amount an and another any anyhow anyone anything
+    anyway anywhere are around as at back be became because become becomes becoming been
+    before beforehand behind being below beside besides between beyond bill both bottom but by
+    call can cannot cant co con could couldnt cry de describe detail do done down due during
+    each eg eight either eleven else elsewhere empty enough etc even ever every everyone
+    everything everywhere except few fifteen fifty fill find fire first five for former
+    formerly forty found four from front full further get give go had has hasnt have he hence
+    her here hereafter hereby herein hereupon hers herself him himself his how however hundred
+    i ie if in inc indeed interest into is it its itself keep last latter latterly least less
+    ltd made many may me meanwhile might mill mine more moreover most mostly move much must my
+    myself name namely neither never nevertheless next nine no nobody none noone nor not
+    nothing now nowhere of off often on once one only onto or other others otherwise our ours
+    ourselves out over own part per perhaps please put rather re same see seem seemed seeming
+    seems serious several she should show side since sincere six sixty so some somehow someone
+    something sometime sometimes somewhere still such system take ten than that the their them
+    themselves then thence there thereafter thereby therefore therein thereupon these they
+    thick thin third this those though three through throughout thru thus to together too top
+    toward towards twelve twenty two un under until up upon us very via was we well were what
+    whatever when whence whenever where whereafter whereas whereby wherein whereupon wherever
+    whether which while whither who whoever whole whom whose why will with within without
+    would yet you your yours yourself yourselves
+    """

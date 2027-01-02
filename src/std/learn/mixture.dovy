@@ -1,0 +1,257 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A mixture of Gaussians, as scikit-learn's `GaussianMixture`.
+
+import tensor.{Tensor, tensor}
+
+// The shape each Gaussian may take.
+pub enum Covariance {
+    // Any ellipse.
+    Full
+    // The same ellipse for all.
+    Tied
+    // Ellipses along the axes.
+    Diagonal
+    // Circles.
+    Spherical
+}
+
+// Samples as drawn from `components` Gaussians, found by expectation and
+// maximisation from a k-means start: each sample belongs to all of them,
+// more or less.
+pub class GaussianMixture(pub components: AtLeastOne = 1, pub covariance: Covariance = Covariance.Full, pub tolerance: f64 = 1e-3, pub regularization: f64 = 1e-6, pub maxIter: AtLeastOne = 100, pub starts: AtLeastOne = 1, pub seed: Int = 0) : Clusterer {
+    pub var labels: List<Int> = []
+    // The share of each Gaussian.
+    pub var weights: List<f64> = []
+    // [components, features]
+    pub var means: Tensor<f64> = tensor([], [0, 0])
+    // [components, features, features]
+    pub var covariances: Tensor<f64> = tensor([], [0, 0, 0])
+    pub var converged: Bool = false
+    pub var iterations: Int = 0
+    // Cholesky factors of the covariances.
+    var factors: List<f64> = []
+    var d = 0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, features) = matrix(x, "GaussianMixture")
+        if n < components {
+            fail("GaussianMixture: ${components} components for ${n} samples")
+        }
+        d = features
+        var best: (List<f64>, Tensor<f64>, Tensor<f64>, List<f64>, Bool, Int)? = null
+        var most = 0.0
+        for s in 0..<starts {
+            let k = KMeans(clusters = components, seed = seed + s)
+            k.fit(x)
+            var belongs = repeatedF(0.0, n * components)
+            for (i, l) in k.labels.indexed() {
+                belongs[i * components + l] = 1.0
+            }
+            maximise(v, n, belongs)
+            var bound = -1.0 / 0.0
+            var settled = false
+            var its = 0
+            while its < maxIter and not settled {
+                its += 1
+                let (each, now) = expect(v, n)
+                maximise(v, n, now)
+                let mean = meanAndDeviation(each).0
+                settled = (mean - bound).abs() < tolerance
+                bound = mean
+            }
+            if s == 0 or bound > most {
+                most = bound
+                best = (weights, means, covariances, factors, settled, its)
+            }
+        }
+        let (w, m, c, f, settled, its) = best ?? fail("GaussianMixture: no start")
+        weights = w
+        means = m
+        covariances = c
+        factors = f
+        converged = settled
+        iterations = its
+        labels = predict(x).toList().map { Int(it) }
+    }
+
+    // The Gaussians that explain best the samples, given how much each
+    // belongs to each.
+    fun maximise(v: List<f64>, n: Int, belongs: List<f64>) {
+        let k = components
+        var counts = repeatedF(2.220446049250313e-15, k)
+        var m = repeatedF(0.0, k * d)
+        for i in 0..<n {
+            for c in 0..<k {
+                let b = belongs[i * k + c]
+                counts[c] += b
+                for q in 0..<d {
+                    m[c * d + q] += b * v[i * d + q]
+                }
+            }
+        }
+        for c in 0..<k {
+            for q in 0..<d {
+                m[c * d + q] /= counts[c]
+            }
+        }
+        var s = repeatedF(0.0, k * d * d)
+        for i in 0..<n {
+            for c in 0..<k {
+                let b = belongs[i * k + c]
+                if b == 0.0 {
+                    continue
+                }
+                for p in 0..<d {
+                    let e = b * (v[i * d + p] - m[c * d + p])
+                    for q in 0..<d {
+                        s[(c * d + p) * d + q] += e * (v[i * d + q] - m[c * d + q])
+                    }
+                }
+            }
+        }
+        var all = 0.0
+        for e in counts {
+            all += e
+        }
+        if covariance == Covariance.Tied {
+            for a in 0..<d * d {
+                var sum = 0.0
+                for c in 0..<k {
+                    sum += s[c * d * d + a]
+                }
+                for c in 0..<k {
+                    s[c * d * d + a] = sum / all
+                }
+            }
+        } else {
+            for c in 0..<k {
+                for a in 0..<d * d {
+                    s[c * d * d + a] /= counts[c]
+                }
+            }
+        }
+        for c in 0..<k {
+            var trace = 0.0
+            for p in 0..<d {
+                trace += s[(c * d + p) * d + p]
+            }
+            for p in 0..<d {
+                for q in 0..<d {
+                    let a = (c * d + p) * d + q
+                    if p == q {
+                        s[a] = (if covariance == Covariance.Spherical { trace / f64(d) } else { s[a] }) + regularization
+                    } else if covariance == Covariance.Spherical or covariance == Covariance.Diagonal {
+                        s[a] = 0.0
+                    }
+                }
+            }
+        }
+        weights = counts.map { it / all }
+        means = tensor(m, [k, d])
+        covariances = tensor(s, [k, d, d])
+        factors = []
+        for c in 0..<k {
+            factors.addAll(choleskyFactor(s.slice(c * d * d, (c + 1) * d * d), d) ?? fail("GaussianMixture: a Gaussian fell onto fewer than ${d} dimensions; raise the regularization or use fewer components"))
+        }
+    }
+
+    // The logarithm of each row's density, and how much it belongs to
+    // each Gaussian.
+    fun expect(v: List<f64>, n: Int): (List<f64>, List<f64>) {
+        let (k, f, dims, m) = (components, factors, d, means.toList())
+        var logs_: List<f64> = []
+        for c in 0..<k {
+            var logs = weights[c].log() - 0.9189385332046727 * f64(d)
+            for q in 0..<d {
+                logs -= f[(c * d + q) * d + q].log()
+            }
+            logs_.add(logs)
+        }
+        let start = logs_
+        let of = eachRow(n, { i -> {
+            var row: List<f64> = []
+            for c in 0..<k {
+                var z: List<f64> = []
+                var sum = 0.0
+                for p in 0..<dims {
+                    var e = v[i * dims + p] - m[c * dims + p]
+                    for q in 0..<p {
+                        e -= f[(c * dims + p) * dims + q] * z[q]
+                    }
+                    e /= f[(c * dims + p) * dims + p]
+                    z.add(e)
+                    sum += e * e
+                }
+                row.add(start[c] - sum / 2.0)
+            }
+            let total = logSumExp(row)
+            (total, row.map { (it - total).exp() })
+        } })
+        var belongs: List<f64> = []
+        for (_, b) in of {
+            belongs.addAll(b)
+        }
+        return (of.map { it.0 }, belongs)
+    }
+
+    fun seen(x: Tensor<f64>): (List<f64>, List<f64>) {
+        let (v, n, features) = matrix(x, "GaussianMixture")
+        checkFitted(d, features, "GaussianMixture")
+        return expect(v, n)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = tensor(seen(x).1, [x.shape[0], components])
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), allRows(components))
+
+    // The logarithm of the density at each row.
+    pub fun scoreSamples(x: Tensor<f64>): Tensor<f64> = tensor(seen(x).0, [x.shape[0]])
+
+    // Its mean.
+    pub fun score(x: Tensor<f64>): f64 = meanAndDeviation(seen(x).0).0
+
+    fun parameters(): f64 {
+        let (k, p) = (f64(components), f64(d))
+        let shape = match covariance {
+            Covariance.Full -> k * p * (p + 1.0) / 2.0
+            Covariance.Tied -> p * (p + 1.0) / 2.0
+            Covariance.Diagonal -> k * p
+            Covariance.Spherical -> k
+        }
+        return shape + k * p + k - 1.0
+    }
+
+    // Lower for a better model, counting its size: for choosing the
+    // number of components.
+    pub fun bic(x: Tensor<f64>): f64 = -2.0 * score(x) * f64(x.shape[0]) + parameters() * f64(x.shape[0]).log()
+
+    pub fun aic(x: Tensor<f64>): f64 = -2.0 * score(x) * f64(x.shape[0]) + 2.0 * parameters()
+
+    // `count` samples drawn from the mixture, and the Gaussian of each.
+    pub fun sample(count: AtLeastOne = 1, seed: Int = 0): (Tensor<f64>, List<Int>) {
+        var random = Random(seed = seed)
+        let m = means.toList()
+        var out: List<f64> = []
+        var from: List<Int> = []
+        for _ in 0..<count {
+            var u = random.unit()
+            var c = 0
+            while c < components - 1 and u >= weights[c] {
+                u -= weights[c]
+                c += 1
+            }
+            from.add(c)
+            let z = allRows(d).map { random.normal() }
+            for p in 0..<d {
+                var e = m[c * d + p]
+                for q in 0..p {
+                    e += factors[(c * d + p) * d + q] * z[q]
+                }
+                out.add(e)
+            }
+        }
+        return (tensor(out, [count, d]), from)
+    }
+}

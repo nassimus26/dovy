@@ -758,7 +758,7 @@ fun main() {
 <p><code>sk</code> is Dovy's own <code>learn</code> under scikit-learn's names, so this program is one executable with no Python beside it. Keyword parameters are camelCase (<code>max_iter</code> is <code>maxIter</code>), and functions work written either way.</p>
 <details class="deep"><summary>Read more</summary>
 <p>A name <code>learn</code> does not have goes to the Python package, and the compiler says so:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out wrap">warning: Dovy's own `sklearn` has no `NuSVC`: it comes from the Python package</code></pre></div>
 <p>You decide how far this goes, for each package or for the whole project:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[package]
 name = "app"
@@ -783,7 +783,7 @@ Added python scikit-learn, served by Dovy's own learn
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="console">$ dovy tree --native
 scikit-learn: `learn`, as learn.compat.sklearn
     native   KMeans, accuracy_score
-    python   SVC</code></pre></div>
+    python   NuSVC</code></pre></div>
 <p><code>requests</code> works the same way, over Dovy's own <code>http</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import py "requests"
 import dovy.http.{Response, Router, Server}

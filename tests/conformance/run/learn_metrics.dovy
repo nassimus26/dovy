@@ -1,0 +1,135 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `learn` package (17.2): the metrics, against
+// scikit-learn 1.10's results on the same data, which
+// tests/learn/reference.py writes below.
+
+import tensor.{Tensor, tensor}
+import learn.{balancedAccuracyScore, matthewsCorrcoef, cohenKappaScore, KappaWeights, zeroOneLoss, hammingLoss, fbetaScore, jaccardScore}
+import learn.{precisionScore, recallScore, f1Score, Average, labelScores, rocCurve, precisionRecallCurve, averagePrecisionScore, auc}
+import learn.{brierScoreLoss, hingeLoss, topKAccuracyScore, rocAucScoreOfClasses, ndcgScore, dcgScore, classificationReport}
+import learn.{rootMeanSquaredError, meanAbsolutePercentageError, medianAbsoluteError, maxError, explainedVarianceScore, meanSquaredLogError}
+import learn.{rootMeanSquaredLogError, meanPinballLoss, meanPoissonDeviance, meanGammaDeviance, Metric, Kernel}
+import learn.{silhouetteScore, silhouetteSamples, calinskiHarabaszScore, daviesBouldinScore, mutualInfoScore, normalizedMutualInfoScore}
+import learn.{adjustedMutualInfoScore, homogeneityCompletenessVMeasure, randScore, fowlkesMallowsScore, adjustedRandScore}
+import learn.{euclideanDistances, manhattanDistances, cosineDistances, cosineSimilarity, linearKernel, rbfKernel, polynomialKernel}
+import learn.{sigmoidKernel, laplacianKernel}
+
+// --- Reference
+const T: List<f64> = [2.0, 0.0, 2.0, 1.0, 2.0, 0.0, 2.0, 1.0, 1.0, 2.0, 0.0, 0.0, 2.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 2.0, 0.0, 1.0, 2.0, 2.0, 0.0, 0.0, 0.0, 2.0, 2.0, 0.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.0, 2.0]
+const P: List<f64> = [2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 2.0, 1.0, 1.0, 2.0, 0.0, 0.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 2.0, 0.0, 1.0, 2.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 0.0, 1.0, 1.0, 0.0, 2.0]
+const B: List<f64> = [1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0]
+const C: List<f64> = [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]
+const S: List<f64> = [1.2, 0.3, 1.2, 1.0, 0.6, 0.6, 1.0, 0.6, 1.0, 1.2, 0.1, 0.5, 1.1, 1.2, 0.5, 0.6, 1.2, 1.0, 0.3, 0.1, 0.7, 0.8, 0.1, 0.8, 0.2, 0.6, 0.8, 1.3, 0.7, 0.2, 0.0, 1.3, 1.1, 0.4, 0.7, 0.3, 0.9, 0.8, 0.7, 0.3, 0.6, 1.1, 0.4, 1.0, 1.2, 0.9, 0.6, 0.9, 0.0, 1.0]
+const CHANCES: List<f64> = [0.303830383, 0.09750975098, 0.598659866, 0.89, 0.0849, 0.0251, 0.0984, 0.2945, 0.6071, 0.1052, 0.7908, 0.104, 0.003200320032, 0.396539654, 0.600260026, 0.8322, 0.0671, 0.1007, 0.1925807419, 0.1408859114, 0.6665333467, 0.1145, 0.8365, 0.049, 0.0036, 0.7694, 0.227, 0.2611, 0.0085, 0.7304, 0.5803, 0.0939, 0.3258, 0.6539, 0.298, 0.0481, 0.1186, 0.3084, 0.573, 0.1601, 0.8327, 0.0072, 0.6523, 0.0798, 0.2679, 0.0002, 0.5924, 0.4074, 0.1223, 0.8045, 0.0732, 0.2367763224, 0.6303369663, 0.1328867113, 0.612, 0.0678, 0.3202, 0.6028, 0.2273, 0.1699, 0.5969, 0.2887, 0.1144, 0.01720172017, 0.4089408941, 0.5738573857, 0.7524, 0.1816, 0.066, 0.1608, 0.0506, 0.7886, 0.6198380162, 0.3166683332, 0.06349365063, 0.02590259026, 0.9530953095, 0.02100210021, 0.1387, 0.1813, 0.68, 0.0565, 0.0764, 0.8671, 0.5612, 0.1475, 0.2913, 0.8358, 0.0176, 0.1466, 0.6146614661, 0.3133313331, 0.07200720072, 0.096, 0.3067, 0.5973, 0.1963, 0.1858, 0.6179, 0.9223077692, 0.03229677032, 0.04539546045, 0.3621, 0.6106, 0.0273, 0.6532653265, 0.201420142, 0.1453145315, 0.0295, 0.6254, 0.3451, 0.2829, 0.1544, 0.5627, 0.2667, 0.5549, 0.1784, 0.8061, 0.0993, 0.0946, 0.845, 0.0204, 0.1346, 0.1297, 0.7671, 0.1032, 0.5517, 0.3389, 0.1094, 0.0466, 0.9498, 0.0036, 0.005, 0.2867, 0.7083, 0.1776177618, 0.6645664566, 0.1578157816, 0.0742, 0.8577, 0.0681, 0.1105, 0.5942, 0.2953, 0.8439843984, 0.08580858086, 0.0702070207, 0.0333, 0.102, 0.8647]
+const YT: List<f64> = [2.497, 1.08, 5.282, 3.093, 8.771, 11.927, 6.554, 9.208, 2.365, 5.04, 0.262, 1.176, 1.451, 3.662, 10.359, 0.189, 6.146, 0.306, 11.384, 4.811, 6.32, 5.006, 2.4, 1.508, 0.39, 0.376, 5.01, 1.872, 4.402, 4.462]
+const YP: List<f64> = [4.35, 2.801, 4.652, 1.81, 8.688, 12.944, 6.599, 8.868, 0.918, 4.729, 0.598, 1.24, 1.547, 3.73, 11.228, 0.898, 6.262, 2.146, 11.468, 3.256, 6.506, 3.503, 2.335, 1.021, 0.272, 0.609, 4.96, 0.394, 5.147, 3.827]
+const RELEVANCE: List<f64> = [1.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 3.0, 1.0, 3.0, 2.0, 0.0, 3.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 3.0]
+const ORDER: List<f64> = [0.3, -0.5, -0.8, 0.7, 0.2, 0.8, 0.1, -1.2, -0.1, 0.3, 0.8, 2.1, 2.8, -0.8, 0.8, -1.0, -0.0, -0.1, -0.8, 0.6, 0.4, -0.2, -1.4, 1.1]
+const CLASSES: List<f64> = [0.8404239766, 0.7606359649, 0.7587454765, 0.7587454765, 0.7755834829, 0.7921615202, 0.16, 0.16, 0.8404239766, 0.84, 0.9032258065, 0.7253963786, 0.7247227695, 0.8235294118, 0.9032258065, 0.9032258065, 0.84]
+const EACH: List<f64> = [0.8421052632, 0.8125, 0.8666666667, 0.8421052632, 0.8125, 0.8666666667, 0.8421052632, 0.8125, 0.8666666667, 19.0, 16.0, 15.0]
+const ROC_X: List<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1052631579, 0.2105263158, 0.4210526316, 0.6315789474, 0.7368421053, 0.8947368421, 1.0]
+const ROC_Y: List<f64> = [0.0, 0.06451612903, 0.2580645161, 0.3548387097, 0.5483870968, 0.6451612903, 0.7741935484, 0.8387096774, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+const ROC_CUTS: List<f64> = [1.3, 1.2, 1.1, 1.0, 0.9, 0.8, 0.7, 0.6, 0.4, 0.3, 0.2, 0.1, 0.0]
+const PR_X: List<f64> = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.8387096774, 0.7741935484, 0.6451612903, 0.5483870968, 0.3548387097, 0.2580645161, 0.06451612903, 0.0]
+const PR_Y: List<f64> = [0.62, 0.6458333333, 0.6888888889, 0.7209302326, 0.7948717949, 0.8378378378, 0.8857142857, 0.9285714286, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+const PR_CUTS: List<f64> = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3]
+const SCORES: List<f64> = [0.9769585253, 0.9711375212, 0.0832, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 0.8876521037, 0.828686555, 4.551704779]
+const NUMBERS: List<f64> = [0.9082772888, 0.6004704215, 0.4135, 1.853, 0.9269244203, 0.09642452378, 0.3105229843, 0.3327633333, 0.4383424064, 0.4034508593]
+const X: List<f64> = [1.823, 1.506, -1.115, -0.978, 1.96, -0.851, 0.843, -0.974, 0.142, 3.482, -0.007, -4.296, -1.756, 1.198, 1.305, 1.522, 1.835, 0.106, 3.395, 0.802, -1.705, -0.28, 0.383, -0.947, -0.078, 1.471, 0.201, 2.398, 0.735, -1.062, -0.745, 1.592, -1.431, -0.541, -0.327, -0.798, 1.785, 0.734, -2.006, 0.553, 0.785, -1.106, 0.687, -0.377, 0.715, 2.84, 1.276, 0.077, 0.905, 0.82, -1.442, 0.166, -0.339, 1.135, 1.3, 0.992, -2.847, 1.034, -0.487, -1.443, 0.276, 0.482, 0.467, 1.782, 2.062, -2.003, 2.455, -0.576, -0.46, -0.647, -0.635, 1.992, 3.742, -0.783, -2.541, -0.078, -1.2, -1.129, 0.792, 0.38, -1.988, 3.105, 1.317, -2.38, -0.766, 1.644, -0.162, -0.084, 0.252, 0.833, 0.043, 1.19, -4.226, -0.935, 1.402, -1.224, -0.002, -0.133, 0.855, 2.704, 0.286, -2.025, -0.483, 3.336, -1.819, 0.085, -0.186, -0.433, 2.138, 1.346, -3.937, -0.586, -0.388, 0.156, 2.864, 1.546, 0.353, 3.02, 1.24, -0.661]
+const Y: List<f64> = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0]
+const G: List<f64> = [1.0, 1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0]
+const Q: List<f64> = [2.323, 2.006, -0.615, -0.478, 2.46, -0.351, 1.343, -0.474, 0.642, 3.982, 0.493, -3.796, -1.256, 1.698, 1.805]
+const GROUPS: List<f64> = [0.1323296938, 0.1464097462, 9.441251986, 1.838595613, 0.8646885863, 0.7888514098, 0.7778945813, 0.7875178917, 0.7901894516, 0.7888514098, 0.9076923077, 0.8548456592, 0.7871711499]
+const SILHOUETTES: List<f64> = [-0.1204082169, 0.27477289, 0.2805307981, 0.3286298315, -0.4790456563, 0.02195191167, 0.3721222966, 0.09388730546, -0.02315475215, 0.1952670224, 0.3316825552, -0.05364284343, 0.1817633204, 0.1452276367, 0.3898911297, -0.03842229348, 0.1632959005, 0.4064952539, 0.1380089224, -0.1701942778, 0.3074794253, 0.1043428335, -0.1954953625, 0.2993769065, 0.3263236675, -0.1126521233, -0.2638076009, 0.380538229, 0.1141035429, 0.3582166154, -0.02548076629, 0.3075685337, 0.3950465794, 0.3504479473, 0.2500430328, 0.1148007403, 0.2866016532, -0.3033749701, -0.03756804473, 0.1980181801]
+const PAIRS: List<f64> = [0.8660254038, 3.309745156, 3.412308456, 4.352609677, 2.605458309, 0.8660254038, 3.712202311, 6.109886578, 2.690325073, 3.679734501, 0.8660254038, 5.401597356, 3.588204426, 5.952034442, 5.245307808, 0.8660254038, 4.247764706, 2.683330766, 3.782982157, 7.910617549, 1.5, 3.583, 5.217, 6.853, 4.019, 1.5, 5.248, 10.372, 4.217, 6.248, 1.5, 7.544, 5.853, 9.372, 8.544, 1.5, 6.191, 3.196, 6.434, 12.544, 0.02955833201, 0.7032036962, 1.02043175, 0.3809011895, 0.5125435255, 0.06032242377, 1.868715261, 1.012414515, 0.7505891132, 1.759670288, 0.1677188455, 0.7775621891, 0.1527630925, 0.9767117906, 0.6734347736, 0.01227650669, 1.240261373, 0.5373738929, 1.6822252, 1.790151379, 0.970441668, 0.2967963038, -0.02043175005, 0.6190988105, 0.4874564745, 0.9396775762, -0.8687152609, -0.01241451456, 0.2494108868, -0.7596702875, 0.8322811545, 0.2224378109, 0.8472369075, 0.02328820938, 0.3265652264, 0.9877234933, -0.2402613727, 0.4626261071, -0.6822251999, -0.7901513793, 7.94159, 2.183231, -0.082885, 10.716684, 3.224731, 5.587785, -2.848836, -0.17372, 1.018615, -2.788836, 1.684989, 1.921612, 12.234184, 0.30228, 2.337612, 30.169489, -1.745075, 3.020393, -2.45635, -12.139558, 0.7788007831, 0.02595292393, 0.02062434716, 0.001808838534, 0.1040582611, 0.7788007831, 0.0101175676, 3.942989629e-06, 0.08958061496, 0.01096023013, 0.7788007831, 5.972550954e-05, 0.01368114051, 7.438028977e-06, 0.0001040036392, 0.7788007831, 0.002443065522, 0.09070997046, 0.008477683828, 8.728215422e-10, 0.7985162188, 0.0373910503, 0.03040480268, 0.003401416556, 0.1304814902, 0.7985162188, 0.01601653264, 1.368494547e-05, 0.1140230452, 0.0172122524, 0.7985162188, 0.0001579588187, 0.02101406507, 2.422769397e-05, 0.0002602218036, 0.7985162188, 0.004458015799, 0.1153159877, 0.01365996209, 7.028018741e-09, 48.51516881, 5.157484471, 0.919383885, 95.58365574, 8.933013712, 23.45739198, 0.00012793264, 0.8361453745, 2.403617951, 0.0003487352727, 3.808570178, 4.415281056, 130.9464792, 1.333760707, 5.632189244, 1351.61368, 0.07319637095, 8.081849564, 0.005951061151, -28.27559911, 0.9986422485, 0.9387887279, 0.7497446474, 0.9997864022, 0.9689550063, 0.993495755, 0.05034539905, 0.7361825519, 0.871561316, 0.07027198482, 0.9156894615, 0.9275476461, 0.9999223279, 0.8007718487, 0.9446094803, 0.9999999995, 0.3955043376, 0.9645047068, 0.1792586951, -0.9954931079, 0.6065306597, 0.3029058241, 0.1756960088, 0.1018419341, 0.261932965, 0.6065306597, 0.1738898314, 0.03151368657, 0.2452035329, 0.1245975088, 0.6065306597, 0.080889871, 0.1421318686, 0.04398089253, 0.05796012528, 0.6065306597, 0.1269874944, 0.3446129646, 0.1171070662, 0.01527812315]
+// --- End of reference
+
+fun rows(values: List<f64>, width: Int): Tensor<f64> = tensor(values, [values.count / width, width])
+
+fun column(values: List<f64>): Tensor<f64> = tensor(values, [values.count])
+
+// Prints whether `a` and `b` agree within `tolerance`, relative to the
+// larger of the two when it is above 1, and by how much not.
+fun same(what: String, a: List<f64>, b: List<f64>, tolerance: f64) {
+    var worst = if a.count == b.count { 0.0 } else { 1.0e308 }
+    for i in 0..<(if a.count < b.count { a.count } else { b.count }) {
+        var scale = 1.0
+        if a[i].abs() > scale {
+            scale = a[i].abs()
+        }
+        let e = (a[i] - b[i]).abs() / scale
+        if not (e <= worst) {
+            worst = e
+        }
+    }
+    print(if worst <= tolerance { "$what ok" } else { "$what is off by $worst" })
+}
+
+fun joined(a: List<f64>, b: List<f64>): List<f64> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+fun main() {
+    let t = column(T)
+    let p = column(P)
+    let b = column(B)
+    let c = column(C)
+    let s = column(S)
+    let chances = rows(CHANCES, 3)
+    same("classes", [
+        balancedAccuracyScore(t, p), balancedAccuracyScore(t, p, adjusted = true), matthewsCorrcoef(t, p), cohenKappaScore(t, p),
+        cohenKappaScore(t, p, KappaWeights.Linear), cohenKappaScore(t, p, KappaWeights.Quadratic), zeroOneLoss(t, p), hammingLoss(t, p),
+        fbetaScore(t, p, 2.0, Average.Macro), fbetaScore(t, p, 0.5, Average.Weighted), fbetaScore(b, c, 2.0),
+        jaccardScore(t, p, Average.Macro), jaccardScore(t, p, Average.Weighted), jaccardScore(b, c),
+        precisionScore(b, c), recallScore(b, c), f1Score(t, p, Average.Micro),
+    ], CLASSES, 1e-9)
+    let each = labelScores(t, p)
+    same("each label", joined(joined(each.precision, each.recall), joined(each.f1, each.support.map { f64(it) })), EACH, 1e-9)
+    let roc = rocCurve(b, s)
+    same("ROC curve", joined(roc.x, roc.y), joined(ROC_X, ROC_Y), 1e-9)
+    print(roc.thresholds.slice(1) == ROC_CUTS)
+    let curve = precisionRecallCurve(b, s)
+    same("precision-recall curve", joined(curve.x, curve.y), joined(PR_X, PR_Y), 1e-9)
+    print(curve.thresholds == PR_CUTS)
+    let relevance = rows(RELEVANCE, 6)
+    let order = rows(ORDER, 6)
+    same("scores", [
+        averagePrecisionScore(b, s), auc(roc.x, roc.y), brierScoreLoss(b, column(S.map { if it > 1.0 { 1.0 } else { it } })),
+        hingeLoss(b, column(S.map { it * 2.0 - 1.0 })), topKAccuracyScore(t, chances, 2),
+        rocAucScoreOfClasses(t, chances), rocAucScoreOfClasses(t, chances, weighted = true), rocAucScoreOfClasses(t, chances, pairwise = true),
+        rocAucScoreOfClasses(t, chances, pairwise = true, weighted = true), ndcgScore(relevance, order), ndcgScore(relevance, order, 3), dcgScore(relevance, order),
+    ], SCORES, 1e-9)
+    let yt = column(YT)
+    let yp = column(YP)
+    same("numbers", [
+        rootMeanSquaredError(yt, yp), meanAbsolutePercentageError(yt, yp), medianAbsoluteError(yt, yp), maxError(yt, yp),
+        explainedVarianceScore(yt, yp), meanSquaredLogError(yt, yp), rootMeanSquaredLogError(yt, yp),
+        meanPinballLoss(yt, yp, 0.3), meanPoissonDeviance(yt, yp), meanGammaDeviance(yt, yp),
+    ], NUMBERS, 1e-9)
+    print(classificationReport(t, p))
+
+    let x = rows(X, 3)
+    let y = column(Y)
+    let g = column(G)
+    let (h, full, v) = homogeneityCompletenessVMeasure(y, g)
+    same("clusterings", [
+        silhouetteScore(x, g), silhouetteScore(x, g, Metric.Manhattan), calinskiHarabaszScore(x, g), daviesBouldinScore(x, g),
+        mutualInfoScore(y, g), normalizedMutualInfoScore(y, g), adjustedMutualInfoScore(y, g), h, full, v, randScore(y, g),
+        fowlkesMallowsScore(y, g), adjustedRandScore(Y, G),
+    ], GROUPS, 1e-9)
+    same("silhouettes", silhouetteSamples(x, g), SILHOUETTES, 1e-9)
+    let q = rows(Q, 3)
+    let few = rows(X.slice(0, 12), 3)
+    var all: List<f64> = []
+    for m in [
+        euclideanDistances(q, few), manhattanDistances(q, few), cosineDistances(q, few), cosineSimilarity(q, few), linearKernel(q, few),
+        rbfKernel(q, few), rbfKernel(q, few, gamma = 0.3), polynomialKernel(q, few), sigmoidKernel(q, few), laplacianKernel(q, few),
+    ] {
+        all.addAll(m.toList())
+    }
+    same("distances and kernels", all, PAIRS, 1e-9)
+}

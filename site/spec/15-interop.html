@@ -884,7 +884,8 @@ python = { package = "python-slugify", versions = "&gt;=8", module = "slugify", 
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p>Status: <code>sklearn</code> is served by <code>learn.compat.sklearn</code> in both compilers: linear, ridge and logistic regression, decision trees and random forests, <code>KMeans</code>, <code>StandardScaler</code>, <code>MinMaxScaler</code>, <code>make_pipeline</code> (the steps in a list, then the model), <code>train_test_split</code> and the metrics <code>learn</code> has.</p>
+<p>Status: <code>sklearn</code> is served by <code>learn.compat.sklearn</code> in both compilers, with everything <code>learn</code> has: about 125 models, transformers and splitters and over 80 functions, whose options are strings as in Python.</p>
+<p><code>make_pipeline</code> takes the steps in a list, then the model; what fits a model several times (<code>cross_val_score</code>, <code>GridSearchCV</code>, <code>BaggingClassifier</code>) takes a function that makes it, <code>{ sk.SVC() }</code>.</p>
 <p><code>requests</code>, <code>httpx</code>, <code>re</code>, <code>regex</code>, <code>tomllib</code>, <code>tomli</code>, <code>hashlib</code>, <code>hmac</code>, <code>secrets</code> and <code>base64</code> are served too. So are the warning for a gap, <code>native</code> on an entry of <code>[python-dependencies]</code>, <code>prefer-native</code>, <code>[provides]</code>, and <code>dovy tree --native</code>.</p>
 <p>A value that crosses between the facade and Python crosses as any other (15.3). <code>dovy add --python</code> chooses them. Verified entries in the registry and the facades of the other libraries of the table are the rest of the roadmap's row.</p>
 </details>

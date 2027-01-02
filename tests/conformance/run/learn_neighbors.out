@@ -1,0 +1,19 @@
+kneighbors ok
+true
+Manhattan ok
+Chebyshev ok
+cosine ok
+Minkowski ok
+true
+KNeighborsClassifier ok
+KNeighborsClassifier, by distance ok
+KNeighborsRegressor ok
+KNeighborsRegressor, by distance ok
+RadiusNeighborsClassifier ok
+RadiusNeighborsRegressor ok
+NearestCentroid ok
+true
+true
+LocalOutlierFactor ok
+true
+KernelDensity ok

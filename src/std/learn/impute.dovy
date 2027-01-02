@@ -1,0 +1,226 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Filling missing values (NaN), and different treatments for different
+// features, as scikit-learn's `SimpleImputer`, `KNNImputer`,
+// `ColumnTransformer` and `FeatureUnion`.
+
+import tensor.{Tensor, tensor}
+
+// What fills a missing value.
+pub enum Fill {
+    Mean
+    Median
+    MostFrequent
+    Constant(value: f64)
+}
+
+// Fills each missing value (NaN) from the other values of its feature. A
+// feature with no value is dropped, as in scikit-learn, but under
+// `Constant`, which fills it. `indicator` adds one column of 0 or 1 per
+// feature that had missing values, telling where.
+pub class SimpleImputer(pub fill: Fill = Fill.Mean, pub indicator: Bool = false) : Transformer {
+    // What fills each feature: NaN for one dropped.
+    pub var statistics: List<f64> = []
+    var marked: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "SimpleImputer")
+        statistics = []
+        marked = []
+        for j in 0..<d {
+            let known = columnAt(v, n, d, j).filter { not it.isNaN }
+            if known.count < n {
+                marked.add(j)
+            }
+            statistics.add(match fill {
+                Fill.Constant(value) -> value
+                Fill.Mean -> if known.count == 0 { 0.0 / 0.0 } else { meanAndDeviation(known).0 }
+                Fill.Median -> if known.count == 0 { 0.0 / 0.0 } else { percentile(known, 50.0) }
+                Fill.MostFrequent -> if known.count == 0 { 0.0 / 0.0 } else { mostFrequent(known) }
+            })
+        }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "SimpleImputer")
+        checkFitted(statistics.count, d, "SimpleImputer")
+        return tensorOfRows(n, { i -> {
+            var out: List<f64> = []
+            for j in 0..<d {
+                let s = statistics[j]
+                if not s.isNaN {
+                    let e = v[i * d + j]
+                    out.add(if e.isNaN { s } else { e })
+                }
+            }
+            if indicator {
+                for j in marked {
+                    out.add(if v[i * d + j].isNaN { 1.0 } else { 0.0 })
+                }
+            }
+            out
+        } })
+    }
+}
+
+// The value seen the most, the smallest on ties.
+internal fun mostFrequent(values: List<f64>): f64 {
+    let sorted = sortedFloats(values)
+    var best = sorted[0]
+    var most = 0
+    var run = 0
+    for (i, e) in sorted.indexed() {
+        run = if i > 0 and sorted[i - 1] == e { run + 1 } else { 1 }
+        if run > most {
+            most = run
+            best = e
+        }
+    }
+    return best
+}
+
+// Fills each missing value (NaN) with the mean over the `neighbors`
+// samples nearest by the features both have.
+pub class KNNImputer(pub neighbors: AtLeastOne = 5, pub weights: Weights = Weights.Uniform) : Transformer {
+    var kept: List<f64> = []
+    var m = 0
+    var d = 0
+    var means: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, features) = matrix(x, "KNNImputer")
+        kept = v
+        m = n
+        d = features
+        means = allRows(d).map { j -> {
+            let known = columnAt(v, n, d, j).filter { not it.isNaN }
+            if known.count == 0 { 0.0 / 0.0 } else { meanAndDeviation(known).0 }
+        } }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "KNNImputer")
+        checkFitted(d, features, "KNNImputer")
+        return tensorOfRows(n, { i -> {
+            var out: List<f64> = []
+            var away: List<f64> = []
+            if (v.slice(i * d, i * d + d).any { it.isNaN }) {
+                away = allRows(m).map { nanDistance(v, i, kept, it, d) }
+            }
+            for j in 0..<d {
+                let e = v[i * d + j]
+                if means[j].isNaN {
+                    continue
+                }
+                if not e.isNaN {
+                    out.add(e)
+                    continue
+                }
+                let near = allRows(m).filter({ not kept[it * d + j].isNaN and not away[it].isNaN }).sortedBy { away[it] }
+                if near.count == 0 {
+                    out.add(means[j])
+                    continue
+                }
+                let exact = weights == Weights.Distance and away[near[0]] == 0.0
+                var sum = 0.0
+                var total = 0.0
+                for r in near.slice(0, if neighbors < near.count { neighbors } else { near.count }) {
+                    let w = if weights == Weights.Uniform { 1.0 } else if exact { if away[r] == 0.0 { 1.0 } else { 0.0 } } else { 1.0 / away[r] }
+                    sum += w * kept[r * d + j]
+                    total += w
+                }
+                out.add(sum / total)
+            }
+            out
+        } })
+    }
+}
+
+// The distance over the features both rows have, scaled up as if the
+// others were like them; NaN when there are none.
+internal fun nanDistance(a: List<f64>, i: Int, b: List<f64>, j: Int, d: Int): f64 {
+    var s = 0.0
+    var both = 0
+    for q in 0..<d {
+        let e = a[i * d + q] - b[j * d + q]
+        if not e.isNaN {
+            s += e * e
+            both += 1
+        }
+    }
+    return if both == 0 { 0.0 / 0.0 } else { (s * f64(d) / f64(both)).sqrt() }
+}
+
+// `n` rows, each made by `of`, as a matrix.
+internal fun tensorOfRows(n: Int, of: (Int) -> List<f64>): Tensor<f64> {
+    var out: List<f64> = []
+    for i in 0..<n {
+        out.addAll(of(i))
+    }
+    return tensor(out, [n, if n == 0 { 0 } else { out.count / n }])
+}
+
+// What `ColumnTransformer` does with the features no step takes.
+pub enum Remainder {
+    Drop
+    Passthrough
+}
+
+// A step of `ColumnTransformer`: what to apply, and to which features.
+pub class OnColumns(pub columns: List<Int>, pub step: any Transformer)
+
+// Gives different features different steps and puts the results side by
+// side: numbers scaled, categories encoded.
+pub class ColumnTransformer(pub steps: List<OnColumns>, pub remainder: Remainder = Remainder.Drop) : Transformer {
+    var d = 0
+
+    pub fun fit(x: Tensor<f64>) {
+        d = matrix(x, "ColumnTransformer").2
+        for s in steps {
+            s.step.fit(columnsOf(x, s.columns))
+        }
+    }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) {
+        d = matrix(x, "ColumnTransformer").2
+        for s in steps {
+            s.step.fitTargets(columnsOf(x, s.columns), y)
+        }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (_, n, features) = matrix(x, "ColumnTransformer")
+        checkFitted(d, features, "ColumnTransformer")
+        var parts: List<(List<f64>, Int)> = []
+        for s in steps {
+            let part = s.step.transform(columnsOf(x, s.columns))
+            parts.add((part.toList(), part.shape[1]))
+        }
+        if remainder == Remainder.Passthrough {
+            let rest = allRows(d).filter { j -> steps.all { not it.columns.contains(j) } }
+            parts.add((columnsOf(x, rest).toList(), rest.count))
+        }
+        return sideBySide(parts, n)
+    }
+}
+
+// Several transformers of the same samples, their results side by side.
+pub class FeatureUnion(pub steps: List<any Transformer>) : Transformer {
+    pub fun fit(x: Tensor<f64>) {
+        for s in steps {
+            s.fit(x)
+        }
+    }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) {
+        for s in steps {
+            s.fitTargets(x, y)
+        }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> = sideBySide(steps.map { s -> {
+        let part = s.transform(x)
+        (part.toList(), part.shape[1])
+    } }, x.shape[0])
+}

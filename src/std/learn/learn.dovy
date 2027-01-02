@@ -31,6 +31,9 @@ pub trait Transformer {
         fit(x)
         return transform(x)
     }
+    // `fit` for a transformer that also learns from the targets, as a
+    // choice of features does; the others do without them.
+    fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) { fit(x) }
 }
 
 // A model of targets from samples.
@@ -42,6 +45,40 @@ pub trait Estimator {
     // How well it predicts `y` from `x`: accuracy for a classifier, the
     // coefficient of determination R² for a regressor.
     fun score(x: Tensor<f64>, y: Tensor<f64>): f64
+    // Whether its targets are class labels.
+    fun classifies(): Bool = false
+    // The probability of each class, for a model that gives them.
+    fun chances(x: Tensor<f64>): Chances? = null
+    // The signed scores of `Scored`, for a model that gives them.
+    fun margins(x: Tensor<f64>): Tensor<f64>? = null
+    // The same for sparse samples. The models used on texts work on them
+    // as they are; the others on a dense copy.
+    fun fitSparse(x: Sparse, y: Tensor<f64>) { fit(x.dense(), y) }
+    fun predictSparse(x: Sparse): Tensor<f64> = predict(x.dense())
+    fun chancesSparse(x: Sparse): Chances? = chances(x.dense())
+    fun marginsSparse(x: Sparse): Tensor<f64>? = margins(x.dense())
+    fun scoreSparse(x: Sparse, y: Tensor<f64>): f64 = if classifies() { accuracyScore(y, predictSparse(x)) } else { r2Score(y, predictSparse(x)) }
+}
+
+// The probability of each class for each row, `[samples, classes]`, and
+// the labels its columns are for.
+pub value Chances(pub classes: List<Int>, pub values: Tensor<f64>)
+
+// A classifier that gives a probability to each class it has seen. One of
+// your own also overrides `chances`, which searches, votes and scorers ask
+// any model for.
+pub trait Probabilistic : Estimator {
+    // The class labels, in increasing order: the columns of
+    // `predictProba`.
+    get classes: List<Int>
+    // The probability of each class for each row: `[samples, classes]`.
+    fun predictProba(x: Tensor<f64>): Tensor<f64>
+}
+
+// A model that gives each row a signed score: above 0 for the second of
+// two classes, or one column per class.
+pub trait Scored : Estimator {
+    fun decisionFunction(x: Tensor<f64>): Tensor<f64>
 }
 
 // Transformers applied in order, then an estimator: `fit` fits each
@@ -51,7 +88,8 @@ pub class Pipeline(pub steps: List<any Transformer>, pub model: any Estimator) :
     pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
         var z = x
         for s in steps {
-            z = s.fitTransform(z)
+            s.fitTargets(z, y)
+            z = s.transform(z)
         }
         model.fit(z, y)
     }
@@ -67,6 +105,12 @@ pub class Pipeline(pub steps: List<any Transformer>, pub model: any Estimator) :
     pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(transformed(x))
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(transformed(x), y)
+
+    pub override fun classifies(): Bool = model.classifies()
+
+    pub override fun chances(x: Tensor<f64>): Chances? = model.chances(transformed(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = model.margins(transformed(x))
 }
 
 // --- Shared helpers ---
@@ -136,6 +180,9 @@ pub class Random(seed: Int = 0) {
     // A whole number in 0..<n.
     pub fun below(n: Int): Int = Int(next() % u64(n))
 
+    // A number from the normal distribution of mean 0 and deviation 1.
+    pub fun normal(): f64 = (-2.0 * (1.0 - unit()).log()).sqrt() * (6.283185307179586 * unit()).cos()
+
     // 0..<n in a random order (Fisher-Yates).
     pub fun permutation(n: Int): List<Int> {
         var out: List<Int> = []
@@ -151,5 +198,16 @@ pub class Random(seed: Int = 0) {
             i -= 1
         }
         return out
+    }
+}
+
+// Groups samples without being told the groups.
+pub trait Clusterer {
+    fun fit(x: Tensor<f64>)
+    // The group of each sample `fit` saw; -1 for a sample of none.
+    get labels: List<Int>
+    fun fitPredict(x: Tensor<f64>): Tensor<f64> {
+        fit(x)
+        return tensor(labels.map { f64(it) }, [labels.count])
     }
 }

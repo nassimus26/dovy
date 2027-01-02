@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `learn` package (17.2): scikit-learn's own names, which `import py "sklearn"` binds, against
+// scikit-learn 1.10's results on the same data, which
+// tests/learn/reference.py writes below.
+
+import tensor.{Tensor, tensor}
+import learn.{Estimator, Transformer, Clusterer}
+import py "sklearn" as sk
+
+// --- Reference
+const X: List<f64> = [-0.133, -3.531, -2.409, 0.284, 2.185, 1.31, 1.4, 3.23, -0.015, -1.956, -1.847, -1.824, 0.454, 5.009, -2.028, -0.896, 3.989, 3.198, -0.321, 2.007, 2.8, -2.835, 1.509, 1.137, -0.079, 5.366, -0.737, -2.109, -0.121, -2.292, 0.37, 0.015, 0.178, -2.417, 3.37, -1.491, -0.759, -2.479, 2.65, -0.627, 2.511, -1.911, 1.288, 3.895, 1.509, -0.938, -0.272, 2.439, 0.608, 0.85, -2.191, 2.015, 3.091, 2.059, -1.531, 0.813, -4.297, -2.323, 2.644, -2.19, 0.171, 2.684, -1.211, -1.187, -0.969, -2.722, -2.144, 3.645, -2.623, -0.183, 3.646, -0.139, -1.636, -1.124, -0.345, -0.782, 4.062, -0.379, -3.192, 3.38, 1.957, -1.755, -2.338, 2.659, -2.268, 0.985, -0.638, 0.102, 3.779, 0.249, -1.943, -2.607, 2.209, 0.696, 1.165, -0.798, 1.526, 2.329, 1.065, -1.305, 0.222, -0.308, 0.17, 2.145, 1.091, 1.12, 1.867, 1.711, -1.989, -0.675, -1.685, -0.313, 1.749, -0.809, -1.656, 1.88, 1.768, -0.914, -0.032, -0.359, -1.204, 1.298, -0.697, -1.217, 2.629, -0.893, -0.007, -2.596, -0.142, -0.471, 2.133, -1.254, -0.017, 3.894, 0.879, -1.892, -2.064, -0.595, 1.037, 0.345, -0.674, 1.127, 5.971, 1.806, 1.549, 1.801, 0.039, -1.505, 3.16, -1.756, -2.241, 1.456, -2.024, -0.795, -1.397, -1.264, -1.165, 3.744, -0.195, -0.133, 4.621, -1.458, 0.096, -0.025, 0.537, 1.454, 3.113, -2.559, -2.866, 3.27, -0.098, -3.949, -1.629, -0.288, 2.06, 1.107, -2.775, 1.773, 4.708, 2.906]
+const Y: List<f64> = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0]
+const SCORES: List<f64> = [0.4666666667, 0.5333333333, 0.5333333333, 0.6]
+const MACRO: List<f64> = [0.7008547009, 0.6917043741, 0.6654761905]
+const BEST: List<f64> = [1.0, 0.05, 0.75]
+const HELD: List<f64> = [0.0, 2.0, 2.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 1.0, 1.0, 1.0, 0.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0, 0.0, 2.0, 0.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0, 2.0, 1.0, 1.0, 0.0, 2.0, 2.0, 0.0, 1.0, 2.0, 0.0, 1.0, 2.0]
+const CHANCES: List<f64> = [0.8935912209, 0.1005809047, 0.005827874384, 0.1678283488, 0.3048770063, 0.5272946449, 0.06775932054, 0.4160751544, 0.516165525, 0.8265358518, 0.1523799031, 0.02108424502, 0.02134675622, 0.5128211536, 0.4658320902, 0.04150321225, 0.113527946, 0.8449688417, 0.1891714734, 0.1886612031, 0.6221673235, 0.394526857, 0.2397204759, 0.3657526671, 0.01753001407, 0.3436813092, 0.6387886767, 0.5904438804, 0.343709003, 0.06584711663, 0.5102747976, 0.3193463739, 0.1703788285, 0.1226169971, 0.4845344752, 0.3928485278, 0.9066845409, 0.05184642739, 0.04146903176, 0.1500389554, 0.5776862451, 0.2722747994, 0.03771697954, 0.2387291973, 0.7235538231, 0.6424085226, 0.1464512388, 0.2111402385, 0.2945137184, 0.5713051083, 0.1341811734, 0.06014448791, 0.2395224864, 0.7003330257, 0.3229851171, 0.6151308231, 0.06188405978, 0.1832369699, 0.5547935556, 0.2619694745, 0.1216345664, 0.5312790037, 0.3470864299, 0.6562908845, 0.3079071224, 0.03580199314, 0.09155730225, 0.5964164611, 0.3120262366, 0.06697319239, 0.381682342, 0.5513444656, 0.7737772615, 0.1701090324, 0.05611370608, 0.05508858738, 0.3751845916, 0.569726821, 0.1194596475, 0.1768693339, 0.7036710186, 0.9146427838, 0.04535141629, 0.04000579987, 0.4568342398, 0.3461487517, 0.1970170085, 0.05655747015, 0.3412169452, 0.6022255846, 0.9306026349, 0.04154938975, 0.02784797536, 0.2800070533, 0.4860875502, 0.2339053965, 0.1242212335, 0.3475615069, 0.5282172596, 0.5512022454, 0.2996608124, 0.1491369422, 0.1770536318, 0.3217732227, 0.5011731455, 0.1785664211, 0.2933191152, 0.5281144637, 0.6920455636, 0.2542767459, 0.05367769057, 0.2389857772, 0.4748479463, 0.2861662766, 0.2693667873, 0.2329522912, 0.4976809215, 0.5745792826, 0.2951867039, 0.1302340135, 0.347238708, 0.4137282784, 0.2390330135, 0.1635085024, 0.4659264573, 0.3705650403, 0.8714216204, 0.1060848459, 0.02249353376, 0.1917870402, 0.5182602487, 0.2899527112, 0.05073042794, 0.2759107157, 0.6733588564, 0.8696591292, 0.1064788259, 0.02386204488, 0.3968531272, 0.4341964416, 0.1689504313, 0.00631921041, 0.1309680368, 0.8627127528, 0.1761757156, 0.4539245274, 0.3698997571, 0.1179468099, 0.5363994009, 0.3456537892, 0.343083551, 0.4857733644, 0.1711430847, 0.7502866088, 0.2094153074, 0.04029808373, 0.07474034654, 0.3662947236, 0.5589649299, 0.0323503305, 0.4666290252, 0.5010206443, 0.5382849696, 0.2836211925, 0.1780938379, 0.06446396639, 0.6774759679, 0.2580600658, 0.1419261838, 0.3427106779, 0.5153631383, 0.8899732614, 0.08295817599, 0.02706856258, 0.1885468668, 0.6867863709, 0.1246667623, 0.0143990058, 0.1216971695, 0.8639038247]
+const COLUMNS: List<f64> = [0.3369218952, -1.267175479, 0.0, 0.6340277993, 0.8975086609, 0.6015575668, 1.429160147, 0.126278092, 0.7115344138, -0.9619367696, -0.9266699073, 0.1772258472, 0.7551501103, -1.045410312, 0.8987581562, -0.2067035361, 1.996439464, 0.7914123342, 0.2029748689, 1.764779263, 0.5828246685, -1.588210366, 0.7968121413, 0.5304146495, 0.375396041, -0.2939698104, 0.9363291939, -1.070946849, -1.199074365, 0.3588718165, 0.695301439, 0.2386158277, 0.3731845927, -1.290391978, -0.7328436587, 0.7262681541, -0.1090932031, 1.677470142, 0.110713534, -0.01504529099, -0.9773091975, 0.6358661334, 1.349361919, 1.013338761, 0.7815196801, -0.2366278718, 1.554655312, 0.3429804252, 0.8648726744, -1.140286223, 0.4610608293, 1.867337919, 1.333472205, 0.6969059145, -0.659130992, -2.366106282, 0.4571669122, -1.223418465, -1.139704163, 0.6498631867, 0.5535170867, -0.5698666328, 0.6540728268, -0.4140364332, -1.449360512, 0.2696274469, -1.095883796, -1.391736492, 0.7552094296, 0.3012976861, 0.05410255198, 0.7553146706, -0.7339418312, -0.0658019742, 0.2533150916, -0.1254803393, -0.08559204162, 0.7990949274, -1.842567219, 1.274102003, 0.7273205641, -0.8187274489, 1.682708689, 0.1255525153, -1.184231835, -0.2363457906, 0.4752683646, 0.5043556781, 0.279942145, 0.7693117238, -0.9526744752, 1.420781326, 0.09724268575, 0.9275712825, -0.3294755196, 0.4942117449, 1.518933154, 0.7549037632, 0.6167122711, -0.4981095667, -0.04426572435, 0.3949694801, 0.5528046025, 0.7700373442, 0.5973479268, 1.229664576, 1.130915044, 0.5680909282, -0.9854487476, -0.8457634552, 0.3005683014, 0.2086747423, -0.3358781885, 0.55567249, -0.7481915148, 1.16409251, 0.5694590613, -0.2195282514, -0.07395082549, 0.3682382656, -0.4261486643, -0.2706873782, 0.5082087981, -0.4354109587, -0.3847712963, 0.6482845717, 0.4266949022, 0.05235636956, 0.09840033677, 0.09610224149, -0.5948952475, 0.5960850347, 0.4195700604, 0.6466404532, 0.7814144391, -0.9163377819, -0.2113171759, 0.1543885498, 1.170528389, -0.2572999796, 0.4079141233, 1.234651965, 1.186210821, 1.0, 1.53532029, 0.1577093756, 0.5611450221, -0.6406064032, -0.8870897724, 0.7041675437, -1.164994762, -1.043082069, 0.5248368764, -0.1347426337, -0.6007158555, 0.224584298, -0.3983617812, 0.02150714681, 0.7656282888, 0.3369218952, -0.713635652, 0.8579246474, 0.500080773, 0.4475756573, 0.3689749526, 1.467634293, -1.3544846, 0.6992212166, -1.610297376, 0.07796704506, 0.7157440539, -2.381917745, -0.03262450821, 0.2001683856, 1.899399707, -1.480209734, 0.4881077668, 1.694916747, 1.826477708, 0.8670806146]
+const METRICS: List<f64> = [0.8189122179, 0.8254513094, 0.8166666667, 0.8571428571, 0.8166666667, 0.1325, 0.4952749686, 0.9075, 0.5318381533, 0.119083469]
+const ROC: List<f64> = [0.0, 0.05, 0.15, 0.15, 0.3, 0.3, 0.5, 0.5, 0.55, 0.55, 0.65, 0.65, 0.7, 0.7, 0.8, 0.8, 0.85, 0.85, 1.0, 1.0, 1.0, 1.0]
+const BOOSTED: List<f64> = [-2.119920091, -1.928384432, -1.928384432, -1.175867784, -1.928384432, -2.119920091, -2.119920091, -4.146899384, -2.119920091, -1.567087321, -1.928384432, -4.146899384, -2.119920091, -2.119920091, -1.928384432, -2.119920091, -1.928384432, -1.928384432, -2.119920091, -4.146899384, -1.928384432, -2.119920091, -3.787454345, -2.119920091, -2.119920091, -2.119920091, -4.146899384, -1.175867784, -3.787454345, -1.928384432, -1.175867784, -1.928384432, -1.928384432, -2.119920091, -1.928384432, -1.928384432, -1.175867784, -2.119920091, -2.119920091, -2.119920091, -2.119920091, -2.119920091, -1.928384432, -2.119920091, -2.119920091, -1.175867784, -1.928384432, -1.928384432, -1.928384432, -2.119920091, -3.787454345, -2.119920091, -2.119920091, -2.119920091, -1.928384432, -1.928384432, -4.146899384, -2.528970727, -1.647114876, -1.928384432]
+const SGD: List<f64> = [0.9494399876, -0.9664621172, 0.0, -0.1421588324]
+const PCA: List<f64> = [0.541537235, 0.2936831134]
+// --- End of reference
+
+fun rows(values: List<f64>, width: Int): Tensor<f64> = tensor(values, [values.count / width, width])
+
+fun column(values: List<f64>): Tensor<f64> = tensor(values, [values.count])
+
+// Prints whether `a` and `b` agree within `tolerance`, relative to the
+// larger of the two when it is above 1, and by how much not.
+fun same(what: String, a: List<f64>, b: List<f64>, tolerance: f64) {
+    var worst = if a.count == b.count { 0.0 } else { 1.0e308 }
+    for i in 0..<(if a.count < b.count { a.count } else { b.count }) {
+        var scale = 1.0
+        if a[i].abs() > scale {
+            scale = a[i].abs()
+        }
+        let e = (a[i] - b[i]).abs() / scale
+        if not (e <= worst) {
+            worst = e
+        }
+    }
+    print(if worst <= tolerance { "$what ok" } else { "$what is off by $worst" })
+}
+
+fun joined(a: List<f64>, b: List<f64>): List<f64> {
+    var out = a
+    out.addAll(b)
+    return out
+}
+
+// Fits each model and says whether its score is at least `low`.
+fun fits(what: String, x: Tensor<f64>, y: Tensor<f64>, low: f64, models: List<any Estimator>) {
+    var poor: List<Int> = []
+    for (i, m) in models.indexed() {
+        m.fit(x, y)
+        if m.score(x, y) < low {
+            poor.add(i)
+        }
+    }
+    print("${what}: ${models.count}, below ${low}: ${poor}")
+}
+
+fun main() {
+    let (x, y) = (rows(X, 3), column(Y))
+    let margin = column(allOf(x).map { it.0 - it.1 })
+    let two = column(Y.map { if it > 0.0 { 1.0 } else { 0.0 } })
+    same("cross_val_score", sk.crossValScore({ sk.SVC(C = 2.0, kernel = "poly", degree = 2, tol = 1e-8) }, x, y, cv = 4), SCORES, 1e-9)
+    same("cross_val_score, scoring", sk.crossValScore({ sk.KNeighborsClassifier(3, weights = "distance", metric = "manhattan") }, x, y, scoring = "f1_macro", cv = 3), MACRO, 1e-9)
+    let search = sk.GridSearchCV({ p -> sk.SVC(C = p["C"] ?? 1.0, gamma = p["gamma"], tol = 1e-8) }, sk.ParameterGrid(["C": [0.1, 1.0, 10.0], "gamma": [0.05, 0.5]]), cv = 3)
+    search.fit(x, y)
+    same("GridSearchCV", [search.bestParams_["C"] ?? 0.0, search.bestParams_["gamma"] ?? 0.0, search.bestScore_], BEST, 1e-9)
+    same("cross_val_predict", sk.crossValPredict({ sk.RidgeClassifier() }, x, y).toList(), HELD, 1e-9)
+    let steps = sk.Pipeline([("fill", sk.SimpleImputer(strategy = "median")), ("size", sk.RobustScaler())], ("model", sk.LogisticRegression(C = 0.5, tol = 1e-10, maxIter = 5000)))
+    steps.fit(x, y)
+    same("Pipeline", steps.predictProba(x).toList(), CHANCES, 1e-6)
+    let columns = sk.ColumnTransformer([("a", sk.StandardScaler(), [0, 2]), ("b", sk.MinMaxScaler(), [1])])
+    same("ColumnTransformer", columns.fitTransform(x).toList(), COLUMNS, 1e-9)
+    let near = sk.KNeighborsClassifier(5)
+    near.fit(x, y)
+    let said = near.predict(x)
+    same("metrics", [sk.f1Score(y, said, average = "macro"), sk.precisionScore(y, said, average = "weighted"), sk.recallScore(y, said, average = "micro"), sk.cohenKappaScore(y, said, weights = "quadratic"), sk.balancedAccuracyScore(y, said), sk.rocAucScore(two, margin), sk.averagePrecisionScore(two, margin), sk.rocAucScore(y, tensor(CHANCES, [60, 3]), multiClass = "ovr"), sk.adjustedRandScore(y, said), sk.silhouetteScore(x, y)], METRICS, 1e-9)
+    same("roc_curve", sk.rocCurve(two, margin).0, ROC, 1e-9)
+    let one = tensor(allOf(x).map { it.0 }, [60, 1])
+    let boosted = sk.GradientBoostingRegressor(loss = "huber", alpha = 0.8, nEstimators = 10, maxDepth = 2)
+    boosted.fit(one, margin)
+    same("GradientBoostingRegressor", boosted.predict(one).toList(), BOOSTED, 1e-9)
+    let sgd = sk.SGDRegressor(penalty = "elasticnet", alpha = 0.01, shuffle = false, maxIter = 20)
+    sgd.fit(x, margin)
+    same("SGDRegressor", joined(sgd.coef_.toList(), [sgd.intercept_]), SGD, 1e-9)
+    let pca = sk.PCA(nComponents = 2)
+    pca.fit(x)
+    same("PCA", pca.explainedVarianceRatio_, PCA, 1e-9)
+
+    fits("classifiers", x, y, 0.55, [
+        sk.LogisticRegression(l1Ratio = 1.0, maxIter = 1000), sk.LogisticRegression(classWeight = "balanced"), sk.RidgeClassifier(), sk.LinearSVC(),
+        sk.LinearDiscriminantAnalysis(), sk.QuadraticDiscriminantAnalysis(), sk.GaussianNB(), sk.NearestCentroid(), sk.RadiusNeighborsClassifier(radius = 3.0),
+        sk.DecisionTreeClassifier(maxDepth = 3, criterion = "entropy"), sk.RandomForestClassifier(20), sk.ExtraTreesClassifier(20), sk.GradientBoostingClassifier(nEstimators = 10),
+        sk.HistGradientBoostingClassifier(maxIter = 10, minSamplesLeaf = 5), sk.AdaBoostClassifier(10), sk.BaggingClassifier({ sk.DecisionTreeClassifier() }, 5),
+        sk.VotingClassifier([("a", sk.GaussianNB()), ("b", sk.SVC())]), sk.VotingClassifier([("a", sk.GaussianNB()), ("b", sk.LogisticRegression())], voting = "soft"),
+        sk.StackingClassifier([{ sk.GaussianNB() }, { sk.LogisticRegression() }], cv = 3), sk.OneVsRestClassifier({ sk.SVC() }), sk.OneVsOneClassifier({ sk.LinearSVC() }),
+        sk.CalibratedClassifierCV({ sk.LinearSVC() }, method = "isotonic", cv = 3), sk.MLPClassifier([10], activation = "tanh", solver = "lbfgs"), sk.SGDClassifier(loss = "log_loss", alpha = 0.1), sk.Perceptron(),
+    ])
+    fits("regressors", x, margin, 0.7, [
+        sk.LinearRegression(), sk.Ridge(), sk.RidgeCV(), sk.Lasso(0.1), sk.LassoCV(cv = 3), sk.ElasticNet(0.1), sk.ElasticNetCV(cv = 3), sk.HuberRegressor(), sk.BayesianRidge(),
+        sk.RANSACRegressor(), sk.TweedieRegressor(alpha = 0.1), sk.SVR(C = 10.0), sk.LinearSVR(), sk.KernelRidge(kernel = "rbf", alpha = 0.1), sk.KNeighborsRegressor(), sk.RadiusNeighborsRegressor(radius = 2.0),
+        sk.DecisionTreeRegressor(), sk.RandomForestRegressor(20), sk.ExtraTreesRegressor(20), sk.GradientBoostingRegressor(), sk.HistGradientBoostingRegressor(minSamplesLeaf = 5),
+        sk.AdaBoostRegressor(20), sk.BaggingRegressor(), sk.VotingRegressor([("a", sk.LinearRegression()), ("b", sk.Ridge())]), sk.StackingRegressor([{ sk.Ridge() }]), sk.MLPRegressor([10], solver = "lbfgs"),
+    ])
+    let sizes = column(margin.toList().map { it.exp() })
+    for m in [sk.PoissonRegressor(0.1) as any Estimator, sk.GammaRegressor(0.1)] {
+        m.fit(x, sizes)
+        print(m.score(x, sizes) > 0.5)
+    }
+    let count = tensor(X.map { (it.abs() * 3.0).round() }, [60, 3])
+    fits("counts", count, y, 0.3, [sk.MultinomialNB(), sk.ComplementNB(), sk.BernoulliNB(binarize = 2.0), sk.CategoricalNB(), sk.DummyClassifier()])
+
+    let transformers: List<any Transformer> = [
+        sk.MaxAbsScaler(), sk.Normalizer("l1"), sk.Binarizer(), sk.FunctionTransformer({ it.map { it * 2.0 } }), sk.PolynomialFeatures(), sk.KBinsDiscretizer(3, encode = "ordinal", strategy = "uniform"),
+        sk.QuantileTransformer(10, outputDistribution = "normal"), sk.PowerTransformer(), sk.KNNImputer(), sk.VarianceThreshold(), sk.SelectKBest(k = 2), sk.SelectPercentile(percentile = 70.0),
+        sk.SelectFromModel(sk.RandomForestClassifier(10), { it.featureImportances_ }), sk.RFE(sk.LinearRegression(), { it.coef_.toList() }, 2), sk.TruncatedSVD(), sk.KernelPCA(kernel = "rbf"), sk.FastICA(2),
+        sk.FeatureUnion([("a", sk.StandardScaler()), ("b", sk.PCA(1))]),
+    ]
+    print(transformers.map { t -> {
+        t.fitTargets(x, y)
+        t.transform(x).shape[1]
+    } })
+    let positive = tensor(X.map { it.abs() }, [60, 3])
+    print("${sk.NMF(2).fitTransform(positive).shape} ${sk.OneHotEncoder(handleUnknown = "ignore").fitTransform(count).shape[0]}")
+    let clusterers: List<any Clusterer> = [
+        sk.KMeans(3), sk.MiniBatchKMeans(3), sk.AgglomerativeClustering(3, linkage = "average", metric = "manhattan"), sk.DBSCAN(1.5), sk.HDBSCAN(), sk.OPTICS(), sk.MeanShift(),
+        sk.SpectralClustering(3, affinity = "nearest_neighbors"), sk.AffinityPropagation(), sk.GaussianMixture(3, covarianceType = "diag"),
+    ]
+    print(clusterers.map { it.fitPredict(x).shape[0] })
+    print("${sk.TSNE(perplexity = 10.0, maxIter = 260).fitTransform(x).shape} ${sk.Isomap(10).fitTransform(x).shape} ${sk.SpectralEmbedding(affinity = "rbf").fitTransform(x).shape}")
+    print("${sk.LocalOutlierFactor().fitPredict(x).shape} ${sk.IsolationForest(20).fitPredict(x).shape}")
+    let words = sk.TfidfVectorizer(stopWords = "english", ngramRange = (1, 2))
+    let counts = words.fitTransform(["The cat sat down", "The dog and the cat"])
+    print("${counts.shape} ${words.getFeatureNamesOut()}")
+    let labels = sk.LabelEncoder<String>()
+    print("${labels.fitTransform(["b", "a", "b"]).toList()} ${labels.classes_}")
+    let (xa, xb, ya, yb) = sk.trainTestSplit(x, y, testSize = 0.2, stratify = true)
+    print("${xa.shape} ${xb.shape} ${ya.shape} ${yb.shape}")
+    let iris = sk.loadIris()
+    print("${iris.data.shape} ${iris.targetNames}")
+    print(sk.StratifiedKFold(3).split(x, y).map { it.1.count })
+}
+
+fun allOf(x: Tensor<f64>): List<(f64, f64, f64)> {
+    let v = x.toList()
+    return (0..<x.shape[0]).toList().map { (v[it * 3], v[it * 3 + 1], v[it * 3 + 2]) }
+}

@@ -1,0 +1,486 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Nearest neighbours, as scikit-learn's `sklearn.neighbors`: searches by
+// count or by radius, the classifiers and regressors over them, nearest
+// centroids, local outliers and kernel densities. Distances are computed
+// to every sample kept, on every core; equal distances go to the sample
+// that came first.
+
+import tensor.{Tensor, tensor}
+
+// How far two samples are from each other.
+pub enum Metric {
+    Euclidean
+    // The sum of the differences.
+    Manhattan
+    // The largest difference.
+    Chebyshev
+    // `(Σ |a - b|ᵖ) ^ (1 / p)`
+    Minkowski(p: f64)
+    // One minus the cosine of the angle between them.
+    Cosine
+}
+
+// The distance from row `i` of `a` to row `j` of `b`, of `d` features.
+internal fun distanceOf(metric: Metric, a: List<f64>, i: Int, b: List<f64>, j: Int, d: Int): f64 = match metric {
+    Metric.Euclidean -> squaredDistance(a, i, b, j, d).sqrt()
+    Metric.Manhattan -> {
+        var s = 0.0
+        for q in 0..<d {
+            s += (a[i * d + q] - b[j * d + q]).abs()
+        }
+        s
+    }
+    Metric.Chebyshev -> {
+        var s = 0.0
+        for q in 0..<d {
+            s = larger(s, (a[i * d + q] - b[j * d + q]).abs())
+        }
+        s
+    }
+    Metric.Minkowski(p) -> {
+        var s = 0.0
+        for q in 0..<d {
+            s += (a[i * d + q] - b[j * d + q]).abs().pow(p)
+        }
+        s.pow(1.0 / p)
+    }
+    Metric.Cosine -> {
+        var s = 0.0
+        var na = 0.0
+        var nb = 0.0
+        for q in 0..<d {
+            let u = a[i * d + q]
+            let v = b[j * d + q]
+            s += u * v
+            na += u * u
+            nb += v * v
+        }
+        if na == 0.0 or nb == 0.0 { 1.0 } else { larger(1.0 - s / (na.sqrt() * nb.sqrt()), 0.0) }
+    }
+}
+
+// The neighbours of one row: the samples' numbers and distances, nearest
+// first.
+internal value Near(internal at: List<Int>, internal distances: List<f64>)
+
+// The `k` samples of `kept` (`m` rows) nearest to row `r` of `v`; `skip`
+// is a sample to leave out, or -1.
+internal fun nearestTo(kept: List<f64>, m: Int, d: Int, v: List<f64>, r: Int, k: Int, metric: Metric, skip: Int): Near {
+    // Squared distances order as distances do, without the root.
+    let squared = metric == Metric.Euclidean
+    var at: List<Int> = []
+    var far: List<f64> = []
+    for j in 0..<m {
+        if j == skip {
+            continue
+        }
+        let e = if squared { squaredDistance(v, r, kept, j, d) } else { distanceOf(metric, v, r, kept, j, d) }
+        if far.count == k {
+            if not (e < far[k - 1]) {
+                continue
+            }
+        } else {
+            at.add(j)
+            far.add(e)
+        }
+        var q = far.count - 1
+        while q > 0 and far[q - 1] > e {
+            far[q] = far[q - 1]
+            at[q] = at[q - 1]
+            q -= 1
+        }
+        far[q] = e
+        at[q] = j
+    }
+    return Near(at, if squared { far.map { it.sqrt() } } else { far })
+}
+
+// `of` for each of `0..<n`, in parts on every core.
+internal fun eachRow<T>(n: Int, of: shared (Int) -> T): List<T> {
+    let parts = if n < 64 { 1 } else { 32 }
+    if parts == 1 {
+        var out: List<T> = []
+        for r in 0..<n {
+            out.add(of(r))
+        }
+        return out
+    }
+    var tasks: List<Task<List<T>>> = []
+    for p in 0..<parts {
+        tasks.add(async {
+            var out: List<T> = []
+            for r in n * p / parts..<n * (p + 1) / parts {
+                out.add(of(r))
+            }
+            out
+        })
+    }
+    var all: List<T> = []
+    for t in tasks {
+        all.addAll(await t)
+    }
+    return all
+}
+
+// The samples nearest to others, by count or within a radius.
+pub class NearestNeighbors(pub neighbors: AtLeastOne = 5, pub radius: Penalty = 1.0, pub metric: Metric = Metric.Euclidean) {
+    internal var kept: List<f64> = []
+    internal var m = 0
+    internal var d = 0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, features) = matrix(x, "NearestNeighbors")
+        kept = v
+        m = n
+        d = features
+    }
+
+    internal fun near(v: List<f64>, n: Int, k: Int, itself: Bool): List<Near> {
+        if k > m - (if itself { 1 } else { 0 }) {
+            fail("${k} neighbours are asked for, and ${m} samples were fitted")
+        }
+        let (samples, count, features, how) = (kept, m, d, metric)
+        return eachRow(n, { r -> nearestTo(samples, count, features, v, r, k, how, if itself { r } else { -1 }) })
+    }
+
+    internal fun within(v: List<f64>, n: Int): List<Near> {
+        let (samples, count, features, how, most) = (kept, m, d, metric, radius)
+        return eachRow(n, { r -> {
+            var at: List<Int> = []
+            var far: List<f64> = []
+            for j in 0..<count {
+                let e = distanceOf(how, v, r, samples, j, features)
+                if e <= most {
+                    at.add(j)
+                    far.add(e)
+                }
+            }
+            Near(at, far)
+        } })
+    }
+
+    // The distances to the `k` nearest samples (`neighbors` unless given)
+    // and their row numbers, nearest first: two `[rows, k]`.
+    pub fun kneighbors(x: Tensor<f64>, k: Int? = null): (Tensor<f64>, Tensor<Int>) {
+        let (v, n, features) = matrix(x, "NearestNeighbors")
+        checkFitted(d, features, "NearestNeighbors")
+        let asked = k ?? neighbors
+        var far: List<f64> = []
+        var at: List<Int> = []
+        for near in near(v, n, asked, false) {
+            far.addAll(near.distances)
+            at.addAll(near.at)
+        }
+        return (tensor(far, [n, asked]), tensor(at, [n, asked]))
+    }
+
+    // The distances to the samples within `radius` of each row, and their
+    // row numbers, in increasing row number.
+    pub fun radiusNeighbors(x: Tensor<f64>): (List<List<f64>>, List<List<Int>>) {
+        let (v, n, features) = matrix(x, "NearestNeighbors")
+        checkFitted(d, features, "NearestNeighbors")
+        let found = within(v, n)
+        return (found.map { it.distances }, found.map { it.at })
+    }
+}
+
+// How much each neighbour counts.
+pub enum Weights {
+    // All the same.
+    Uniform
+    // One over its distance; a sample at distance 0 counts alone.
+    Distance
+}
+
+internal fun weightsOf(near: Near, weights: Weights): List<f64> {
+    if weights == Weights.Uniform {
+        return repeatedF(1.0, near.at.count)
+    }
+    let same = near.distances.any { it == 0.0 }
+    return near.distances.map { if same { if it == 0.0 { 1.0 } else { 0.0 } } else { 1.0 / it } }
+}
+
+// The class most of the nearest samples have.
+pub class KNeighborsClassifier(pub neighbors: AtLeastOne = 5, pub weights: Weights = Weights.Uniform, pub metric: Metric = Metric.Euclidean) : Probabilistic {
+    pub var classes: List<Int> = []
+    var codes: List<f64> = []
+    let index = NearestNeighbors(neighbors, 1.0, metric)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        index.fit(x)
+        let (c, cl) = encoded(labelsOf(y, index.m, "KNeighborsClassifier"))
+        codes = c
+        classes = cl
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "KNeighborsClassifier")
+        checkFitted(index.d, features, "KNeighborsClassifier")
+        return shares(index.near(v, n, neighbors, false), codes, classes.count, weights)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+// The share of the weight of each row's neighbours that each class has.
+internal fun shares(near: List<Near>, codes: List<f64>, k: Int, weights: Weights): Tensor<f64> {
+    var out = repeatedF(0.0, near.count * k)
+    for (r, of) in near.indexed() {
+        let w = weightsOf(of, weights)
+        var total = 0.0
+        for (q, j) in of.at.indexed() {
+            out[r * k + Int(codes[j])] += w[q]
+            total += w[q]
+        }
+        for c in 0..<k {
+            out[r * k + c] /= total
+        }
+    }
+    return tensor(out, [near.count, k])
+}
+
+internal fun means(near: List<Near>, y: List<f64>, weights: Weights): Tensor<f64> {
+    var out: List<f64> = []
+    for of in near {
+        let w = weightsOf(of, weights)
+        var total = 0.0
+        var s = 0.0
+        for (q, j) in of.at.indexed() {
+            s += w[q] * y[j]
+            total += w[q]
+        }
+        out.add(s / total)
+    }
+    return tensor(out, [near.count])
+}
+
+// The mean target of the nearest samples.
+pub class KNeighborsRegressor(pub neighbors: AtLeastOne = 5, pub weights: Weights = Weights.Uniform, pub metric: Metric = Metric.Euclidean) : Estimator {
+    var values: List<f64> = []
+    let index = NearestNeighbors(neighbors, 1.0, metric)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        index.fit(x)
+        values = targets(y, index.m, "KNeighborsRegressor")
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "KNeighborsRegressor")
+        checkFitted(index.d, features, "KNeighborsRegressor")
+        return means(index.near(v, n, neighbors, false), values, weights)
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The class most of the samples within `radius` have. A row with none
+// that near is an error, as in scikit-learn.
+pub class RadiusNeighborsClassifier(pub radius: Penalty = 1.0, pub weights: Weights = Weights.Uniform, pub metric: Metric = Metric.Euclidean) : Probabilistic {
+    pub var classes: List<Int> = []
+    var codes: List<f64> = []
+    let index = NearestNeighbors(1, radius, metric)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        index.fit(x)
+        let (c, cl) = encoded(labelsOf(y, index.m, "RadiusNeighborsClassifier"))
+        codes = c
+        classes = cl
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "RadiusNeighborsClassifier")
+        checkFitted(index.d, features, "RadiusNeighborsClassifier")
+        return shares(someNear(index.within(v, n), radius, "RadiusNeighborsClassifier"), codes, classes.count, weights)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+internal fun someNear(near: List<Near>, radius: f64, what: String): List<Near> {
+    for (r, of) in near.indexed() {
+        if of.at.count == 0 {
+            fail("${what}: no sample is within ${radius} of row ${r}")
+        }
+    }
+    return near
+}
+
+// The mean target of the samples within `radius`.
+pub class RadiusNeighborsRegressor(pub radius: Penalty = 1.0, pub weights: Weights = Weights.Uniform, pub metric: Metric = Metric.Euclidean) : Estimator {
+    var values: List<f64> = []
+    let index = NearestNeighbors(1, radius, metric)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        index.fit(x)
+        values = targets(y, index.m, "RadiusNeighborsRegressor")
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "RadiusNeighborsRegressor")
+        checkFitted(index.d, features, "RadiusNeighborsRegressor")
+        return means(someNear(index.within(v, n), radius, "RadiusNeighborsRegressor"), values, weights)
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The class whose mean sample is the nearest.
+pub class NearestCentroid : Estimator {
+    pub var classes: List<Int> = []
+    // `[classes, features]`
+    pub var centroids: Tensor<f64> = tensor([], [0, 0])
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "NearestCentroid")
+        let (codes, cl) = encoded(labelsOf(y, n, "NearestCentroid"))
+        classes = cl
+        centroids = tensor(classMeans(v, n, d, codes, cl.count).0, [cl.count, d])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "NearestCentroid")
+        checkFitted(centroids.shape[1], d, "NearestCentroid")
+        let c = centroids.toList()
+        var out: List<f64> = []
+        for r in 0..<n {
+            out.add(f64(classes[nearest(v, r, d, c, classes.count).0]))
+        }
+        return tensor(out, [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+}
+
+// The mean of each class's rows, class after class, and the classes'
+// counts.
+internal fun classMeans(v: List<f64>, n: Int, d: Int, codes: List<f64>, k: Int): (List<f64>, List<f64>) {
+    var sums = repeatedF(0.0, k * d)
+    var counts = repeatedF(0.0, k)
+    for r in 0..<n {
+        let c = Int(codes[r])
+        counts[c] += 1.0
+        for j in 0..<d {
+            sums[c * d + j] += v[r * d + j]
+        }
+    }
+    for c in 0..<k {
+        for j in 0..<d {
+            sums[c * d + j] /= counts[c]
+        }
+    }
+    return (sums, counts)
+}
+
+// Finds the samples that lie in emptier places than their neighbours do.
+pub class LocalOutlierFactor(pub neighbors: AtLeastOne = 20, pub metric: Metric = Metric.Euclidean, pub contamination: Share? = null) {
+    // Minus each sample's factor: near -1 for a usual one, lower for an
+    // outlier.
+    pub var negativeOutlierFactor: List<f64> = []
+    // Below it, a sample is an outlier.
+    pub var offset: f64 = -1.5
+
+    // 1 for each usual sample of `x`, -1 for each outlier.
+    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> {
+        let index = NearestNeighbors(1, 1.0, metric)
+        let (v, n, _) = matrix(x, "LocalOutlierFactor")
+        index.fit(x)
+        let k = if neighbors < n { Int(neighbors) } else { n - 1 }
+        let near = index.near(v, n, k, true)
+        // How densely the samples around each one lie.
+        var density: List<f64> = []
+        for of in near {
+            var s = 0.0
+            for (q, j) in of.at.indexed() {
+                s += larger(of.distances[q], near[j].distances[k - 1])
+            }
+            density.add(1.0 / (s / f64(k) + 1e-10))
+        }
+        var factors: List<f64> = []
+        for (r, of) in near.indexed() {
+            var s = 0.0
+            for j in of.at {
+                s += density[j] / density[r]
+            }
+            factors.add(-s / f64(k))
+        }
+        negativeOutlierFactor = factors
+        let share = contamination
+        offset = if share != null { percentile(factors, 100.0 * share) } else { -1.5 }
+        let low = offset
+        return tensor(factors.map { if it < low { -1.0 } else { 1.0 } }, [n])
+    }
+}
+
+// The value below which `q` percent of `values` lie, between two of them
+// in proportion, as NumPy's `percentile`.
+internal fun percentile(values: List<f64>, q: f64): f64 = percentileOfSorted(sortedFloats(values), q)
+
+internal fun percentileOfSorted(sorted: List<f64>, q: f64): f64 {
+    let at = q / 100.0 * f64(sorted.count - 1)
+    let low = Int(at.floor())
+    if low + 1 >= sorted.count {
+        return sorted[sorted.count - 1]
+    }
+    return sorted[low] + (sorted[low + 1] - sorted[low]) * (at - f64(low))
+}
+
+internal fun sortedFloats(values: List<f64>): List<f64> = values.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+// A smooth density from samples: a Gaussian of width `bandwidth` on each.
+pub class KernelDensity(pub bandwidth: Positive = 1.0) {
+    var kept: List<f64> = []
+    var m = 0
+    var d = 0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, features) = matrix(x, "KernelDensity")
+        kept = v
+        m = n
+        d = features
+    }
+
+    // The logarithm of the density at each row.
+    pub fun scoreSamples(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, features) = matrix(x, "KernelDensity")
+        checkFitted(d, features, "KernelDensity")
+        let scale = -0.5 * f64(d) * (2.0 * 3.141592653589793 * bandwidth * bandwidth).log() - f64(m).log()
+        var out: List<f64> = []
+        for r in 0..<n {
+            var terms: List<f64> = []
+            for j in 0..<m {
+                terms.add(-0.5 * squaredDistance(v, r, kept, j, d) / (bandwidth * bandwidth))
+            }
+            out.add(logSumExp(terms) + scale)
+        }
+        return tensor(out, [n])
+    }
+}
+
+// log Σ eᵗ, without overflow.
+internal fun logSumExp(terms: List<f64>): f64 {
+    var top = -1.0e308
+    for t in terms {
+        top = larger(top, t)
+    }
+    var s = 0.0
+    for t in terms {
+        s += (t - top).exp()
+    }
+    return top + s.log()
+}

@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Choosing features, as scikit-learn's `sklearn.feature_selection`.
+
+import tensor.{Tensor, tensor}
+
+// How much each feature says about the targets, and how likely it would
+// say as much by chance, where that is known.
+pub value FeatureScores(pub scores: List<f64>, pub pValues: List<f64> = [])
+
+// Whether the means of a feature differ between classes (ANOVA).
+pub fun fClassif(x: Tensor<f64>, y: Tensor<f64>): FeatureScores {
+    let (v, n, d) = matrix(x, "fClassif")
+    let (codes, classes) = encoded(labelsOf(y, n, "fClassif"))
+    let k = classes.count
+    var counts = repeatedF(0.0, k)
+    var sums = repeatedF(0.0, k * d)
+    var squares = repeatedF(0.0, d)
+    for i in 0..<n {
+        let c = Int(codes[i])
+        counts[c] += 1.0
+        for j in 0..<d {
+            sums[c * d + j] += v[i * d + j]
+            squares[j] += v[i * d + j] * v[i * d + j]
+        }
+    }
+    var out: List<f64> = []
+    var chance: List<f64> = []
+    for j in 0..<d {
+        var total = 0.0
+        var between = 0.0
+        for c in 0..<k {
+            total += sums[c * d + j]
+            between += sums[c * d + j] * sums[c * d + j] / counts[c]
+        }
+        between -= total * total / f64(n)
+        let inside = squares[j] - total * total / f64(n) - between
+        let f = (between / f64(k - 1)) / (inside / f64(n - k))
+        out.add(f)
+        chance.add(fAbove(f, f64(k - 1), f64(n - k)))
+    }
+    return FeatureScores(out, chance)
+}
+
+// Whether counts differ between classes more than by chance: for words.
+pub fun chi2(x: Tensor<f64>, y: Tensor<f64>): FeatureScores {
+    let (v, n, d) = matrix(x, "chi2")
+    let (codes, classes) = encoded(labelsOf(y, n, "chi2"))
+    let (sums, counts) = classSums(v, n, d, codes, classes.count, "chi2")
+    var out: List<f64> = []
+    var chance: List<f64> = []
+    for j in 0..<d {
+        var total = 0.0
+        for c in 0..<classes.count {
+            total += sums[c * d + j]
+        }
+        var s = 0.0
+        for c in 0..<classes.count {
+            let expected = total * counts[c] / f64(n)
+            s += (sums[c * d + j] - expected) * (sums[c * d + j] - expected) / expected
+        }
+        out.add(s)
+        chance.add(if s.isNaN { s } else { chi2Above(s, f64(classes.count - 1)) })
+    }
+    return FeatureScores(out, chance)
+}
+
+// The correlation of each feature with the targets, from -1 to 1.
+pub fun rRegression(x: Tensor<f64>, y: Tensor<f64>): List<f64> {
+    let (v, n, d) = matrix(x, "rRegression")
+    let t = targets(y, n, "rRegression")
+    let (my, sy) = meanAndDeviation(t)
+    return allRows(d).map { j -> {
+        let c = columnAt(v, n, d, j)
+        let (mx, sx) = meanAndDeviation(c)
+        var s = 0.0
+        for i in 0..<n {
+            s += (c[i] - mx) * (t[i] - my)
+        }
+        if sx == 0.0 or sy == 0.0 { 0.0 } else { s / (f64(n) * sx * sy) }
+    } }
+}
+
+// Whether a feature goes with a numeric target in a straight line.
+pub fun fRegression(x: Tensor<f64>, y: Tensor<f64>): FeatureScores {
+    let free = f64(y.count - 2)
+    let f = rRegression(x, y).map { it * it / (1.0 - it * it) * free }
+    return FeatureScores(f, f.map { fAbove(it, 1.0, free) })
+}
+
+// How much knowing a feature tells of the class, in any shape, from the
+// distances to the `neighbors` nearest samples. 0 for nothing.
+pub fun mutualInfoClassif(x: Tensor<f64>, y: Tensor<f64>, neighbors: AtLeastOne = 3): FeatureScores {
+    let (v, n, d) = matrix(x, "mutualInfoClassif")
+    let codes = encoded(labelsOf(y, n, "mutualInfoClassif")).0
+    return FeatureScores(allRows(d).map { j -> {
+        let c = columnAt(v, n, d, j)
+        var sum = 0.0
+        var used: List<Int> = []
+        var reach = repeatedF(0.0, n)
+        for i in 0..<n {
+            let same = sortedFloats(allRows(n).filter({ codes[it] == codes[i] and it != i }).map { (c[it] - c[i]).abs() })
+            if same.count > 0 {
+                let k = if neighbors < same.count { neighbors } else { same.count }
+                reach[i] = same[k - 1]
+                used.add(i)
+                sum += digamma(f64(k)) - digamma(f64(same.count + 1))
+            }
+        }
+        for i in used {
+            // Strictly nearer than the last neighbour of its class, and
+            // itself.
+            sum -= digamma(f64(used.filter { (c[it] - c[i]).abs() < reach[i] }.count))
+        }
+        larger(sum / f64(used.count) + digamma(f64(used.count)), 0.0)
+    } })
+}
+
+// As `mutualInfoClassif` for a numeric target.
+pub fun mutualInfoRegression(x: Tensor<f64>, y: Tensor<f64>, neighbors: AtLeastOne = 3): FeatureScores {
+    let (v, n, d) = matrix(x, "mutualInfoRegression")
+    let raw = targets(y, n, "mutualInfoRegression")
+    let scaled = { c: List<f64> -> {
+        let s = meanAndDeviation(c).1
+        c.map { if s > 0.0 { it / s } else { it } }
+    } }
+    let t = scaled(raw)
+    if n <= neighbors {
+        fail("mutualInfoRegression: ${neighbors} neighbours among ${n} samples")
+    }
+    return FeatureScores(allRows(d).map { j -> {
+        let c = scaled(columnAt(v, n, d, j))
+        var sum = 0.0
+        for i in 0..<n {
+            let away = allRows(n).map { larger((c[it] - c[i]).abs(), (t[it] - t[i]).abs()) }
+            let reach = sortedFloats(allRows(n).filter({ it != i }).map { away[it] })[neighbors - 1]
+            sum -= digamma(f64(c.filter { (it - c[i]).abs() < reach }.count)) + digamma(f64(t.filter { (it - t[i]).abs() < reach }.count))
+        }
+        larger(sum / f64(n) + digamma(f64(n)) + digamma(f64(neighbors)), 0.0)
+    } })
+}
+
+// Keeps the features whose variance is above `threshold`: by default,
+// drops those with a single value.
+pub class VarianceThreshold(pub threshold: f64 = 0.0) : Transformer {
+    pub var variance: List<f64> = []
+    pub get chosen: List<Int> = allRows(variance.count).filter { variance[it] > threshold }
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "VarianceThreshold")
+        variance = variances(v, n, d)
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        checkFitted(variance.count, x.shape[1], "VarianceThreshold")
+        return columnsOf(x, chosen)
+    }
+}
+
+internal fun needsTargets(what: String) {
+    fail("${what} learns from the targets too: call fitTargets(x, y), or use it in a Pipeline")
+}
+
+// Keeps the `k` features with the highest scores. In a `Pipeline`, or by
+// `fitTargets`.
+pub class SelectKBest(pub scorer: (Tensor<f64>, Tensor<f64>) -> FeatureScores = fClassif, pub k: Int = 10) : Transformer {
+    pub var scores: List<f64> = []
+    pub var pValues: List<f64> = []
+    pub var chosen: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) { needsTargets("SelectKBest") }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) {
+        let s = scorer(x, y)
+        scores = s.scores
+        pValues = s.pValues
+        chosen = highest(scores, k)
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        checkFitted(scores.count, x.shape[1], "SelectKBest")
+        return columnsOf(x, chosen)
+    }
+}
+
+// The places of the `k` highest scores, in order of place; the later of
+// two equal ones first, as scikit-learn.
+internal fun highest(scores: List<f64>, k: Int): List<Int> {
+    let order = allRows(scores.count).sortedBy { if scores[it].isNaN { -1.0 / 0.0 } else { scores[it] } }
+    return order.slice(if k < order.count { order.count - k } else { 0 }).sortedBy { it }
+}
+
+// Keeps a share of the features, in per cent: those with the highest
+// scores.
+pub class SelectPercentile(pub scorer: (Tensor<f64>, Tensor<f64>) -> FeatureScores = fClassif, pub percentile: f64 = 10.0) : Transformer {
+    pub var scores: List<f64> = []
+    pub var chosen: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) { needsTargets("SelectPercentile") }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) {
+        scores = scorer(x, y).scores.map { if it.isNaN { -1.0e308 } else { it } }
+        let limit = percentileOfSorted(sortedFloats(scores), 100.0 - percentile)
+        chosen = allRows(scores.count).filter { percentile >= 100.0 or scores[it] > limit }
+        let most = Int((f64(scores.count) * percentile / 100.0).floor())
+        for j in 0..<scores.count {
+            if percentile < 100.0 and scores[j] == limit and chosen.count < most {
+                chosen.add(j)
+            }
+        }
+        chosen = chosen.sortedBy { it }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        checkFitted(scores.count, x.shape[1], "SelectPercentile")
+        return columnsOf(x, chosen)
+    }
+}
+
+// Keeps the features a fitted model finds important: `importances` gives
+// them, from the model, such as `{ m -> m.featureImportances }`; negative
+// ones count by their size. Keeps those at least `threshold`, by default
+// the mean.
+pub class SelectFromModel<M: Estimator>(pub model: M, pub importances: (M) -> List<f64>, pub threshold: f64? = null) : Transformer {
+    pub var chosen: List<Int> = []
+    var d = 0
+
+    pub fun fit(x: Tensor<f64>) { needsTargets("SelectFromModel") }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) {
+        model.fit(x, y)
+        d = x.shape[1]
+        let all = importances(model).map { it.abs() }
+        checkFitted(all.count, d, "SelectFromModel")
+        let limit = threshold ?? meanAndDeviation(all).0
+        chosen = allRows(d).filter { all[it] >= limit }
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        checkFitted(d, x.shape[1], "SelectFromModel")
+        return columnsOf(x, chosen)
+    }
+}
+
+// Drops the least important feature, fits again, and so on until `keep`
+// are left.
+pub class RFE<M: Estimator>(pub model: M, pub importances: (M) -> List<f64>, pub keep: Int? = null, pub step: AtLeastOne = 1) : Transformer {
+    pub var chosen: List<Int> = []
+    // 1 for the features kept, 2 for the last ones dropped, and so on.
+    pub var ranking: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) { needsTargets("RFE") }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) {
+        let d = x.shape[1]
+        let last = keep ?? (if d > 1 { d / 2 } else { 1 })
+        var left = allRows(d)
+        ranking = repeatedInt(1, d)
+        while left.count > last {
+            model.fit(columnsOf(x, left), y)
+            let all = importances(model).map { it * it }
+            let drop = if step < left.count - last { step } else { left.count - last }
+            let order = allRows(left.count).sortedBy { all[it] }
+            var next = left
+            for (i, o) in order.indexed() {
+                if i < drop {
+                    next = next.filter { it != left[o] }
+                }
+            }
+            left = next
+            for j in 0..<d {
+                if not left.contains(j) {
+                    ranking[j] += 1
+                }
+            }
+        }
+        model.fit(columnsOf(x, left), y)
+        chosen = left
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        checkFitted(ranking.count, x.shape[1], "RFE")
+        return columnsOf(x, chosen)
+    }
+}

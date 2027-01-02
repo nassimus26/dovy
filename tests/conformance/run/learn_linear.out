@@ -1,0 +1,11 @@
+Lasso ok
+coefficients at 0: true
+ElasticNet ok
+Lasso, no intercept ok
+LassoCV ok
+ElasticNetCV ok
+RidgeCV ok
+LinearRegression, dependent columns ok
+RidgeClassifier ok
+true
+RidgeClassifier, two classes ok

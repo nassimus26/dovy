@@ -1,0 +1,529 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Models made of other models, as scikit-learn's `VotingClassifier`,
+// `StackingClassifier`, `BaggingClassifier`, `OneVsRestClassifier` and the
+// like, and `IsolationForest`. Where several fits of a model are needed,
+// a function makes each one: `{ SVC(C = 2.0) }`.
+
+import tensor.{Tensor, tensor}
+
+// Several classifiers that vote: one vote each, or, when `soft`, the mean
+// of their probabilities.
+pub class VotingClassifier(pub models: List<any Estimator>, pub soft: Bool = false, pub weights: List<f64> = []) : Estimator {
+    pub var classes: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        classes = classesOf(labelsOf(y, x.shape[0], "VotingClassifier"))
+        _ = weightsFor(weights, models.count, "VotingClassifier")
+        for m in models {
+            m.fit(x, y)
+        }
+    }
+
+    // The mean of the probabilities, or the share of the votes.
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        let w = weightsFor(weights, models.count, "VotingClassifier")
+        var out = repeatedF(0.0, n * classes.count)
+        for (i, m) in models.indexed() {
+            let said = if soft { m.chances(x) ?? fail("VotingClassifier: model ${i} gives no probabilities; use soft = false") } else { votes(m.predict(x), classes) }
+            addChances(&out, said, classes, w[i])
+        }
+        return tensor(out, [n, classes.count])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = if soft { Chances(classes, predictProba(x)) } else { null }
+}
+
+// `weights` as shares of their sum, or equal shares when there are none.
+internal fun weightsFor(weights: List<f64>, count: Int, what: String): List<f64> {
+    if count == 0 {
+        fail("${what} has no model")
+    }
+    if weights.count == 0 {
+        return repeatedF(1.0 / f64(count), count)
+    }
+    if weights.count != count {
+        fail("${what}: ${weights.count} weights for ${count} models")
+    }
+    return asShares(weights)
+}
+
+// Predictions as probabilities of 0 and 1.
+internal fun votes(said: Tensor<f64>, classes: List<Int>): Chances {
+    let k = classes.count
+    var out = repeatedF(0.0, said.count * k)
+    for (r, v) in said.toList().indexed() {
+        for c in 0..<k {
+            if f64(classes[c]) == v {
+                out[r * k + c] = 1.0
+            }
+        }
+    }
+    return Chances(classes, tensor(out, [said.count, k]))
+}
+
+// Adds `w` times the probabilities `said` to `out`, whose columns are
+// those of `classes`: a model may have seen only some of them.
+internal fun addChances(out: inout List<f64>, said: Chances, classes: List<Int>, w: f64) {
+    let v = said.values.toList()
+    let from = said.classes.count
+    for (q, label) in said.classes.indexed() {
+        for (c, known) in classes.indexed() {
+            if known == label {
+                for r in 0..<v.count / from {
+                    out[r * classes.count + c] += w * v[r * from + q]
+                }
+            }
+        }
+    }
+}
+
+// Several regressors, averaged.
+pub class VotingRegressor(pub models: List<any Estimator>, pub weights: List<f64> = []) : Estimator {
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        for m in models {
+            m.fit(x, y)
+        }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let w = weightsFor(weights, models.count, "VotingRegressor")
+        var out = repeatedF(0.0, x.shape[0])
+        for (i, m) in models.indexed() {
+            for (r, v) in m.predict(x).toList().indexed() {
+                out[r] += w[i] * v
+            }
+        }
+        return tensor(out, [out.count])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// What a model says of each row, as columns for another model: its
+// probabilities (without the first of two, which the second gives), its
+// scores, or its predictions.
+internal fun outputs(m: any Estimator, x: Tensor<f64>): (List<f64>, Int) {
+    let p = m.chances(x)
+    if p != null {
+        return if p.classes.count == 2 { (scoresFrom(p.values), 1) } else { (p.values.toList(), p.classes.count) }
+    }
+    let s = m.margins(x)
+    if s != null {
+        return (s.toList(), if s.rank == 2 { s.shape[1] } else { 1 })
+    }
+    return (m.predict(x).toList(), 1)
+}
+
+// The second column of two.
+internal fun scoresFrom(p: Tensor<f64>): List<f64> {
+    let v = p.toList()
+    var out: List<f64> = []
+    for r in 0..<p.shape[0] {
+        out.add(v[r * 2 + 1])
+    }
+    return out
+}
+
+internal fun sideBySide(parts: List<(List<f64>, Int)>, n: Int): Tensor<f64> {
+    var width = 0
+    for (_, w) in parts {
+        width += w
+    }
+    var out: List<f64> = []
+    out.reserve(n * width)
+    for r in 0..<n {
+        for (v, w) in parts {
+            for c in 0..<w {
+                out.add(v[r * w + c])
+            }
+        }
+    }
+    return tensor(out, [n, width])
+}
+
+// The stack shared by the classifier and the regressor.
+internal class Stack(let makers: List<() -> any Estimator>, internal let final_: any Estimator, let folds: any Splitter, let passthrough: Bool) {
+    var models: List<any Estimator> = []
+
+    internal fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let n = x.shape[0]
+        let fixed = Fixed(folds.splits(y))
+        var parts: List<(List<f64>, Int)> = []
+        models = []
+        for make in makers {
+            let of = { m: any Estimator, part: Tensor<f64> -> {
+                let (v, w) = outputs(m, part)
+                tensor(v, [part.shape[0], w])
+            } }
+            let held = heldOut(make, x, y, fixed, of)
+            parts.add((held.toList(), held.shape[1]))
+            let m = make()
+            m.fit(x, y)
+            models.add(m)
+        }
+        final_.fit(joined(parts, x, n), y)
+    }
+
+    fun joined(parts: List<(List<f64>, Int)>, x: Tensor<f64>, n: Int): Tensor<f64> {
+        var all = parts
+        if passthrough {
+            all.add((x.toList(), x.shape[1]))
+        }
+        return sideBySide(all, n)
+    }
+
+    internal fun seen(x: Tensor<f64>): Tensor<f64> = joined(models.map { outputs(it, x) }, x, x.shape[0])
+}
+
+// Classifiers whose outputs, on samples they were not fitted on, are what
+// a last one, `final`, learns from. `passthrough` gives it the samples
+// too.
+pub class StackingClassifier(makers: List<() -> any Estimator>, final_: any Estimator = LogisticRegression(), folds: any Splitter = StratifiedKFold(), passthrough: Bool = false) : Estimator {
+    let stack = Stack(makers, final_, folds, passthrough)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { stack.fit(x, y) }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = stack.final_.predict(stack.seen(x))
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = stack.final_.chances(stack.seen(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = stack.final_.margins(stack.seen(x))
+}
+
+// As `StackingClassifier`, for numbers.
+pub class StackingRegressor(makers: List<() -> any Estimator>, final_: any Estimator = RidgeCV(), folds: any Splitter = KFold(), passthrough: Bool = false) : Estimator {
+    let stack = Stack(makers, final_, folds, passthrough)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { stack.fit(x, y) }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = stack.final_.predict(stack.seen(x))
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The rows and features each of a bag's models is fitted on.
+internal class Bag(let make: () -> any Estimator, let count: Int, let maxSamples: f64, let maxFeatures: f64, let bootstrap: Bool, let seed: Int) {
+    internal var models: List<any Estimator> = []
+    var features: List<List<Int>> = []
+
+    internal fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "a bag of models")
+        let t = targets(y, n, "a bag of models")
+        var random = Random(seed = seed)
+        let take = atLeastOne(maxSamples, n)
+        let wide = atLeastOne(maxFeatures, d)
+        models = []
+        features = []
+        for _ in 0..<count {
+            var picked: List<Int> = []
+            if bootstrap {
+                for _ in 0..<take {
+                    picked.add(random.below(n))
+                }
+            } else {
+                picked = random.permutation(n).slice(0, take)
+            }
+            let columns = if wide == d { allRows(d) } else { random.permutation(d).slice(0, wide).sortedBy { it } }
+            var px: List<f64> = []
+            var py: List<f64> = []
+            for r in picked {
+                for j in columns {
+                    px.add(v[r * d + j])
+                }
+                py.add(t[r])
+            }
+            let m = make()
+            m.fit(tensor(px, [take, wide]), tensor(py, [take]))
+            models.add(m)
+            features.add(columns)
+        }
+    }
+
+    // The columns of `x` that model `i` was fitted on.
+    internal fun seen(x: Tensor<f64>, i: Int): Tensor<f64> = columnsOf(x, features[i])
+}
+
+internal fun atLeastOne(share: f64, of: Int): Int {
+    let k = Int((share * f64(of)).floor())
+    return if k < 1 { 1 } else if k > of { of } else { k }
+}
+
+// The columns `picked` of the samples `x`.
+pub fun columnsOf(x: Tensor<f64>, picked: List<Int>): Tensor<f64> {
+    let (v, n, d) = matrix(x, "columnsOf")
+    for j in picked {
+        if j < 0 or j >= d {
+            fail("columnsOf: column ${j} of ${d}")
+        }
+    }
+    var out: List<f64> = []
+    out.reserve(n * picked.count)
+    for r in 0..<n {
+        for j in picked {
+            out.add(v[r * d + j])
+        }
+    }
+    return tensor(out, [n, picked.count])
+}
+
+// Copies of one classifier, each fitted on samples drawn with repeats,
+// whose probabilities, or votes, are averaged.
+pub class BaggingClassifier(pub make: () -> any Estimator = { DecisionTreeClassifier() }, pub count: AtLeastOne = 10, pub maxSamples: Share = 1.0, pub maxFeatures: Share = 1.0, pub bootstrap: Bool = true, pub seed: Int = 0) : Probabilistic {
+    pub var classes: List<Int> = []
+    let bag = Bag(make, count, maxSamples, maxFeatures, bootstrap, seed)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        classes = classesOf(labelsOf(y, x.shape[0], "BaggingClassifier"))
+        bag.fit(x, y)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        var out = repeatedF(0.0, n * classes.count)
+        for (i, m) in bag.models.indexed() {
+            let part = bag.seen(x, i)
+            addChances(&out, m.chances(part) ?? votes(m.predict(part), classes), classes, 1.0 / f64(bag.models.count))
+        }
+        return tensor(out, [n, classes.count])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+// Copies of one regressor, each fitted on samples drawn with repeats,
+// averaged.
+pub class BaggingRegressor(pub make: () -> any Estimator = { DecisionTreeRegressor() }, pub count: AtLeastOne = 10, pub maxSamples: Share = 1.0, pub maxFeatures: Share = 1.0, pub bootstrap: Bool = true, pub seed: Int = 0) : Estimator {
+    let bag = Bag(make, count, maxSamples, maxFeatures, bootstrap, seed)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { bag.fit(x, y) }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        var out = repeatedF(0.0, x.shape[0])
+        for (i, m) in bag.models.indexed() {
+            for (r, v) in m.predict(bag.seen(x, i)).toList().indexed() {
+                out[r] += v / f64(bag.models.count)
+            }
+        }
+        return tensor(out, [out.count])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// A classifier of two classes made one of several: a fit per class
+// against the others, and the highest score wins.
+pub class OneVsRestClassifier(pub make: () -> any Estimator) : Estimator {
+    pub var classes: List<Int> = []
+    var models: List<any Estimator> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let labels = labelsOf(y, x.shape[0], "OneVsRestClassifier")
+        classes = severalClasses(labels, "OneVsRestClassifier")
+        models = []
+        for cl in againstTheRest(classes) {
+            let m = make()
+            m.fit(x, tensor(labels.map { if it == cl { 1.0 } else { 0.0 } }, [labels.count]))
+            models.add(m)
+        }
+    }
+
+    // One column per class, or one score per row for two classes.
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        let s = sideBySide(models.map { (scoresOf(it, x).toList(), 1) }, n)
+        return if models.count == 1 { s.reshaped([n]) } else { s }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        if models.count == 1 {
+            return tensor(models[0].predict(x).toList().map { f64(classes[Int(it)]) }, [x.shape[0]])
+        }
+        return mostLikely(decisionFunction(x), classes)
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// A classifier of two classes made one of several: a fit per pair of
+// classes, and the class with the most votes wins.
+pub class OneVsOneClassifier(pub make: () -> any Estimator) : Estimator {
+    pub var classes: List<Int> = []
+    var models: List<any Estimator> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let labels = labelsOf(y, x.shape[0], "OneVsOneClassifier")
+        classes = severalClasses(labels, "OneVsOneClassifier")
+        models = []
+        for i in 0..<classes.count {
+            for j in i + 1..<classes.count {
+                let picked = allRows(labels.count).filter { labels[it] == classes[i] or labels[it] == classes[j] }
+                let m = make()
+                m.fit(rows(x, picked), tensor(picked.map { if labels[it] == classes[j] { 1.0 } else { 0.0 } }, [picked.count]))
+                models.add(m)
+            }
+        }
+    }
+
+    // One column per class: its votes, and its summed scores squeezed
+    // below one vote.
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        let k = classes.count
+        var wins = repeatedF(0.0, n * k)
+        var sums = repeatedF(0.0, n * k)
+        var at = 0
+        for i in 0..<k {
+            for j in i + 1..<k {
+                let said = models[at].predict(x).toList()
+                let s = scoresOf(models[at], x).toList()
+                for r in 0..<n {
+                    wins[r * k + (if said[r] == 1.0 { j } else { i })] += 1.0
+                    sums[r * k + i] -= s[r]
+                    sums[r * k + j] += s[r]
+                }
+                at += 1
+            }
+        }
+        for q in 0..<wins.count {
+            wins[q] += sums[q] / (3.0 * (sums[q].abs() + 1.0))
+        }
+        return tensor(wins, [n, k])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = {
+        let s = decisionFunction(x)
+        if classes.count == 2 { s.slice(1, 1, 2).contiguous().reshaped([x.shape[0]]) } else { s }
+    }
+}
+
+// Finds unusual samples: trees that cut at random places set them apart
+// in few cuts. `predict` gives -1 for them and 1 for the others.
+pub class IsolationForest(pub trees: AtLeastOne = 100, pub maxSamples: Int = 256, pub contamination: Share? = null, pub seed: Int = 0) {
+    internal var forest: List<Tree> = []
+    var drawn = 0
+    // Scores below it are outliers.
+    pub var offset: f64 = -0.5
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "IsolationForest")
+        drawn = if maxSamples < n { maxSamples } else { n }
+        var depth = 0
+        while (1 << depth) < drawn {
+            depth += 1
+        }
+        let (take, deep) = (drawn, depth)
+        forest = allRows(trees).map { t -> isolate(v, n, d, take, deep, Random(seed = seed * 1000003 + t)) }
+        offset = -0.5
+        let share = contamination
+        if share != null {
+            offset = percentile(scoreSamples(x).toList(), 100.0 * share)
+        }
+    }
+
+    // How usual each row is, from -1, quickly set apart, to 0.
+    pub fun scoreSamples(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "IsolationForest")
+        let usual = larger(pathLength(drawn), 1e-300)
+        return tensor(meanValues(forest, v, n, d, 1).map { -(-it / usual * 0.6931471805599453).exp() }, [n])
+    }
+
+    // Above 0 for the usual samples.
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = scoreSamples(x) - tensor([offset], [1])
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = decisionFunction(x).map({ if it < 0.0 { -1.0 } else { 1.0 } })
+
+    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> {
+        fit(x)
+        return predict(x)
+    }
+}
+
+// The mean number of cuts that set one of `n` samples apart.
+internal fun pathLength(n: Int): f64 = if n <= 1 { 0.0 } else if n == 2 { 1.0 } else { 2.0 * (f64(n - 1).log() + 0.5772156649015329) - 2.0 * f64(n - 1) / f64(n) }
+
+// One tree of an isolation forest; a leaf's value is the number of cuts
+// to one of its samples.
+internal fun isolate(v: List<f64>, n: Int, d: Int, take: Int, deep: Int, source: Random): Tree {
+    var random = source
+    let tree = Tree()
+    tree.gains = repeatedF(0.0, d)
+    var stack = [(random.permutation(n).slice(0, take), 0, 0)]
+    tree.feature.add(-1)
+    tree.threshold.add(0.0)
+    tree.left.add(-1)
+    tree.right.add(-1)
+    tree.value.add(0.0)
+    while stack.count > 0 {
+        let (part, node, depth) = stack[stack.count - 1]
+        stack.removeLast()
+        tree.value[node] = f64(depth) + pathLength(part.count)
+        if depth >= deep or part.count < 2 {
+            continue
+        }
+        var f = -1
+        var low = 0.0
+        var high = 0.0
+        for j in random.permutation(d) {
+            low = v[part[0] * d + j]
+            high = low
+            for r in part {
+                low = smaller(low, v[r * d + j])
+                high = larger(high, v[r * d + j])
+            }
+            if low < high {
+                f = j
+                break
+            }
+        }
+        if f < 0 {
+            continue
+        }
+        var cut = low + random.unit() * (high - low)
+        if cut >= high {
+            cut = low
+        }
+        tree.feature[node] = f
+        tree.threshold[node] = cut
+        tree.left[node] = tree.feature.count
+        tree.right[node] = tree.feature.count + 1
+        for _ in 0..<2 {
+            tree.feature.add(-1)
+            tree.threshold.add(0.0)
+            tree.left.add(-1)
+            tree.right.add(-1)
+            tree.value.add(0.0)
+        }
+        stack.add((part.filter { v[it * d + f] <= cut }, tree.left[node], depth + 1))
+        stack.add((part.filter { v[it * d + f] > cut }, tree.right[node], depth + 1))
+    }
+    return tree
+}

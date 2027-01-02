@@ -1,0 +1,46 @@
+SGDClassifier, hinge ok
+SGDClassifier, squared hinge ok
+SGDClassifier, logistic ok
+SGDClassifier, modified Huber ok
+SGDClassifier, elastic net ok
+SGDClassifier, average ok
+SGDClassifier, adaptive ok
+SGDClassifier, balanced ok
+SGDClassifier, sparse ok
+true
+Perceptron ok
+SGDRegressor, squared ok
+SGDRegressor, Huber ok
+SGDRegressor, epsilon, L1 ok
+shuffled: true
+HuberRegressor ok
+true
+PoissonRegressor ok
+GammaRegressor ok
+TweedieRegressor, 1.5 ok
+TweedieRegressor, 0 ok
+BayesianRidge ok
+BayesianRidge, deviations ok
+KernelRidge ok
+RANSAC: true true
+true
+IsotonicRegression ok
+IsotonicRegression, down ok
+LinearDiscriminantAnalysis ok
+LinearDiscriminantAnalysis, directions ok
+LinearDiscriminantAnalysis, shares ok
+LinearDiscriminantAnalysis, two classes ok
+LinearDiscriminantAnalysis, two classes, weights ok
+QuadraticDiscriminantAnalysis ok
+QuadraticDiscriminantAnalysis, two classes ok
+[45, 1] true
+CalibratedClassifier, sigmoid ok
+CalibratedClassifier, isotonic ok
+CalibratedClassifier, margins ok
+calibrationCurve ok
+calibrationCurve, even ok
+true [90, 3]
+true [90, 3]
+true [90, 3]
+true [90, 3]
+3 [3, 3]
