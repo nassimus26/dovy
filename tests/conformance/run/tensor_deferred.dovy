@@ -11,7 +11,9 @@ fun same(name: String, a: Tensor<f32>, b: Tensor<f32>) {
     let (x, y) = (a.toList(), b.toList())
     var bad = if a.shape == b.shape { 0 } else { -1 }
     for i in 0..<x.count {
-        if x[i] != y[i] and not (x[i] != x[i] and y[i] != y[i]) or f32(1) / x[i] != f32(1) / y[i] and x[i] == x[i] {
+        if x[i] != y[i] and not (
+            x[i] != x[i] and y[i] != y[i]
+        ) or f32(1) / x[i] != f32(1) / y[i] and x[i] == x[i] {
             bad += 1
         }
     }
@@ -71,7 +73,11 @@ fun main() {
     for n in [1, 15, 1024, 5000, 40000] {
         let a = randn<f32>([n], seed = 1)
         let b = randn<f32>([n], seed = 2)
-        same("functions", later(half(deferred(a), deferred(b), f32(0.7)), b, f32(0.7)).value(), eager(a, b, f32(0.7)))
+        same(
+            "functions",
+            later(half(deferred(a), deferred(b), f32(0.7)), b, f32(0.7)).value(),
+            eager(a, b, f32(0.7)),
+        )
     }
 
     // A loop as long as the program says, over more tensors than a pass reads.

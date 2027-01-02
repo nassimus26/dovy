@@ -45,7 +45,15 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer, internal 
 unsafe fun kqueue(): c.Int
 
 @Foreign
-unsafe fun kevent64(q: c.Int, changes: Ptr<u8>?, n: c.Int, events: Ptr<u8>?, most: c.Int, flags: u32, limit: Ptr<u8>?): c.Int
+unsafe fun kevent64(
+    q: c.Int,
+    changes: Ptr<u8>?,
+    n: c.Int,
+    events: Ptr<u8>?,
+    most: c.Int,
+    flags: u32,
+    limit: Ptr<u8>?,
+): c.Int
 
 @Foreign("close")
 unsafe fun closeQueue(q: c.Int): c.Int

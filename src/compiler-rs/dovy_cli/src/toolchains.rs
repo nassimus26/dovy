@@ -312,7 +312,8 @@ pub fn install(release: &Release, asset_name: &str, home: &Path) -> Result<PathB
 /// Downloads `release`'s archive of MLIR's tools into
 /// `home/mlir-<version>` and returns their directory.
 pub fn install_mlir(release: &Release, asset_name: &str, home: &Path) -> Result<PathBuf, String> {
-    let opt = download_into(release, asset_name, home, &format!("mlir-{}", release.version), &format!("bin/{MLIR_OPT}"))?;
+    let opt =
+        download_into(release, asset_name, home, &format!("mlir-{}", release.version), &format!("bin/{MLIR_OPT}"))?;
     Ok(opt.with_file_name(""))
 }
 

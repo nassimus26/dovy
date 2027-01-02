@@ -6,8 +6,8 @@
 // CPU and on a device, and the numbers are those of the operations one by
 // one. What a call does apart from computing, it does as before.
 
-import gpu.{Backend, Device}
 import gpu.tensor.{DeviceTensor, to}
+import gpu.{Backend, Device}
 import os
 import tensor.{Tensor, randn}
 
@@ -83,11 +83,16 @@ class Asked {
 }
 
 fun asking(x: Tensor<f32>, said: Asked): Tensor<f32> =
-    turned(said.number("k", f32(3)), said.tensor("x", x)) * affine(said.tensor("y", x), said.number("a", f32(2)), said.number("b", f32(1)))
+    turned(said.number("k", f32(3)), said.tensor("x", x)) * affine(
+        said.tensor("y", x),
+        said.number("a", f32(2)),
+        said.number("b", f32(1)),
+    )
 
 fun onDevice(x: DeviceTensor, k: f32): DeviceTensor = (x * k).sigmoid()
 
-fun gate(x: DeviceTensor, y: DeviceTensor, k: f32): DeviceTensor = onDevice(x, k) * y + onDevice(y, k) * x
+fun gate(x: DeviceTensor, y: DeviceTensor, k: f32): DeviceTensor =
+    onDevice(x, k) * y + onDevice(y, k) * x
 
 fun gateSteps(x: DeviceTensor, y: DeviceTensor, k: f32): DeviceTensor {
     let a = x * k
@@ -130,5 +135,10 @@ fun main() {
 
     let dev = open()
     let (p, q) = (randn<f32>([3000], seed = 6), randn<f32>([3000], seed = 7))
-    same("on a device", gate(p.to(dev), q.to(dev), f32(0.3)).toCpu(), gateSteps(p.to(dev), q.to(dev), f32(0.3)).toCpu(), dev.backend == Backend.Vulkan)
+    same(
+        "on a device",
+        gate(p.to(dev), q.to(dev), f32(0.3)).toCpu(),
+        gateSteps(p.to(dev), q.to(dev), f32(0.3)).toCpu(),
+        dev.backend == Backend.Vulkan,
+    )
 }

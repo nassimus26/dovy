@@ -226,7 +226,7 @@ for step in 0..&lt;1000 {
 <h2 id="sharded-tensors">Sharded tensors</h2>
 <p>A <code>ShardedTensor</code> or <code>PerDevice</code> value spreads a tensor over a cluster's devices; the collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> move data between them, and are differentiated as their transposes, so a model written with sharded parameters gets its gradients on the same devices (<a href="automatic-differentiation.html#across-devices">Automatic differentiation</a>).</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><p><strong>Planned.</strong> Collectives on GPUs through NCCL and the vendor libraries, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device (<a href="gpu.html">GPU</a>).</p>
+<div class="note"><p><strong>Planned.</strong> Collectives between the GPUs of several machines through NCCL and RCCL, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device (<a href="gpu.html">GPU</a>).</p>
 </div>
 <p>The complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <aside class="licence" aria-label="Licence">

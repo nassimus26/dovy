@@ -39,7 +39,8 @@ pub class Own(pub form: String, pub name: String, pub args: String, pub ret: Str
 }
 
 // The type of a value in LLVM IR.
-internal fun ownType(c: String): String = if c == "f" then "float" else if c == "i" then "i64" else "i8"
+internal fun ownType(c: String): String =
+    if c == "f" then "float" else if c == "i" then "i64" else "i8"
 
 pub fun ownTable(text: String): List<Own> {
     var all: List<Own> = []
@@ -84,7 +85,7 @@ pub fun ownOf(flat: Flat): String {
         for s in b.stmts {
             match s {
                 FStmt.Own(_, backend, _, _) -> return backend
-                else -> {}
+                else                        -> {}
             }
         }
     }
@@ -92,7 +93,8 @@ pub fun ownOf(flat: Flat): String {
 }
 
 // Why a kernel has no form for a backend other than its own.
-internal fun ownElsewhere(backend: String): String = "it calls what only the package `gpu.$backend` has"
+internal fun ownElsewhere(backend: String): String =
+    "it calls what only the package `gpu.$backend` has"
 
 // The functions the kernel calls, for a harness to define: what goes after
 // its IR made to run on the building machine (`hostIr`).
@@ -106,12 +108,13 @@ internal fun ownDeclarations(flat: Flat): String {
                     for i in 0..<own.args.byteCount {
                         params.add(ownType(own.args.drop(i).take(1)))
                     }
-                    let line = "declare ${ownType(own.ret)} @${own.symbol()}(${params.join(", ")})\n"
+                    let line =
+                        "declare ${ownType(own.ret)} @${own.symbol()}(${params.join(", ")})\n"
                     if not lines.contains(line) {
                         lines.add(line)
                     }
                 }
-                else -> {}
+                else                    -> {}
             }
         }
     }
@@ -129,7 +132,7 @@ internal fun ownDefinitions(flat: Flat, table: List<Own>, form: String): String 
                         called.add(own)
                     }
                 }
-                else -> {}
+                else                    -> {}
             }
         }
     }
@@ -144,7 +147,9 @@ internal fun ownDefinitions(flat: Flat, table: List<Own>, form: String): String 
         }
         // `convergent`: the threads of a group meet in it, so a branch that
         // depends on the thread is not moved around it.
-        out.append("\ndefine internal ${ownType(own.ret)} @${own.symbol()}(${params.join(", ")}) alwaysinline convergent nounwind {\n")
+        out.append(
+            "\ndefine internal ${ownType(own.ret)} @${own.symbol()}(${params.join(", ")}) alwaysinline convergent nounwind {\n",
+        )
         for line in own.code {
             out.append("  $line\n")
         }

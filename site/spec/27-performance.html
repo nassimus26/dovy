@@ -463,7 +463,7 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 <p>The compiler reads it as a <code>dovy.tensor</code> graph and lowers it to one <code>linalg.generic</code>, which <code>mlir-opt</code>, <code>mlir-translate</code> and clang compile into an object linked with the program. The function calls that kernel on the tensors' buffers, after making views contiguous.</p>
 <p>A tensor of another shape is a failure. Without MLIR's tools, when building for another machine, and in the interpreter, the function runs the same operations as a loop written in Dovy.</p>
 <p>Both compute <code>exp</code> and <code>tanh</code> of <code>f32</code> by the polynomials <code>tensor</code> uses on vector lanes (so a fused function gives the bits of the same operations on tensors), and <code>log</code> and <code>log1p</code> of <code>f32</code> by polynomials within 1 and 3 ulp, and <code>sin</code> and <code>cos</code> of <code>f32</code> within 1 ulp, the same operations in the same order, so the kernel's loop runs on vector lanes (from 2^28 on, <code>sin</code> and <code>cos</code> are the C library's, and a call that meets such an argument runs the loop); they call the C library's functions for the others, so the kernel and the loop give the same bytes.</p>
-<p>Not yet: the planner for graphs built at run time, and horizontal fusion of separate functions.</p>
+<p>Not yet: horizontal fusion of separate functions.</p>
 </details></li><li><strong>Chains found by the compiler.</strong> Nothing needs to be marked for a chain written in one expression, such as <code>(a * b + k).tanh() - a</code>.<details class="more"><summary>Read more</summary>
 <p>Once a program is checked, the compiler finds each expression of two to twelve element-wise operations on <code>Tensor&lt;f32&gt;</code> or <code>DeviceTensor</code> values, and calls in its place one function it writes for that chain; equal chains share it.</p>
 <p>On the CPU, the function runs the operations one after the other on a block of 4,096 elements, then on the next block, in parallel over long tensors; on a device, it is one <code>@Kernel</code>, launched once. No tensor is made in between.</p>
@@ -472,6 +472,15 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 <p>The function runs the operations one by one when the shapes differ (broadcasting), and on the CPU for views that are not contiguous and for short tensors (under 1,024 elements, or 65,536 for two operations), where a loop over blocks gains nothing.</p>
 <p>An intermediate result with a name of its own (<code>let y = a * b</code>), or an operand that calls a function after the first operation, ends a chain there. An editor's checks and the cells of a notebook see the program as written.</p>
 <p>Not yet: <code>f64</code> tensors, a chain that ends in a reduction.</p>
+</details></li><li><strong>Across functions.</strong> A function that is one such expression is no end to a chain.<details class="more"><summary>Read more</summary>
+<p>Where its call is an operand of an operation, or is given the result of one, its operations take the place of the call: with <code>fun affine(x: Tensor&lt;f32&gt;, a: f32, b: f32): Tensor&lt;f32&gt; = x * a + b</code>, the expression <code>affine(x, 2.0, 1.0).tanh()</code> is one chain of three operations.</p>
+<p>The function's body is one expression (a <code>return</code> counts) of the operations above, of its parameters, of numbers and of calls of other such functions.</p>
+<p>It has no type parameters, no <code>inout</code>, <code>lazy</code> or variadic parameter, no condition and no annotation, and every argument is written at the call.</p>
+<p>An argument that is computed is still computed once, so a function that reads its parameter twice stays a call unless the argument is a variable, a field or a number; and arguments that do more than compute stay in the order written (<code>run/tensor_helpers</code>).</p>
+</details></li><li><strong>Graphs built at run time.</strong> <code>tensor.deferred(x)</code> gives a <code>Deferred</code>, whose operators and methods are those of a chain and compute nothing: they record the graph, whatever loops and conditions of the program build it.<details class="more"><summary>Read more</summary>
+<p><code>value()</code> computes it, in one pass over blocks of the tensors that stay in the cache, with the loops the chains above run, so the results are those of the operations one by one, bit for bit.</p>
+<p>What is read twice is computed once, and a <code>value()</code> already worked out is kept. A graph is cut into passes of at most 48 operations, 26 tensors and 26 numbers, and a shape that broadcasts is worked out before the pass that reads it.</p>
+<p>This is for tensors on the CPU (<code>run/tensor_deferred</code>); on a device, whose kernels are compiled with the program, a graph built at run time runs its operations one by one.</p>
 </details></li></ul></details></li>
 <li><strong>Horizontal fusion.</strong> Independent operations of the same kind in one step, such as the small heads of a multi-task model or the per-layer updates of an optimizer, are batched into one kernel when their shapes allow it, so many small operations cost one launch.</li>
 <li><strong>Ragged tensors.</strong> <code>RaggedTensor&lt;T&gt;</code> (<a href="14-numerics-and-ai.html#147-native-tensors">14.7</a>) is fused like a dense tensor, and attention over it skips the padding a dense batch would carry.</li>
@@ -707,6 +716,19 @@ rocm = ["gfx90a", "gfx1100"]           # the AMD GPUs; six of them unless given<
 <p>A <code>.metal</code> file is one source, which Metal's compiler reads on the Mac that runs the program and checks at build time on a Mac; it includes nothing of the package. An error in a source fails the build with the compiler's message.</p>
 <p>Where no compiler for a file is installed the program is still built, and <code>built</code> gives an <code>Err</code> that says what was missing, so a machine without the toolkit can build the rest.</p>
 <p>Sources are compiled only for a program that calls <code>built</code>, and again when one of them, or a header beside them, changes.</p>
+<p><strong>What each package has today.</strong> A block's threads run in groups that read each other's values without shared memory, and each backend has its own instructions for it. They are functions marked <code>@BackendOnly</code>, called by the package's name from a variant of a kernel:</p>
+<div class="table"><table>
+<tr><th>Package</th><th>The group</th><th>Functions</th></tr>
+<tr><td><code>gpu.cuda</code></td><td>A warp of 32 threads</td><td><code>lane</code>, <code>laneCount</code>, <code>warp</code>, <code>shuffle</code>, <code>shuffleXor</code>, <code>any</code>, <code>all</code>, <code>ballot</code>, <code>countIf</code>, <code>sum</code>, <code>max</code>, <code>min</code>, <code>clock</code></td></tr>
+<tr><td><code>gpu.rocm</code></td><td>A wave of 64 or 32 threads, by the GPU</td><td><code>lane</code>, <code>laneCount</code>, <code>readLane</code>, <code>readFirst</code>, <code>any</code>, <code>all</code>, <code>ballot</code>, <code>countIf</code>, <code>sum</code>, <code>max</code>, <code>min</code>, <code>clock</code></td></tr>
+<tr><td><code>gpu.metal</code></td><td>A SIMD group</td><td><code>lane</code>, <code>laneCount</code>, <code>simdgroup</code>, <code>simdgroupCount</code>, <code>isFirst</code>, <code>sum</code>, <code>product</code>, <code>max</code>, <code>min</code>, <code>prefixSum</code>, <code>shuffle</code>, <code>readFirst</code>, <code>any</code>, <code>all</code>, <code>countIf</code></td></tr>
+<tr><td><code>gpu.vulkan</code>, <code>gpu.webgpu</code></td><td>A subgroup, where the device has them</td><td><code>lane</code>, <code>laneCount</code>, <code>isFirst</code>, <code>sum</code>, <code>product</code>, <code>max</code>, <code>min</code>, <code>prefixSum</code>, <code>shuffle</code>, <code>readFirst</code>, <code>any</code>, <code>all</code>, <code>countIf</code></td></tr>
+</table></div>
+<p>Numbers are <code>f32</code>, conditions <code>Bool</code>, lanes and counts <code>Int</code>.</p>
+<p>The compiler writes the GPU's instruction in place of the call (<code>shfl.sync</code>, <code>vote.sync</code>, <code>v_readlane</code>, <code>simd_sum</code>, <code>subgroupAdd</code>); <code>sum</code>, <code>max</code> and <code>min</code> of <code>gpu.cuda</code> are five exchanges over a whole warp, and those of <code>gpu.rocm</code> a loop over the lanes that call.</p>
+<p>A kernel that calls one of them has code for that backend and no other.</p>
+<p><code>tests/gpu/groups.dovy</code> compares them with the portable kernel: on an Apple GPU and on a software Vulkan driver as they are, and for CUDA and ROCm on threads of the building machine that stand for a warp or a wave, the instructions being those LLVM writes.</p>
+<p>No NVIDIA or AMD GPU has run them yet.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Partly built, roadmap step 5.4, <em>Backend-specific operations</em>.</p>
@@ -721,7 +743,7 @@ rocm = ["gfx90a", "gfx1100"]           # the AMD GPUs; six of them unless given<
 </ul>
 <p>Their arguments are strings, not bare names.</p>
 <p>Also built: <code>device.load</code>, run on an Apple GPU from a <code>.metal</code> source (<code>tests/gpu/modules</code>; a <code>.metallib</code> loads there, and none of its kernels has been launched yet; the CUDA and ROCm files have run on stand-ins only), <code>dovy test --device</code> with its comparison of variants (<code>run/gpu_variants_compared</code>), and <code>[gpu] sources</code> in both compilers (<code>tests/gpu/sources</code>, compiled by <code>clang</code> and run on stand-ins for CUDA and ROCm and for Metal; <code>nvcc</code> and a GPU have not run it yet).</p>
-<p>Left: the per-backend packages with their intrinsics marked <code>@BackendOnly</code>.</p>
+<p>The per-backend packages are built for what a group of threads has (above). Left in them: the tensor cores and the tensor memory accelerator, cooperative and <code>simdgroup</code> matrices, and the fused graphs of the vendors' libraries.</p>
 </details>
 <h2 id="278-automatic-differentiation">27.8 Automatic differentiation</h2>
 <p>Mark a function with <code>@Differentiable</code>, and <code>grad</code> gives you its derivative:</p>
@@ -841,11 +863,16 @@ team.pull()                          // the trained parameters, back in `model`<
 </ul>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li><strong>The vendor's collectives.</strong> On several GPUs of NVIDIA or AMD, the sum goes through NCCL or RCCL when the library is installed (<code>libnccl.so.2</code>, <code>librccl.so.1</code>, or the file that <code>DOVY_NCCL_LIBRARY</code> or <code>DOVY_RCCL_LIBRARY</code> names): <code>team.through</code> says which, <code>"copies"</code> being the exchange above.<details class="more"><summary>Read more</summary>
+<p>Every replica is given the same bits either way; the last digits may differ from those of the copies, since the library chooses the order of its sums. <code>Device.joined(devices)</code> gives a program of its own the same group, as a <code>gpu.DeviceGroup</code>.</p>
+<p>The CUDA devices of a program share the driver's primary context with such libraries.</p>
+</details></li>
 <li><strong>What layers keep.</strong> Running statistics are averaged with the gradients. <code>Dropout</code> draws other numbers on each replica, and a layer of the program's own reads <code>DeviceBuilder.replica</code> for its seed.</li>
 <li><strong>A failure moves none.</strong> Every device has finished, and told its failures, before any replica takes the step: <code>step</code> then gives the <code>Err</code>, and the parameters are those before it.</li>
 <li><strong>One fiber.</strong> The program queues each device's work in turn, and the devices compute at once. Reading <code>made.value</code> inside the block waits for that device, so a program that wants all of them busy reads the loss now and then, not at every step, and gives <code>0.0</code> for the others.</li>
 </ul>
-<p><code>run/ml_device_replicas</code> checks one, two and three replicas against one device, on the CPU, on Metal and Vulkan, and on a stand-in for a machine with two and three CUDA or ROCm GPUs that refuses a kernel given another GPU's memory.</p>
+<p><code>run/ml_device_replicas</code> checks one, two and three replicas against one device, on the CPU, on Metal and Vulkan, and on a stand-in for a machine with two and three CUDA or ROCm GPUs that refuses a kernel given another GPU's memory, and that stands for NCCL and RCCL too.</p>
+<p>Neither library, and no machine with two GPUs, has run it yet.</p>
 </details>
 <h2 id="279-benchmark-gates">27.9 Benchmark gates</h2>
 <p>The speed is measured with the same programs in Dovy and in other languages. The goal is that a version that became slower does not go out.</p>

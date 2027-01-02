@@ -39,7 +39,7 @@ pub class Deferred(
     pub shape: List<Int>,
     var held: Tensor<f32>?,
 ) : Add, Sub, Mul, Div, Neg, Add<f32, Deferred>, Sub<f32, Deferred>, Mul<f32, Deferred>, Div<f32, Deferred>,
-    Add<Tensor<f32>, Deferred>, Sub<Tensor<f32>, Deferred>, Mul<Tensor<f32>, Deferred>, Div<Tensor<f32>, Deferred> {
+Add<Tensor<f32>, Deferred>, Sub<Tensor<f32>, Deferred>, Mul<Tensor<f32>, Deferred>, Div<Tensor<f32>, Deferred> {
     pub get count: Int = product(shape)
 
     /// Whether it is computed already.
@@ -172,8 +172,8 @@ pub class Deferred(
     fun alone(): Tensor<f32> {
         let x = a?.held ?? fail("an operand without a value")
         return match kind {
-            NodeKind.Held -> x
-            NodeKind.Pair -> {
+            NodeKind.Held        -> x
+            NodeKind.Pair        -> {
                 let y = b?.held ?? fail("an operand without a value")
                 match op {
                     "+"  -> x + y
@@ -182,14 +182,14 @@ pub class Deferred(
                     else -> x / y
                 }
             }
-            NodeKind.Number -> match op {
+            NodeKind.Number      -> match op {
                 "+"  -> x + k
                 "-"  -> x - k
                 "*"  -> x * k
                 else -> x / k
             }
             NodeKind.NumberFirst -> if op == "-" { x.subtractedFrom(k) } else { x.dividing(k) }
-            NodeKind.Single -> match op {
+            NodeKind.Single      -> match op {
                 "n"  -> -x
                 "r"  -> x.relu()
                 "e"  -> x.exp()

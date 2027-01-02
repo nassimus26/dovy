@@ -15,11 +15,26 @@ import os
 
 type CommInitAllFn = @Convention(C) (Ptr<u8>, c.Int, Ptr<u8>) -> c.Int
 type CommGroupFn = @Convention(C) () -> c.Int
-type CommSumFn = @Convention(C) (Ptr<u8>, Ptr<u8>, c.Size, c.Int, c.Int, Ptr<Unit>?, Ptr<Unit>?) -> c.Int
+type CommSumFn = @Convention(C) (
+    Ptr<u8>,
+    Ptr<u8>,
+    c.Size,
+    c.Int,
+    c.Int,
+    Ptr<Unit>?,
+    Ptr<Unit>?
+) -> c.Int
 type CommFreeFn = @Convention(C) (Ptr<Unit>?) -> c.Int
 type CommTextFn = @Convention(C) (c.Int) -> Ptr<u8>?
 
-const commNames: List<String> = ["ncclCommInitAll", "ncclGroupStart", "ncclGroupEnd", "ncclAllReduce", "ncclCommDestroy", "ncclGetErrorString"]
+const commNames: List<String> = [
+    "ncclCommInitAll",
+    "ncclGroupStart",
+    "ncclGroupEnd",
+    "ncclAllReduce",
+    "ncclCommDestroy",
+    "ncclGetErrorString",
+]
 
 // `ncclFloat32` and `ncclSum` of nccl.h.
 const COMM_F32: Int = 7
@@ -80,7 +95,9 @@ pub class DeviceGroup(
     }
 
     fun told(status: c.Int, what: String): Result<Unit, GpuError> =
-        if status == 0 { Ok(Unit) } else { Err(GpuError("$name: $what failed: ${commText(table, status)}")) }
+        if status == 0 { Ok(Unit) } else { Err(
+            GpuError("$name: $what failed: ${commText(table, status)}"),
+        ) }
 
     /// Gives the library's memory on the devices back. The group is not used
     /// after it.
@@ -125,7 +142,8 @@ pub class DeviceGroup(
             }
             let join = table.cast<CommInitAllFn>().offset(0).read()
             let status = join(cell, i32(devices.count), list)
-            let comms = List.generate(devices.count) { i -> cell.cast<Ptr<Unit>?>().offset(i).read() }
+            let comms =
+                List.generate(devices.count) { i -> cell.cast<Ptr<Unit>?>().offset(i).read() }
             free(cell)
             free(list)
             if status != 0 {
@@ -151,7 +169,11 @@ fun commText(table: Ptr<u8>, status: c.Int): String {
 // The library's functions, in the order of `commNames`.
 fun commTable(rocm: Bool, called: String): Result<Ptr<u8>, GpuError> {
     let named = os.env(if rocm then "DOVY_RCCL_LIBRARY" else "DOVY_NCCL_LIBRARY") ?? ""
-    let files = if named != "" { [named] } else if rocm { ["librccl.so.1", "librccl.so"] } else { ["libnccl.so.2", "libnccl.so"] }
+    let files =
+        if named != "" { [named] } else if rocm { [
+            "librccl.so.1",
+            "librccl.so",
+        ] } else { ["libnccl.so.2", "libnccl.so"] }
     unsafe {
         var lib: Ptr<Unit>? = null
         for name in files {

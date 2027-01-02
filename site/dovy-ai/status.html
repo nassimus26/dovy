@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-AI documentation</title>
-<meta name="description" content="Dovy-AI, step 5.4 of the roadmap, is about 92% done (checked on 2027-01-01). Everything marked done is on main with its tests passing.">
+<meta name="description" content="Dovy-AI, step 5.4 of the roadmap, is about 93% done (checked on 2027-01-02). Everything marked done is on main with its tests passing.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-AI documentation">
-<meta property="og:description" content="Dovy-AI, step 5.4 of the roadmap, is about 92% done (checked on 2027-01-01). Everything marked done is on main with its tests passing.">
+<meta property="og:description" content="Dovy-AI, step 5.4 of the roadmap, is about 93% done (checked on 2027-01-02). Everything marked done is on main with its tests passing.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-AI, step 5.4 of the roadmap, is about 92% done (checked on 2027-01-01). Everything marked done is on main with its tests passing.",
+  "description": "Dovy-AI, step 5.4 of the roadmap, is about 93% done (checked on 2027-01-02). Everything marked done is on main with its tests passing.",
   "url": "https://dovy.cc/dovy-ai/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -115,22 +115,22 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-AI, step 5.4 of the <a href="../roadmap.html">roadmap</a>, is about 92% done (checked on 2027-01-01). Everything marked done is on <code>main</code> with its tests passing.</p>
+<p class="hero-lead">Dovy-AI, step 5.4 of the <a href="../roadmap.html">roadmap</a>, is about 93% done (checked on 2027-01-02). Everything marked done is on <code>main</code> with its tests passing.</p>
 </header>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Item</th><th>Done</th><th>Weight</th></tr>
-<tr><td>Native tensors on the CPU (views, broadcasting, reductions, <code>softmax</code>, <code>.npy</code>), packed matrix products on every core, vector <code>exp</code>, <code>tanh</code> and GELU, ragged tensors<details class="more"><summary>Read more</summary><ul><li><code>@Fused</code> element-wise functions compiled through MLIR (<code>dovy.tensor</code> graph, <code>linalg</code>, <code>mlir-opt</code>) into one kernel, with <code>exp</code>, <code>tanh</code>, <code>log</code>, <code>log1p</code>, <code>sin</code> and <code>cos</code> of <code>f32</code> on vector polynomials inside it (<code>exp</code> and <code>tanh</code> the bits of <code>tensor</code>'s); several tensors, sums and means (of all the elements, along an axis, by the rows of ragged tensors) returned from one loop; chains of operations written on <code>f32</code> tensors computed in one pass without <code>@Fused</code>; kernels for GPUs through MLIR in the <code>dovy.kernel</code> dialect (<code>DOVY_KERNELS=mlir</code>); MLIR's tools as a toolchain component (<code>dovy toolchain mlir</code>, Linux); the component for macOS and Windows, and fusion across functions, left</li></ul></details></td><td>80%</td><td>24%</td></tr>
+<tr><td>Native tensors on the CPU (views, broadcasting, reductions, <code>softmax</code>, <code>.npy</code>), packed matrix products on every core, vector <code>exp</code>, <code>tanh</code> and GELU, ragged tensors<details class="more"><summary>Read more</summary><ul><li><code>@Fused</code> element-wise functions compiled through MLIR (<code>dovy.tensor</code> graph, <code>linalg</code>, <code>mlir-opt</code>) into one kernel, with <code>exp</code>, <code>tanh</code>, <code>log</code>, <code>log1p</code>, <code>sin</code> and <code>cos</code> of <code>f32</code> on vector polynomials inside it (<code>exp</code> and <code>tanh</code> the bits of <code>tensor</code>'s); several tensors, sums and means (of all the elements, along an axis, by the rows of ragged tensors) returned from one loop; chains of operations written on <code>f32</code> tensors computed in one pass without <code>@Fused</code>; kernels for GPUs through MLIR in the <code>dovy.kernel</code> dialect (<code>DOVY_KERNELS=mlir</code>); MLIR's tools as a toolchain component (<code>dovy toolchain mlir</code>; built for Linux, macOS and Windows); chains across functions, and graphs built at run time computed in one pass (<code>tensor.deferred</code>); the component published with a release left</li></ul></details></td><td>97%</td><td>24%</td></tr>
 <tr><td>The <code>gpu</code> package: <code>@Kernel</code> compiled to PTX and Metal source, launched through the CUDA driver or run on the CPU with the same checks, with the mathematical functions of <code>f32</code> and <code>f64</code> inside kernels within stated tolerances, the block's shared memory and barrier, and Dovy's own matrix-product, softmax, layer-normalization and fused attention kernels, forward and backward (done)<details class="more"><summary>Read more</summary><ul><li>Metal launches, products through cuBLAS and rocBLAS, tensors on a device, every layer of <code>ml</code> training there, and a chain of element-wise operations compiled to one kernel (done); run and measured on Apple GPUs through Metal, checked on a software Vulkan driver and on a stand-in for CUDA; kernels to CUDA and ROCm through MLIR as well; the runs on NVIDIA and AMD hardware and their measurements left</li></ul></details></td><td>85%</td><td>16%</td></tr>
-<tr><td>Operations for one backend: capabilities, kernel variants compared with the portable kernel in tests, <code>@Op</code> with an implementation for each backend, kernels loaded from a vendor's files or built from its sources with the program, tensors kept in <code>bf16</code> for the backward pass, <code>dovy test --device</code> (done)<details class="more"><summary>Read more</summary><ul><li>the packages of each backend left</li></ul></details></td><td>72%</td><td>4%</td></tr>
-<tr><td>Several GPUs in one program: each opened by its place, name or identifier, copies between them, and replicas of a model trained as one (done); NCCL and RCCL left, and a run on two real GPUs</td><td>85%</td><td>to be set</td></tr>
+<tr><td>Operations for one backend: capabilities, kernel variants compared with the portable kernel in tests, <code>@Op</code> with an implementation for each backend, kernels loaded from a vendor's files or built from its sources with the program, tensors kept in <code>bf16</code> for the backward pass, <code>dovy test --device</code> (done)<details class="more"><summary>Read more</summary><ul><li>the packages <code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> and <code>gpu.webgpu</code> with the operations of a warp, a wave, a SIMD group or a subgroup (done); the vendors' fused graphs and the matrix units left</li></ul></details></td><td>85%</td><td>4%</td></tr>
+<tr><td>Several GPUs in one program: each opened by its place, name or identifier, copies between them, and replicas of a model trained as one, through NCCL or RCCL where it is installed (done); a run on two real GPUs left</td><td>92%</td><td>to be set</td></tr>
 <tr><td>Automatic differentiation as a compiled transform and the <code>ml</code> package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines</td><td>Done</td><td>15%</td></tr>
 <tr><td>The layer library at PyTorch's breadth: convolution, pooling, normalization, attention and transformers, recurrent layers, quantization</td><td>96%</td><td>6%</td></tr>
 <tr><td>Training memory: pullbacks that keep only what they read, <code>wrt</code>, <code>valueAndStep</code>, <code>@Checkpoint</code>, <code>@MemoryBudget</code>, in-place updates, fused backward kernels</td><td>97%</td><td>8%</td></tr>
 <tr><td>Migration from Python: profiling, the porting kit, <code>compat.py</code>, the PyTorch mapping, <code>dovy migrate --from python</code></td><td>Done</td><td>7%</td></tr>
 <tr><td>Classical machine learning: the native <code>learn</code> package (done, checked against scikit-learn), its porting pair and benchmark, and the typed <code>python.sklearn</code> binding</td><td>Done</td><td>7%</td></tr>
 <tr><td>Benchmark against PyTorch on the reference models: run and published on the CPU against PyTorch and JAX, training and inference, with the largest batch that fits; on the CPU a training step is faster than PyTorch's on seven models of eight and level on the largest; CUDA and Metal left</td><td>85%</td><td>6%</td></tr>
-<tr><td>genta rewritten in Dovy, its results matched and its step time measured against PyTorch: text, audio, speech-to-text and video train, the text tasks faster than PyTorch's on the CPU at a small width; the full width, memory on audio and video, and the remaining tasks left</td><td>45%</td><td>7%</td></tr>
+<tr><td>genta rewritten in Dovy, its results matched and its step time measured against PyTorch: every task ported and trained, five of them measured on an Apple GPU at 0.18 to 0.40 of PyTorch's time for an update with less memory<details class="more"><summary>Read more</summary><ul><li>the audio and picture steps on the CPU, where PyTorch is faster, and tools around the training left</li></ul></details></td><td>85%</td><td>7%</td></tr>
 </table></div>
 <p>The weights are the roadmap's; the roadmap is the authority when the two differ.</p>
 </details>

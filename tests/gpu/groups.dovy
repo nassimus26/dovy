@@ -10,12 +10,12 @@
 // sum is the same in any order.
 // src/compiler-rs/dovy_cli/tests/gpu.rs runs it on the devices there are.
 
-import gpu.{Backend, Device, GpuSlice, Thread}
 import gpu.cuda
 import gpu.metal
 import gpu.rocm
 import gpu.vulkan
 import gpu.webgpu
+import gpu.{Backend, Device, GpuSlice, Thread}
 import os
 
 const BLOCK: Int = 64
@@ -38,7 +38,16 @@ fun figures(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
     }
 }
 
-fun write(out: GpuSlice<f32>, block: Int, sum: f32, top: f32, low: f32, above: Int, any: Bool, all: Bool) {
+fun write(
+    out: GpuSlice<f32>,
+    block: Int,
+    sum: f32,
+    top: f32,
+    low: f32,
+    above: Int,
+    any: Bool,
+    all: Bool,
+) {
     let at = block * GIVEN
     out[at] = sum
     out[at + 1] = top
@@ -146,7 +155,8 @@ fun lanesMetal(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
     for i in first..<first + at {
         before += xs[i]
     }
-    let right = metal.shuffle(x, count - 1 - at) == xs[first + count - 1 - at] and metal.prefixSum(x) == before and metal.readFirst(x) == xs[first]
+    let right =
+        metal.shuffle(x, count - 1 - at) == xs[first + count - 1 - at] and metal.prefixSum(x) == before and metal.readFirst(x) == xs[first]
     let product = metal.product(if at == 1 then x else f32(1)) == xs[first + 1]
     out[thread.global.x] = if right and product then f32(1) else f32(0)
 }
