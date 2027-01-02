@@ -1016,6 +1016,7 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 DbgTy.Tag(tag)     -> addWhole(&out, at, m.program.tags[tag].bytes)
                 DbgTy.Bytes        -> addPart(&out, at, 8, "ptr")
                 DbgTy.Class(_)     -> addPart(&out, at, 8, "ptr")
+                DbgTy.List(_)      -> addPart(&out, at, 8, "ptr")
                 DbgTy.String       -> addPart(&out, at, 8, "ptr") and addPart(&out, at + 8, 8, "i64")
                 DbgTy.Value(v)     -> addParts(v, at, &out)
             }
