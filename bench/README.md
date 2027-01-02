@@ -2,45 +2,46 @@
 
 38 programs, each written in Dovy, C, Rust, Go, Zig, Mk, Blood, Java, C#, JavaScript, PHP and Python, **each language at its best**: vectors, tables, views and the right containers wherever a language has them and they help. 25 are kernels that take one thing at a time, 13 are whole programs. Every program must print what Dovy's prints, or it is not timed.
 
-How they are written, the rules, and what each language uses: [METHOD.md](METHOD.md). Every figure, with versions, flags, memory, spread and build times: [the report of 31 December 2026](results/2026-12-31-languages-linux-x64.md).
+How they are written, the rules, and what each language uses: [METHOD.md](METHOD.md). Every figure, with versions, flags, memory, spread and build times: [the report of 1 January 2027](results/2027-01-01-languages-linux-x64.md).
 
 ```mermaid
 xychart-beta horizontal
     title "Speed, Dovy = 100 (higher is faster; geometric mean of all programs)"
-    x-axis ["C", "Dovy", "Rust", "Zig", "Mk", "Blood", "Go", "C#", "Java", "JavaScript", "PHP", "Python"]
-    y-axis "Speed" 0 --> 140
-    bar [106, 100, 100, 99, 93, 83, 74, 59, 40, 30, 14, 5]
+    x-axis ["Dovy", "C", "Rust", "Zig", "Mk", "Blood", "Go", "C#", "Java", "JavaScript", "PHP", "Python"]
+    y-axis "Speed" 0 --> 110
+    bar [100, 93, 87, 86, 82, 74, 66, 52, 36, 27, 13, 4]
 ```
 
 <p align="center"><img alt="Time relative to Dovy per program" src="../assets/bench/speed-by-benchmark.svg" width="760"></p>
 
-Time relative to Dovy 0.5.7: below 1, the language is faster than Dovy. "Dovy, plain" is the same programs written without any care for speed.
+Time relative to Dovy: below 1, the language is faster than Dovy. Dovy is the code after 0.5.7 that 0.5.8 is made from (commit `2c691d099`; its compiler still names itself 0.5.7). "Dovy, plain" is the same programs written without any care for speed.
 
 | Language | Version | Kernels | Whole programs | All | Memory |
 |---|---|---|---|---|---|
-| C | clang 23.1.7 | 1.04 | 0.79 | 0.95 | 0.8 |
-| Dovy | 0.5.7 | 1.00 | 1.00 | 1.00 | 1.0 |
-| Rust | rustc 1.101.0 | 1.07 | 0.89 | 1.00 | 0.8 |
-| Zig | zig 0.17.1 | 1.08 | 0.88 | 1.01 | 0.9 |
-| Mk | mk 0.16.0, LLVM 21.1.8 | 1.06 | 1.11 | 1.07 | 0.7 |
-| Dovy, plain | 0.5.7 | 1.21 | 1.12 | 1.18 | 1.1 |
-| Blood | blood 0.0.28 | 1.21 | 1.18 | 1.20 | 0.9 |
-| Go | go 1.27.5 | 1.40 | 1.28 | 1.36 | 1.1 |
-| C# | .NET 11.0.101 | 1.66 | 1.80 | 1.70 | 4.6 |
-| Java | OpenJDK 27.0.1.1 | 2.65 | 2.17 | 2.48 | 8.1 |
-| JavaScript | Node.js 26.15.1 | 3.64 | 2.91 | 3.38 | 9.0 |
-| PHP | PHP 8.6.1 | 6.69 | 7.65 | 7.00 | 6.0 |
-| Python | CPython 3.15.3 | 25.15 | 14.65 | 20.90 | 4.4 |
+| Dovy | after 0.5.7, `2c691d099` | 1.00 | 1.00 | 1.00 | 1.0 |
+| C | clang 23.1.7 | 1.13 | 0.97 | 1.07 | 0.8 |
+| Rust | rustc 1.101.0 | 1.17 | 1.10 | 1.14 | 0.8 |
+| Zig | zig 0.17.1 | 1.20 | 1.09 | 1.16 | 1.0 |
+| Dovy, plain | after 0.5.7, `2c691d099` | 1.23 | 1.09 | 1.18 | 1.1 |
+| Mk | mk 0.16.0, LLVM 21.1.8 | 1.16 | 1.33 | 1.21 | 0.8 |
+| Blood | blood 0.0.28 | 1.31 | 1.42 | 1.34 | 0.9 |
+| Go | go 1.27.5 | 1.54 | 1.46 | 1.51 | 1.1 |
+| C# | .NET 11.0.101 | 1.81 | 2.12 | 1.91 | 4.9 |
+| Java | OpenJDK 27.0.1.1 | 2.89 | 2.52 | 2.76 | 8.6 |
+| JavaScript | Node.js 26.15.1 | 3.95 | 3.28 | 3.71 | 9.5 |
+| PHP | PHP 8.6.1 | 6.72 | 8.97 | 7.42 | 6.4 |
+| Python | CPython 3.15.3 | 26.27 | 16.95 | 22.61 | 4.6 |
 
 ## What the figures say
 
-- **Dovy is level with Rust and Zig over all programs.** C is still ahead: it takes 0.95 of Dovy's time. Without `regex`, `sort` and `channels`, which measure libraries more than compilers, C takes 0.87, Zig 0.94 and Rust 0.95.
-- **On most numeric loops** Dovy, C, Rust, Zig, Mk and Blood lie within a few percent of each other. Dovy trails in `pipeline`, `stencil` and `format`.
-- **On whole programs Dovy is behind.** C takes 0.79 of its time, Rust 0.89 and Zig 0.88. The widest gaps are `parcels`, `richards` and `inventory`: counted references, the test whether a list is shared, and maps that hold lists.
-- **Dovy is ahead of Go, C#, Java, JavaScript, PHP and Python** over all programs, not in each: Go is faster on `parcels`, `richards`, `binary-trees` and `tasks`, Java and C# on `richards`.
-- **Care pays.** The plain programs take 1.18 times as long as the best ones, and twice as long on `levenshtein` and `spectral-norm`.
-- **0.5.7 is faster than 0.5.6:** `parcels` 3.4 times, `havlak` 2.5, `cd` 2.3 ([every program](results/2026-12-31-dovy-0.5.6-vs-0.5.7-linux-x64.md)).
-- **Release builds** take a fifth of Rust's time, and four to five times C's.
+- **Over all programs Dovy is now in front**: C takes 1.07 of its time, Rust 1.14 and Zig 1.16. Part of that lead is three programs that measure libraries more than compilers (`regex`, `sort`, `channels`). Without them C takes 0.99, Zig 1.07 and Rust 1.08: level with C, ahead of the two others.
+- **On whole programs C is still ahead**: it takes 0.97 of Dovy's time. Rust takes 1.10 and Zig 1.09. The widest gaps to C are `parcels` (0.69), `richards` (0.74), `binary-trees` (0.74) and `inventory` (0.81).
+- **On most numeric loops** Dovy, C, Rust, Zig, Mk and Blood lie within a few percent of each other. Dovy trails C in `stencil` (0.91), `fft` and `levenshtein` (0.96).
+- **Dovy is ahead of Go, C#, Java, JavaScript, PHP and Python** over all programs. Go is faster on `binary-trees`, `quantized-dot` and `parcels`; Java and C# on none.
+- **Care pays.** The plain programs take 1.18 times as long as the best ones, and about twice as long on `format`, `append`, `fft` and `spectral-norm`.
+- **Against 0.5.7**, nine programs that looked slower were timed with both versions in the same rounds: none is more than 3% slower ([the figures, and the sizes of the builds](results/2027-01-02-speed-full-against-0.5.7-linux-x64.md)).
+- **Release builds** take a fifth of Rust's time, and five times C's.
+- One run of nine rounds on a shared cloud machine (31 for `mapreduce`): a difference of a few percent between two languages is inside what the runs spread.
 
 <details><summary>Memory</summary>
 
@@ -49,7 +50,7 @@ xychart-beta horizontal
     title "Peak memory, Dovy = 1 (lower is better; geometric mean of all programs)"
     x-axis ["Mk", "C", "Rust", "Blood", "Zig", "Dovy", "Go", "Python", "C#", "PHP", "Java", "JavaScript"]
     y-axis "Memory relative to Dovy" 0 --> 11
-    bar [0.7, 0.8, 0.8, 0.9, 0.9, 1.0, 1.1, 4.4, 4.6, 6.0, 8.1, 9.0]
+    bar [0.8, 0.8, 0.8, 0.9, 1.0, 1.0, 1.1, 4.6, 4.9, 6.4, 8.6, 9.5]
 ```
 
 </details>
