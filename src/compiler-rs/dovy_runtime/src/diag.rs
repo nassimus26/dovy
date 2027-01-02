@@ -489,7 +489,8 @@ mod os {
     }
 
     fn begin() {
-        if sys::env_value(b"DOVY_DIAGNOSTICS\0") != Some(b"off") {
+        let asked = sys::env_value(b"DOVY_DIAGNOSTICS\0");
+        if asked != Some(b"off") {
             let quit = cfg!(windows) || handle_free(SIGQUIT, on_signal);
             let attach = cfg!(windows) || handle_free(SIGURG, on_signal);
             TAKEN.store(quit || attach, Ordering::Relaxed);
@@ -497,7 +498,9 @@ mod os {
                 crate::flight::init();
                 if HELD.load(Ordering::SeqCst) == ASKED_FOR {
                     hold();
-                } else if cfg!(windows) {
+                } else if cfg!(windows) || asked == Some(b"start") {
+                    // `dovy dap` starts its programs so: one that only
+                    // computes may never poll, and would not answer.
                     start_thread();
                 }
             }

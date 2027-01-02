@@ -1,0 +1,513 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The profilers in the debugger, as src/compiler-rs/dovy_cli/src/dap_profile.rs
+// (chapter 20.9): what `dovyc dap` answers to `dovy/startProfile` and
+// `dovy/stopProfile`, which lldb-dap does not know.
+//
+// The recorder is the one of `dovyc profile`, `dovy-monitor`, run on the
+// process that is debugged; closing what it reads ends the recording. It
+// asks the program itself, which answers only while it runs: a program
+// that is stopped is said to be, at once, instead of waited for. While a
+// recording runs, the program is told how long each stop lasted, just
+// before it goes on, and leaves that time out.
+
+import fs
+import json
+import json.JsonValue
+import os
+
+// What can be recorded: the `dovyProfileKinds` of the adapter's
+// capabilities, by which an editor knows that it can ask.
+const PROFILE_KINDS: List<String> = ["cpu", "wall", "memory", "locks"]
+
+// The recorder interrupts the program's threads with the first and wakes
+// the program with the second: both are the program's own, and lldb stops
+// at `SIGURG` on Linux unless told otherwise.
+internal const PASS_SIGNALS: String = "process handle -p true -s false -n false SIGPROF SIGURG"
+
+// The requests after which a stopped program goes on.
+const RESUMES: List<String> =
+    ["continue", "next", "stepIn", "stepOut", "stepBack", "reverseContinue"]
+
+// What a recording is doing; a request is the one to answer.
+enum ProfilePhase {
+    Starting(request: JsonValue)
+    Recording
+    // Told to end; the program is being read.
+    Reading(waiting: JsonValue?)
+    // The program was read, the recording is being worked out.
+    Worked(waiting: JsonValue?)
+    // The answer to the next `dovy/stopProfile`.
+    Done(body: JsonValue)
+}
+
+value ProfileJob(
+    number: Int,
+    kind: String,
+    path: String,
+    recorder: os.Process,
+    phase: ProfilePhase,
+) {
+    internal fun end() {
+        let _ = recorder.kill()
+        let _ = recorder.wait()
+    }
+}
+
+// A recorder whose output a fiber of its own is to follow.
+internal value Followed(number: Int, recorder: String, child: os.Process)
+
+internal shared class DapProfiles(link: AdapterLink, editor: EditorLink) {
+    var cwd = ""
+    // What lldb-dap takes a command line by.
+    var prefix = "`"
+    var pid: Int? = null
+    var program = ""
+    var ended = false
+    // The program was let go after its launch or its attachment.
+    var began = false
+    // Since when it is stopped.
+    var since: Int? = null
+    // The request that last let it go on.
+    var resumed: Int? = null
+    var made = 0
+    var job: ProfileJob? = null
+    // A recorder that was started and is not followed yet.
+    var fresh: Followed? = null
+
+    internal fun toFollow(): Followed? {
+        let one = fresh
+        fresh = null
+        return one
+    }
+
+    // See a request of the editor before lldb-dap does; true when it is
+    // answered here.
+    @ParksLocked
+    internal fun asked(request: JsonValue): Bool {
+        let command = dapText(request.get("command"))
+        if command == "dovy/startProfile" {
+            match started(request) {
+                Ok(_)  -> {}
+                Err(e) -> refuse(request, e)
+            }
+            return true
+        }
+        if command == "dovy/stopProfile" {
+            stop(request)
+            return true
+        }
+        if command == "launch" or command == "attach" {
+            cwd = dapText(jpath(request, ["arguments", "cwd"]))
+            prefix = asStr(jpath(request, ["arguments", "commandEscapePrefix"])) ?? "`"
+        } else if RESUMES.contains(command) {
+            resuming(asInt(request.get("seq")))
+        }
+        return false
+    }
+
+    // See a message of lldb-dap: what the editor gets in its place, or null
+    // for the message itself.
+    @ParksLocked
+    internal fun heard(message: JsonValue): JsonValue? {
+        let kind = dapText(message.get("type"))
+        if kind == "response" {
+            let command = dapText(message.get("command"))
+            let done = asBool(message.get("success")) ?? false
+            if done and command == "initialize" {
+                let body = message.get("body") ?? jobj([])
+                let able = jset(
+                    if isNullish(body) { jobj([]) } else { body },
+                    "dovyProfileKinds",
+                    jstrs(PROFILE_KINDS),
+                )
+                return jset(message, "body", able)
+            }
+            if done and command == "configurationDone" {
+                began = true
+            }
+            if not done and resumed != null and resumed == asInt(message.get("request_seq")) {
+                since = __monotonicNanos()
+                resumed = null
+            }
+        } else if kind == "event" {
+            match dapText(message.get("event")) {
+                "process"               -> {
+                    pid = asInt(jpath(message, ["body", "systemProcessId"]))
+                    program = dapText(jpath(message, ["body", "name"]))
+                    ended = false
+                    since = null
+                }
+                "stopped"               -> stopped()
+                "continued"             -> {
+                    since = null
+                }
+                "exited" | "terminated" -> over()
+                _                       -> {}
+            }
+        }
+        return null
+    }
+
+    // The session is over: nothing is left running.
+    @ParksLocked
+    internal fun close() {
+        let now = job
+        job = null
+        now?.end()
+    }
+
+    @ParksLocked
+    fun refuse(request: JsonValue, why: String) {
+        _ = editor.send(dapErrorReply(request, why))
+    }
+
+    @ParksLocked
+    fun reply(request: JsonValue, body: JsonValue) {
+        _ = editor.send(
+            jobj([
+                ("seq", jint(0)),
+                ("type", jstr("response")),
+                ("request_seq", request.get("seq") ?? jnull()),
+                ("command", request.get("command") ?? jnull()),
+                ("success", jbool(true)),
+                ("body", body),
+            ]).show(),
+        )
+    }
+
+    @ParksLocked
+    fun tell(j: ProfileJob, state: String, message: String? = null) {
+        var body = jobj([("state", jstr(state)), ("kind", jstr(j.kind)), ("path", jstr(j.path))])
+        if message != null {
+            body = jset(body, "message", jstr(message))
+        }
+        let event = jobj(
+            [
+                ("seq", jint(0)),
+                ("type", jstr("event")),
+                ("event", jstr("dovy/profile")),
+                ("body", body),
+            ],
+        )
+        _ = editor.send(event.show())
+    }
+
+    // Have lldb run a command line.
+    @ParksLocked
+    fun command(line: String) {
+        link.ask(
+            "evaluate",
+            jobj([("expression", jstr("$prefix$line")), ("context", jstr("repl"))]),
+        )
+    }
+
+    @ParksLocked
+    fun started(request: JsonValue): Result<Unit, String> {
+        let kind = asStr(jpath(request, ["arguments", "kind"])) ?? "cpu"
+        if not PROFILE_KINDS.contains(kind) {
+            return Err("`kind` is cpu, wall, memory or locks, not `$kind`")
+        }
+        if ended {
+            return Err("the program has ended: there is nothing to record")
+        }
+        let process = if began { pid } else { null }
+        if process == null {
+            return Err("the program does not run yet: start the recording once it does")
+        }
+        let before = job
+        if before != null {
+            match before.phase {
+                ProfilePhase.Done(_) -> {}
+                else                 -> return Err("a recording runs already: stop it first")
+            }
+        }
+        if since != null {
+            return Err(
+                "the program is stopped, and a recording starts while it runs: let it continue, then start the recording",
+            )
+        }
+        let recorder = findProgram("dovy-monitor", "DOVY_MONITOR") ?? return Err(missingProgram("profile", "dovy-monitor", "tools/monitor", "DOVY_MONITOR"))
+        made += 1
+        let path = asStr(jpath(request, ["arguments", "path"])) ?? defaultPath(kind, process)
+        let cut = max(path.lastIndexOf("/")?.byte ?? -1, path.lastIndexOf("\\")?.byte ?? -1)
+        if cut > 0 {
+            let dir = path.__slice(0, cut)
+            match fs.createDir(dir, parents = true) {
+                Ok(_)  -> {}
+                Err(e) -> return Err("cannot make $dir: ${e.message}")
+            }
+        }
+        if not os.target().contains("windows") {
+            command(PASS_SIGNALS)
+        }
+        var args = ["profile", kind, "$process", "--until-closed", "--quiet", "-o", path]
+        let hz = asInt(jpath(request, ["arguments", "hz"]))
+        if hz != null {
+            args.addAll(["--hz", "$hz"])
+        }
+        let child = match os.start(recorder, args, stdin = os.Stdio.Pipe, stdout = os.Stdio.Pipe, stderr = os.Stdio.Pipe) {
+            Ok(p)  -> p
+            Err(e) -> return Err("cannot run $recorder: ${e.message}")
+        }
+        let number = made
+        job = ProfileJob(number, kind, path, child, ProfilePhase.Starting(request))
+        fresh = Followed(number, recorder, child)
+        return Ok(Unit)
+    }
+
+    // `target/profile` of the project the program runs in, else a
+    // directory among the temporary files.
+    @ParksLocked
+    fun defaultPath(kind: String, process: Int): String {
+        let at = if cwd == "" { os.currentDir() ?? "." } else { cwd }
+        let dir = if fs.exists(fs.join(at, "dovy.toml")) {
+            fs.join(fs.join(at, "target"), "profile")
+        } else {
+            fs.join(os.tempDir(), "dovy-profile")
+        }
+        let cut = max(program.lastIndexOf("/")?.byte ?? -1, program.lastIndexOf("\\")?.byte ?? -1)
+        let file = program.__slice(cut + 1, program.byteCount)
+        let dot = file.lastIndexOf(".")?.byte ?? -1
+        let stem = if dot > 0 { file.__slice(0, dot) } else { file }
+        let name = if stem == "" { "program" } else { stem }
+        return fs.join(dir, "$name-$kind-$process-$made.dovyrec")
+    }
+
+    @ParksLocked
+    fun stop(request: JsonValue) {
+        let j = job ?? {
+            refuse(request, "nothing is being recorded")
+            return
+        }
+        match j.phase {
+            ProfilePhase.Done(body)   -> {
+                job = null
+                reply(request, body)
+                return
+            }
+            ProfilePhase.Worked(null) -> {
+                job = j.copy(phase = ProfilePhase.Worked(request))
+                return
+            }
+            else                      -> {}
+        }
+        if since != null {
+            refuse(
+                request,
+                "the program is stopped, and its recording is read while it runs: let it continue, then stop the recording. The time it is stopped does not count",
+            )
+            return
+        }
+        match j.phase {
+            ProfilePhase.Recording     -> {
+                j.recorder.stdin.close()
+                job = j.copy(phase = ProfilePhase.Reading(request))
+            }
+            ProfilePhase.Reading(null) -> {
+                job = j.copy(phase = ProfilePhase.Reading(request))
+            }
+            ProfilePhase.Starting(_)   -> refuse(request, "the recording has not begun yet")
+            else                       -> refuse(request, "the recording is being stopped already")
+        }
+    }
+
+    // The program stopped: what asks it something waits until it goes on,
+    // so who asked is told.
+    @ParksLocked
+    fun stopped() {
+        since = since ?? __monotonicNanos()
+        let j = job ?? return
+        match j.phase {
+            ProfilePhase.Starting(request) -> {
+                refuse(
+                    request,
+                    "the program stopped before the recording began: let it continue, then start the recording again",
+                )
+                job = null
+                j.end()
+            }
+            ProfilePhase.Reading(waiting)  -> {
+                if waiting != null {
+                    refuse(
+                        waiting,
+                        "the program stopped before its recording was read: let it continue, then stop the recording again",
+                    )
+                    job = j.copy(phase = ProfilePhase.Reading(null))
+                }
+            }
+            else                           -> {}
+        }
+    }
+
+    // The program is about to go on.
+    @ParksLocked
+    fun resuming(seq: Int?) {
+        let from = since ?? return
+        since = null
+        resumed = seq
+        let j = job ?? return
+        match j.phase {
+            ProfilePhase.Recording | ProfilePhase.Reading(_) -> command(stopNote(__monotonicNanos() - from))
+            else                                             -> {}
+        }
+    }
+
+    @ParksLocked
+    fun over() {
+        ended = true
+        pid = null
+        since = null
+        began = false
+        let j = job ?? return
+        match j.phase {
+            ProfilePhase.Starting(request) -> {
+                refuse(request, "the program ended before the recording began")
+                job = null
+                j.end()
+            }
+            ProfilePhase.Recording         -> {
+                job = null
+                tell(j, "lost", "the program ended before its recording was stopped, and the recording with it")
+                j.end()
+            }
+            else                           -> {}
+        }
+    }
+
+    // A line of the recorder of job `number`.
+    @ParksLocked
+    internal fun said(number: Int, line: String) {
+        let j = job ?? return
+        if j.number != number {
+            return
+        }
+        match j.phase {
+            ProfilePhase.Reading(waiting)  -> {
+                if line.startsWith("recording: ") {
+                    job = j.copy(phase = ProfilePhase.Worked(waiting))
+                }
+            }
+            ProfilePhase.Starting(request) -> {
+                if line.startsWith("recording ") {
+                    job = j.copy(phase = ProfilePhase.Recording)
+                    let id = pid
+                    let process = if id == null { jnull() } else { jint(id) }
+                    reply(request, jobj([("kind", jstr(j.kind)), ("path", jstr(j.path)), ("processId", process)]))
+                    tell(j, "recording")
+                }
+            }
+            else                           -> {}
+        }
+    }
+
+    // The job `number`, while it is the one there is.
+    internal fun current(number: Int): ProfileJob? {
+        let j = job ?? return null
+        return if j.number == number { j } else { null }
+    }
+
+    // The recorder of job `number` has ended: the recording as `dovyc
+    // profile export` has it, or what went wrong.
+    @ParksLocked
+    internal fun finished(number: Int, result: Result<JsonValue, String>) {
+        let j = current(number) ?? return
+        job = null
+        let waiting: JsonValue? = match j.phase {
+            ProfilePhase.Starting(r) -> r
+            ProfilePhase.Reading(r)  -> r
+            ProfilePhase.Worked(r)   -> r
+            else                     -> null
+        }
+        let starting = match j.phase {
+            ProfilePhase.Starting(_) -> true
+            else                     -> false
+        }
+        let recording = match result {
+            Ok(r)  -> r
+            Err(e) -> {
+                if waiting != null {
+                    refuse(waiting, e)
+                }
+                if not starting {
+                    tell(j, "lost", e)
+                }
+                return
+            }
+        }
+        match j.phase {
+            ProfilePhase.Reading(_) | ProfilePhase.Worked(_) -> {}
+            else                                             -> {
+                tell(j, "lost", "the recorder ended by itself")
+                return
+            }
+        }
+        var body = jobj([("kind", jstr(j.kind)), ("path", jstr(j.path)), ("recording", recording)])
+        // When the program was written, in milliseconds since 1970: a source
+        // changed later is not what was recorded.
+        let built = fs.modified(program).ok()
+        if built != null {
+            body = jset(body, "built", jint(built / 1000000))
+        }
+        tell(j, "ended")
+        if waiting != null {
+            reply(waiting, body)
+        } else {
+            job = j.copy(phase = ProfilePhase.Done(body))
+        }
+    }
+}
+
+// Follow what a recorder says, to its end.
+internal fun followRecorder(profiles: DapProfiles, followed: Followed) {
+    let Followed(number, recorder, child) = followed
+    var rest = ""
+    while true {
+        let chunk = child.stdout.read().ok() ?? ""
+        if chunk == "" {
+            break
+        }
+        let lines = (rest + chunk).split("\n")
+        for i in 0..<(lines.count - 1) {
+            profiles.said(number, lines[i].trimEnd())
+        }
+        rest = lines[lines.count - 1]
+    }
+    let errors = child.stderr.readAll().ok() ?? ""
+    let job = profiles.current(number) ?? return
+    let status = child.wait().ok() ?? 1
+    profiles.finished(number, if status == 0 { exportedRecording(recorder, job.path) } else { Err(recorderProblem(errors)) })
+}
+
+// What the recorder said that went wrong.
+fun recorderProblem(said: String): String {
+    let text = said.trim()
+    let problem = if text.startsWith("error: ") { text.drop(7) } else { text }
+    if problem.contains("unknown option --until-closed") {
+        return "this `dovy-monitor` is older than `dovy`, and cannot record for the debugger: use the one of the same release"
+    }
+    return if problem == "" { "the recorder failed" } else { problem }
+}
+
+// The recording in `path`, as `dovyc profile export --format json` has it.
+fun exportedRecording(recorder: String, path: String): Result<JsonValue, String> {
+    let out = match os.run(recorder, ["profile", "export", path, "--format", "json", "-o", "-"]) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $recorder: ${e.message}")
+    }
+    if out.status != 0 {
+        return Err(recorderProblem(out.stderr))
+    }
+    return match json.parse(out.stdout) {
+        Ok(v)  -> Ok(v)
+        Err(e) -> Err("$path cannot be read: ${e.message}")
+    }
+}
+
+// The lldb command that adds a stop of `nanos`, which ends now, to the
+// program's list (`dovy_debug_stops` of the runtime): its count, then the
+// end of each of the last 256 and the length of all stops up to it. It
+// does nothing in a program without the list.
+fun stopNote(nanos: Int): String =
+    "script import struct, time; t = lldb.debugger.GetSelectedTarget(); p = t.GetProcess(); e = lldb.SBError(); " + "f = t.FindSymbols('dovy_debug_stops'); a = f.GetContextAtIndex(0).GetSymbol().GetStartAddress().GetLoadAddress(t) if f.GetSize() else 0; " + "n = p.ReadUnsignedFromMemory(a, 8, e) if a else 0; s = p.ReadUnsignedFromMemory(a + 16 + (n - 1) % 256 * 16, 8, e) if n else 0; " + "w = time.clock_gettime_ns(time.CLOCK_MONOTONIC) if hasattr(time, 'clock_gettime_ns') else time.perf_counter_ns(); " + "a and p.WriteMemory(a + 8 + n % 256 * 16, struct.pack('<QQ', w, s + $nanos), e); a and p.WriteMemory(a, struct.pack('<Q', n + 1), e)"

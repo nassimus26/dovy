@@ -26,15 +26,26 @@ fn find(name: &str, named: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-/// Run the program `name`, whose source is `source`, for `dovy command`.
-fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) -> Result<ExitCode, String> {
+/// Where the program `name` is, whose source is `source`, for `dovy
+/// command`; or what to do about it.
+fn located(command: &str, name: &str, source: &str, named: &str) -> Result<PathBuf, String> {
     let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    let Some(program) = find(&name, named) else {
-        return Err(format!(
+    find(&name, named).ok_or_else(|| {
+        format!(
             "`dovy {command}` runs `{name}`, which is not beside `dovy` nor on PATH: it ships in the release archives, \
              or build it with `dovy build --release {source} -o {name}` (or set {named} to its path)"
-        ));
-    };
+        )
+    })
+}
+
+/// The recorder of `dovy profile`, for `dovy dap`.
+pub fn recorder() -> Result<PathBuf, String> {
+    located("profile", "dovy-monitor", "tools/monitor", "DOVY_MONITOR")
+}
+
+/// Run the program `name`, whose source is `source`, for `dovy command`.
+fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) -> Result<ExitCode, String> {
+    let program = located(command, name, source, named)?;
     let mut command = Command::new(&program);
     command.args(args);
     // It takes the place of `dovy`: a signal sent to this process is then
