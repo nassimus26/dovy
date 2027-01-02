@@ -44,6 +44,19 @@ use dovy_syntax::ast::{self, AstNode};
 use dovy_syntax::{SyntaxKind, SyntaxNode};
 use serde_json::{Value, json};
 
+/// A package's own name for its name under the root `dovy` (17.2): `text`
+/// for `dovy.text`, `json` for `dovy.format.json`, `cache` for
+/// `dovy.caching`. `Allow(packages = [...])` and [`NEVER`] list the own
+/// names. The compact engine reads them the same way (`withoutRoot` in
+/// `src/std/script/syntax.dovy`).
+fn own_name(path: &str) -> &str {
+    let Some(mut rest) = path.strip_prefix("dovy.") else { return path };
+    for group in ["format.", "observe.", "ai.", "media."] {
+        rest = rest.strip_prefix(group).unwrap_or(rest);
+    }
+    if rest == "caching" { "cache" } else { rest }
+}
+
 /// The packages a script may never import, whatever the host allows: they
 /// reach the machine, which the sandbox cannot bound here (31.5).
 const NEVER: &[&str] = &[
@@ -328,7 +341,8 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 );
                 continue;
             }
-            let first = path.as_deref().unwrap_or("").split('.').next().unwrap_or("").trim().to_string();
+            let path = own_name(path.as_deref().unwrap_or("").trim());
+            let first = path.split('.').next().unwrap_or("").trim().to_string();
             if apis.contains(&first.as_str()) {
                 used_apis.extend(apis.iter().filter(|a| **a == first));
                 // Blank the line, keeping its length and the lines after.
@@ -336,7 +350,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                 let (s, e) = (usize::from(r.start()), usize::from(r.end()));
                 let blank: String = source[s..e].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
                 text.replace_range(s..e, &blank);
-            } else if first == "json" && path.as_deref() == Some("json") {
+            } else if path == "json" {
                 imported_json = allow.contains(&"json");
                 if !imported_json {
                     refuse(

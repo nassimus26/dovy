@@ -46,3 +46,14 @@ test "a mistake is shown, and a script that does not end is stopped" {
     ).problem.contains("red")
     assert draw("import window\nwindow.slider(\"a\", 5, 5, 5)", [:]).problem.contains("min")
 }
+
+test "the chart draws a bar and two texts for each month" {
+    let source = fs.readText("chart.dovy").ok() ?? fail("no chart.dovy")
+    let p = draw(source, [:])
+    assert p.problem == ""
+    assert p.controls.count == 2
+    assert p.marks.count == 18
+    let longer =
+        source.replace("5 * clicks]", "5 * clicks, 30]").replace("\"Jun\"]", "\"Jun\", \"Jul\"]")
+    assert draw(longer, [:]).marks.count == 21
+}
