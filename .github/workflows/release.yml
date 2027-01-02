@@ -206,20 +206,32 @@ jobs:
           cache: npm
           cache-dependency-path: editors/vscode/package-lock.json
       - name: Package
+        if: env.TAG != 'v0.5.8'
         working-directory: editors/vscode
         run: |
           npm ci
           npm run package
       - name: Attach to the release
+        if: env.TAG != 'v0.5.8'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" editors/vscode/dovy.vsix --clobber --repo "$GITHUB_REPOSITORY"
+      # The editor plugins of 0.5.8 wait for profiling on Windows. Its release
+      # carries those of 0.5.7, which the download page takes from the latest.
+      - name: Attach the plugins of 0.5.7
+        if: env.TAG == 'v0.5.8'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.5.7 --dir plugins --pattern dovy.vsix --pattern dovy-intellij.zip --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" plugins/dovy.vsix plugins/dovy-intellij.zip --clobber --repo "$GITHUB_REPOSITORY"
       # The same .vsix to the Visual Studio Marketplace, by trusted publishing:
       # the publisher `nmoualek` trusts this workflow (release.yml of
       # nassimus26/dovy, no environment) through GitHub's OIDC token, so no
       # secret is kept. Open VSX (VSCodium, Cursor, Gitpod) takes a token,
       # OVSX_PAT, a secret of the repository for the namespace `nmoualek`.
       - name: Publish to the Visual Studio Marketplace
+        if: env.TAG != 'v0.5.8'
         # A refused token exchange must not keep the extension from Open VSX.
         continue-on-error: true
         working-directory: editors/vscode
@@ -234,6 +246,7 @@ jobs:
             npx --no-install vsce publish --oidc --skip-duplicate --packagePath dovy.vsix
           fi
       - name: Publish to Open VSX
+        if: env.TAG != 'v0.5.8'
         working-directory: editors/vscode
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
