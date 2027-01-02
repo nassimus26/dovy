@@ -697,6 +697,6 @@ limiter of `clip.py`. Rule from now on: set a new line's level in the mix, not f
 The site's two presentation videos show the benchmark of 38 programs in 12 languages, on the code 0.5.8 is made
 from (`bench/README.md`: Dovy 100, C 93, Rust 87). Desktop: the small chart at 0:12 and the benchmark scene at
 0:57.6, with a new line in the narrator's voice ("We tested thirty-eight programs across twelve languages. Dovy
-came first overall, ahead of C and Rust."). Mobile: the chart at 0:16. Only those key-frame groups were encoded
+came first overall, ahead of C and Rust."). The line at 0:13 ends "and faster than C". Mobile: the chart at 0:16. Only those key-frame groups were encoded
 again; every other frame is the one of the earlier video. `videos/Dovy-Presentation.mp4`, the long version
 and `videos/presentation-mobile.mp4` have the same scenes; the Arabic versions still have the earlier figures.

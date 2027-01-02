@@ -20,9 +20,9 @@ and stays fast and memory-safe.
 Meet Dovy.
 
 6
-00:00:14,025 --> 00:00:19,252
-Simple to write and easy to read, with the full
-power of a low-level language, and the speed of C.
+00:00:14,030 --> 00:00:19,480
+Simple to write and easy to read, with the full power
+of a low-level system language, and faster than C.
 
 7
 00:00:19,755 --> 00:00:23,846
