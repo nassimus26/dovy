@@ -121,6 +121,7 @@ fn plain_symbol(symbol: &str) -> String {
 struct Program {
     data: Vec<String>,
     layouts: Vec<String>,
+    lists: Vec<String>,
     infos: Vec<String>,
     symbols: Vec<String>,
     /// Each method table: where the value is in its box, and its functions.
@@ -138,6 +139,7 @@ impl Program {
             match words[0] {
                 "data" if current.is_none() => p.data.push(words.get(1).unwrap_or(&"").to_string()),
                 "layout" if current.is_none() => p.layouts.push(words[1..words.len().min(5)].join("/")),
+                "list" if current.is_none() => p.lists.push(words.get(1).unwrap_or(&"").to_string()),
                 "typeinfo" if current.is_none() => p.infos.push(words.get(1).unwrap_or(&"").to_string()),
                 // The number of the type and the key of the trait type
                 // depend on what was made before.
@@ -202,18 +204,20 @@ impl Program {
         n.parse::<usize>().ok().and_then(|i| list.get(i)).map_or("?", |s| s.as_str())
     }
 
-    /// `agg12`, `value12` and `class12` inside a word, as their layouts.
+    /// `agg12`, `value12` and `class12` inside a word, as their layouts, and
+    /// `list12` as its type.
     fn layouts_named(&self, word: &str) -> String {
         let mut out = String::new();
         let mut rest = word;
         'outer: while !rest.is_empty() {
-            for kind in ["agg", "value", "class"] {
+            for kind in ["agg", "value", "class", "list"] {
                 if let Some(after) = rest.strip_prefix(kind) {
                     let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
                     let boundary = out.chars().last().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
                     let ends = after[digits..].chars().next().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                    let named = if kind == "list" { &self.lists } else { &self.layouts };
                     if digits > 0 && boundary && ends {
-                        out.push_str(&format!("{kind}<{}>", self.numbered(&self.layouts, &after[..digits])));
+                        out.push_str(&format!("{kind}<{}>", self.numbered(named, &after[..digits])));
                         rest = &after[digits..];
                         continue 'outer;
                     }

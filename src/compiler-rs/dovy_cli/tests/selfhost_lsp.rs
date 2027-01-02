@@ -477,6 +477,19 @@ fun main() {
 }
 ";
 
+/// A constant is a variable that is only read, for the colours too.
+#[test]
+fn a_constant_has_the_colour_of_one() {
+    let text = "const LIMIT: Int = 3\n\nfun main() {\n    print(LIMIT)\n}\n";
+    let (_dir, root) = project(text);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "a constant");
+    c.initialize(&root, json!({}));
+    c.open(&doc, text);
+    c.diagnostics("diagnostics", &doc);
+    c.request("colours", "textDocument/semanticTokens/full", json!({ "textDocument": { "uri": doc } }));
+}
+
 #[test]
 fn hovering_shows_named_facts() {
     let (_dir, root) = project(GIVEN);
