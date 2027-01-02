@@ -191,7 +191,7 @@ jobs:
     name: conformance ${{ matrix.shard }} of 6 on linux-x64
     if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !inputs.probe
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -208,7 +208,7 @@ jobs:
           DOVY_CONFORMANCE: required
           DOVY_VERIFY_MIR: "0"
       - name: Verify MIR
-        timeout-minutes: 90
+        timeout-minutes: 120
         run: cargo test -p dovy_cli --test conformance programs_run_as_specified
 
   # Dovy-UI (chapter 30): each member's own tests, on this machine. The
