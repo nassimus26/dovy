@@ -1634,7 +1634,7 @@ extend FnLower {
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
         if not isProved(e) {
-            checkIndex(block, index)
+            checkIndexOf(r, body.exprs[e].items[0], block, index)
         }
         let place = elemPlace(block, index, elem) ?? return Val.None
         let t = temp(place.ty)

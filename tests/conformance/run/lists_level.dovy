@@ -187,6 +187,21 @@ class Pairs {
     pub fun at(i: Int): Int = keys[i] + ends[i] + more[i]
 }
 
+// Texts beside numbers: an element is read where it is.
+class Named {
+    pub var ids: List<Int> = []
+    pub var names: List<String> = []
+
+    pub fun add(id: Int, name: String) {
+        ids.add(id)
+        names.add(name)
+    }
+
+    pub fun size(at: Int): Int = names[at].byteCount * 100 + ids[at]
+
+    pub fun isA(at: Int): Bool = names[at] == "a longer name"
+}
+
 class Columns<T> {
     pub var keys: List<T> = []
     pub var counts: List<Int> = []
@@ -343,6 +358,15 @@ fun main() {
     tried("hit") {
         names.hit(2)
         0
+    }
+
+    let named = Named()
+    named.add(7, "a longer name")
+    named.add(8, "b")
+    print("${named.size(0)} ${named.size(1)} ${named.isA(0)} ${named.isA(1)}")
+    for at in [-1, 2] {
+        tried("size") { named.size(at) }
+        tried("isA") { if named.isA(at) then 1 else 0 }
     }
 
     var points = PointSoa()

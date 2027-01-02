@@ -90,6 +90,11 @@ pairs index out of range
 6
 (b, 1)
 hit index out of range
+1307 108 true false
+size index out of range
+isA index out of range
+size index out of range
+isA index out of range
 Point(x=3, y=4, on=false)
 point index out of range
 y index out of range
