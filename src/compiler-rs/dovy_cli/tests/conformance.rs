@@ -3,9 +3,11 @@
 
 //! The conformance suite in `tests/conformance`: see its README.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 fn suite() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/conformance")
@@ -150,6 +152,18 @@ fn mixed_builds_run_as_specified() {
     run_suite(Mode::Mixed);
 }
 
+/// Held while `name` runs: the suites of the three modes run side by side,
+/// and a program names its files in the temporary directory after the clock,
+/// which two runs started at once can read alike. One would then delete the
+/// files of the other.
+fn turn(name: &str) -> MutexGuard<'static, ()> {
+    static TURNS: Mutex<BTreeMap<String, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    let turn = *turns.entry(name.to_string()).or_insert_with(|| Box::leak(Box::default()));
+    drop(turns);
+    turn.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn run_suite(mode: Mode) {
     let release = mode == Mode::Release;
     // Mixed builds run beside the others: their programs are built in a
@@ -220,6 +234,7 @@ fn run_suite(mode: Mode) {
         // `dovy run` runs programs in the `dev` profile (24.3).
         let run_env = [("DOVY_PROFILE", "dev")];
         let linked = built.status.success();
+        let _turn = turn(name);
         let out = if linked {
             let mut out = execute(&exe, &dir, &args, input.clone(), &run_env);
             out.stderr = [build_err.as_bytes(), &out.stderr].concat();
