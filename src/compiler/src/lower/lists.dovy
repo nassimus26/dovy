@@ -1288,8 +1288,17 @@ extend FnLower {
             lentBy = elementOfKept(list, loopE)
         }
         let stable = lentBy >= 0 or stableList(list) or self.staysDuring(list, loopE)
+        let changed = if stable then null else self.heldRow(list, loopE)
         let restore = beginInPlace([loopE], [list])
         openTemps()
+        if changed != null {
+            let (snap, held) = rowHeldIf(listGet(list), body.exprs[list].items[0], isProved(list), changed, lt)
+            closeTemps()
+            own(at(held), lt)
+            eachOf(v, list, loopE, snap, elem)
+            endInPlace(restore)
+            return
+        }
         let lv = if lentBy >= 0 then lendElement(lentBy, body.exprs[list].items[0], isProved(list)) else expr(list)
         let snap = temp(MTy.Ptr)
         if stable {
@@ -1301,6 +1310,42 @@ extend FnLower {
             closeTemps()
             own(at(snap), lt)
         }
+        eachOf(v, list, loopE, snap, elem)
+        endInPlace(restore)
+    }
+
+    // Row `idx` of `r`, for a loop that may change those at `changed`: the
+    // row, and a second reference to it if it is one of them, or null.
+    fun rowHeldIf(r: Int, idx: Int, proved: Bool, changed: List<Int>, lt: Type): (Place, Place) {
+        let iv = expr(idx)
+        let index = compute(MTy.I64, Rvalue.Use(op(iv, MTy.I64)))
+        let lv = expr(r)
+        let list = op(lv, MTy.Ptr)
+        if not proved {
+            checkIndexOf(r, idx, list, index)
+        }
+        let place = elemPlace(list, index, lt) ?? fail("lowering: a list is a word")
+        let snap = temp(MTy.Ptr)
+        store(snap, at(place))
+        let held = temp(MTy.Ptr)
+        assign(held, Rvalue.Use(intOp(0, MTy.Ptr)))
+        let hold = newBlock()
+        let go = newBlock()
+        for x in changed {
+            let other = op(expr(x), MTy.I64)
+            let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, true), index, other, l.noSite()))
+            let next = newBlock()
+            termTo(Terminator.Branch(same, hold, next), next)
+        }
+        termTo(Terminator.Goto(go), hold)
+        retain(at(snap), lt)
+        store(held, at(snap))
+        termTo(Terminator.Goto(go), go)
+        return (snap, held)
+    }
+
+    // The turns of `for v in list`, whose block is in `snap`.
+    fun eachOf(v: Int, list: Int, loopE: Int, snap: Place, elem: Type) {
         let n = listLen(Operand.Copy(snap))
         let i = temp(MTy.I64)
         assign(i, Rvalue.Use(intOp(0, MTy.I64)))
@@ -1325,7 +1370,6 @@ extend FnLower {
         termTo(Terminator.Goto(latch), latch)
         assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, MTy.I64), s))
         termTo(Terminator.Goto(cond), exit)
-        endInPlace(restore)
     }
 
     // The receiver of `list` when it is `rows[i]` with `rows` a list that

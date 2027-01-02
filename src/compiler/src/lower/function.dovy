@@ -431,6 +431,9 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var viewed: Int = -1
     // The `inout` parameters looked at by `reachedByOthers`.
     pub var reached: Map<Int, Bool> = [:]
+    // While `heldRow` looks at a loop: the indices of the rows that it
+    // changes.
+    pub var changedRows: List<Int>? = null
     // The elements that are the next step of a walk (`noteSteps`).
     pub var walkSteps: Set<Int> = Set()
     pub var fusedValue: Val = Val.None

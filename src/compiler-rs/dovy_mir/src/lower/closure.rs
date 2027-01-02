@@ -355,6 +355,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             computed_again: Vec::new(),
             viewed: None,
             reached: Default::default(),
+            changed_rows: None,
             walk_steps: Default::default(),
             elem_ranges: None,
             ranges: None,

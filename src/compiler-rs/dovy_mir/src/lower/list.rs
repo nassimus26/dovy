@@ -201,8 +201,17 @@ impl FnLower<'_, '_> {
         // Nor does an element of a list that stays as it is meanwhile.
         let lent = self.fixed_element(list).or_else(|| self.element_of_kept(list, body));
         let stable = lent.is_some() || self.stable_list(list) || self.stays_during(list, body);
+        let row = if stable { None } else { self.held_row(list, body) };
         let restore = self.begin_in_place(&[body], &[list]);
         self.open_temps();
+        if let Some((r, idx, changed)) = row {
+            let (snap, held) = self.row_held_if(r, idx, self.proved(list), &changed, lt);
+            self.close_temps();
+            self.own(at(held), lt);
+            self.each_of(var, list, body, snap, elem);
+            self.end_in_place(restore);
+            return;
+        }
         let v = match lent {
             Some((r, idx)) => self.lend_element(r, idx, self.proved(list)).expect("a list is a word"),
             None => self.expr(list),
@@ -217,6 +226,46 @@ impl FnLower<'_, '_> {
             self.close_temps();
             self.own(at(snap), lt);
         }
+        self.each_of(var, list, body, snap, elem);
+        self.end_in_place(restore);
+    }
+
+    /// Row `idx` of `r`, for a loop that may change those at `changed`: the
+    /// row, and a second reference to it if it is one of them, or null.
+    fn row_held_if(&mut self, r: ExprId, idx: ExprId, proved: bool, changed: &[ExprId], lt: Ty) -> (Place, Place) {
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        let index = self.compute(MTy::I64, Rvalue::Use(index));
+        let list = self.expr(r);
+        let list = self.op(list, MTy::Ptr);
+        if !proved {
+            self.check_index_of(r, idx, list, index);
+        }
+        let v = at(self.elem_place(list, index, lt).expect("a list is a word"));
+        let snap = self.temp(MTy::Ptr);
+        self.store(snap, v);
+        let held = self.temp(MTy::Ptr);
+        let none = self.int(0, MTy::Ptr);
+        self.assign(held, Rvalue::Use(none));
+        let (hold, go) = (self.new_block(), self.new_block());
+        for &x in changed {
+            let other = self.expr(x);
+            let other = self.op(other, MTy::I64);
+            let site = self.l.program.add_data(Vec::new());
+            let num = Num::Int { bits: 64, signed: true };
+            let same = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, index, other, site));
+            let next = self.new_block();
+            self.term_to(Terminator::Branch { cond: same, then: hold, els: next }, next);
+        }
+        self.term_to(Terminator::Goto(go), hold);
+        self.retain(at(snap), lt);
+        self.store(held, at(snap));
+        self.term_to(Terminator::Goto(go), go);
+        (snap, held)
+    }
+
+    /// The turns of `for var in list`, whose block is in `snap`.
+    fn each_of(&mut self, var: hir::LocalId, list: ExprId, body: ExprId, snap: Place, elem: Ty) {
         let n = self.list_len(Operand::Copy(snap));
         let i = self.temp(MTy::I64);
         let zero = self.int(0, MTy::I64);
@@ -241,7 +290,6 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(cond), exit);
-        self.end_in_place(restore);
     }
 
     /// Whether `list` is `rows[i]` with `rows` a list that stays as it is

@@ -1920,6 +1920,9 @@ struct FnLower<'l, 'a> {
     viewed: Option<hir::LocalId>,
     /// The `inout` parameters looked at by `reached_by_others`.
     reached: HashMap<hir::LocalId, bool>,
+    /// While [`Self::held_row`] looks at a loop: the indices of the rows
+    /// that it changes.
+    changed_rows: Option<Vec<ExprId>>,
     /// The elements that are the next step of a walk ([`Self::note_steps`]).
     walk_steps: HashSet<ExprId>,
     /// The range of the elements of the function's local lists of `Int`,
@@ -2158,6 +2161,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
+            changed_rows: None,
             walk_steps: HashSet::new(),
             elem_ranges: None,
             ranges: None,

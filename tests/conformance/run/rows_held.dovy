@@ -1,0 +1,198 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop over a row of a list of lists that changes some rows, each found by
+// an index that the loop leaves as it is: the loop holds the row it goes
+// through only when that is one of those it changes (chapter 27.4), and goes
+// through it as it was when it started in every case.
+// spec: 27.4, 10.4
+
+value Finder(rows: List<List<Int>> = [], done: List<Int> = []) {
+    pub mut fun fill(n: Int) {
+        for i in 0..<n {
+            rows.add([i, i + 1, i + 2])
+            done.add(0)
+        }
+    }
+
+    // `at` may be `w`.
+    pub mut fun spread(at: Int, w: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            n += v
+            if not rows[w].contains(v * 10) {
+                rows[w].add(v * 10)
+            }
+            done[w] += 1
+        }
+        return n
+    }
+
+    // Three rows, by two variables and a number.
+    pub mut fun three(at: Int, a: Int, b: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            rows[a].add(v)
+            rows[b][0] = v + 1
+            rows[0].add(100)
+            n = n * 10 + v
+        }
+        return n
+    }
+
+    // Much is added, so that the row that changes moves.
+    pub mut fun many(at: Int, w: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            for i in 0..<200 {
+                rows[w].add(i)
+            }
+            n += v
+        }
+        return n
+    }
+
+    pub mut fun emptied(at: Int, w: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            rows[w].clear()
+            rows[w].add(v + 1)
+            n = n * 10 + v
+        }
+        return n
+    }
+
+    // The index changes in the loop: each row is changed in its turn, the
+    // one that is gone through too.
+    pub mut fun moving(at: Int): Int {
+        var n = 0
+        var w = 0
+        for v in rows[at] {
+            rows[w].clear()
+            w += 1
+            n = n * 10 + v
+        }
+        return n
+    }
+
+    // The rows go, all of them.
+    pub mut fun dropped(at: Int, w: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            rows[w].add(1)
+            rows = [[v], [v], [v], [v]]
+            n = n * 10 + v
+        }
+        return n
+    }
+
+    // It leaves the loop in several ways.
+    pub mut fun until(at: Int, w: Int, last: Int): Int {
+        for v in rows[at] {
+            rows[w].add(v)
+            if v == last {
+                return v
+            }
+            if v > last {
+                break
+            }
+        }
+        return -1
+    }
+
+    pub mut fun fails(at: Int, w: Int, by: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            rows[w].add(v)
+            n += 12 / (v - by)
+        }
+        return n
+    }
+
+    // A loop in a loop, over the row that the other one changes.
+    pub mut fun nested(at: Int, w: Int): Int {
+        var n = 0
+        for v in rows[at] {
+            for u in rows[w] {
+                rows[at].add(u)
+                n += u * v
+            }
+            rows[w].add(v)
+        }
+        return n
+    }
+}
+
+fun local(w: Int): String {
+    var rows = [[1, 2], [3]]
+    let kept = rows
+    for v in rows[0] {
+        rows[w].add(v)
+    }
+    // One row in two places.
+    let row = [5, 6]
+    var twice = [row, row]
+    for v in twice[0] {
+        twice[w].add(v)
+    }
+    return "$rows $kept $twice $row"
+}
+
+fun tried(body: () -> Int) {
+    match catchFailure(body) {
+        Ok(v)  -> print(v)
+        Err(e) -> print(e.message)
+    }
+}
+
+fun made(n: Int): Finder {
+    var f = Finder()
+    f.fill(n)
+    return f
+}
+
+fun main() {
+    for w in 0..<3 {
+        var f = made(3)
+        print("${f.spread(1, w)} ${f.rows} ${f.done}")
+        f = made(4)
+        print("${f.three(1, w, 2)} ${f.rows}")
+        print("${f.three(0, w, 1)} ${f.rows}")
+        f = made(3)
+        print("${f.many(1, w)} ${f.rows.map { it.count }}")
+        f = made(3)
+        print("${f.emptied(1, w)} ${f.rows}")
+        f = made(4)
+        print("${f.moving(w)} ${f.rows}")
+        f = made(4)
+        print("${f.dropped(1, w)} ${f.rows}")
+        f = made(3)
+        print("${f.until(1, w, 2)} ${f.until(2, w, 1)} ${f.until(0, w, 9)} ${f.rows}")
+        f = made(3)
+        print("${f.nested(1, w)} ${f.rows}")
+        f = made(3)
+        tried {
+            var g = f
+            let n = g.fails(1, w, 2)
+            n
+        }
+        tried {
+            var g = f
+            g.fails(0, w, 9)
+        }
+        print(f.rows)
+        print(local(w % 2))
+    }
+    var f = made(2)
+    // No row is read when the one to go through is not there.
+    tried { made(2).rows[7].count }
+    tried {
+        var g = made(2)
+        g.spread(2, 0)
+    }
+    tried {
+        var g = made(2)
+        g.spread(0, -1)
+    }
+    print(f.spread(0, 5))
+}

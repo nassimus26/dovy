@@ -1,0 +1,3 @@
+failure: index out of range
+  at Finder.spread  rows_held.dovy:23
+  at main           rows_held.dovy:197

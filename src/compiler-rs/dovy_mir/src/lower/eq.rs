@@ -171,6 +171,7 @@ impl<'a> Lower<'a> {
             computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
+            changed_rows: None,
             walk_steps: Default::default(),
             elem_ranges: None,
             ranges: None,
