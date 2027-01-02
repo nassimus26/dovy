@@ -13,6 +13,7 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugProcessStarter
@@ -21,6 +22,7 @@ import com.intellij.xdebugger.XDebuggerManager
 import com.intellij.xdebugger.XExpression
 import com.intellij.xdebugger.XSourcePosition
 import com.intellij.xdebugger.breakpoints.XBreakpointProperties
+import com.intellij.xdebugger.breakpoints.XLineBreakpoint
 import com.intellij.xdebugger.breakpoints.XLineBreakpointType
 import com.intellij.xdebugger.evaluation.EvaluationMode
 import com.intellij.xdebugger.evaluation.XDebuggerEditorsProvider
@@ -35,6 +37,12 @@ import org.jetbrains.concurrency.resolvedPromise
 class DovyLineBreakpointType : XLineBreakpointType<XBreakpointProperties<*>>("dovy-line", "Dovy Line Breakpoints") {
     override fun canPutAt(file: VirtualFile, line: Int, project: Project): Boolean = file.isDovy()
     override fun createBreakpointProperties(file: VirtualFile, line: Int): XBreakpointProperties<*>? = null
+
+    /** With it, a breakpoint offers a condition: a Dovy expression. */
+    override fun getEditorsProvider(
+        breakpoint: XLineBreakpoint<XBreakpointProperties<*>>,
+        project: Project,
+    ): XDebuggerEditorsProvider = DovyEditorsProvider
 }
 
 object DovyEditorsProvider : XDebuggerEditorsProvider() {
@@ -46,6 +54,39 @@ object DovyEditorsProvider : XDebuggerEditorsProvider() {
         sourcePosition: XSourcePosition?,
         mode: EvaluationMode,
     ): Document = EditorFactory.getInstance().createDocument(expression.expression)
+}
+
+private val NAME = Regex("[\\p{L}_][\\p{L}\\p{N}_]*")
+
+/**
+ * The value named at [offset] of [text], with what it is read from before
+ * it: `line.price` on `price`, and `line` on `line`. Null where no name is.
+ */
+fun expressionAt(text: CharSequence, offset: Int): TextRange? {
+    fun part(c: Char) = c.isLetterOrDigit() || c == '_'
+    var start = offset.coerceAtMost(text.length)
+    while (start > 0 && part(text[start - 1])) start--
+    var end = offset
+    while (end < text.length && part(text[end])) end++
+    if (!NAME.matches(text.subSequence(start, end.coerceAtLeast(start)))) return null
+    // A call is not evaluated: the debugger does not run the program.
+    if (text.getOrNull(end) == '(') return null
+    while (start > 0 && text[start - 1] == '.') {
+        var at = start - 1
+        if (text.getOrNull(at - 1) == '?') at--
+        while (text.getOrNull(at - 1) == ']') {
+            var depth = 0
+            do {
+                at--
+                if (text[at] == ']') depth++ else if (text[at] == '[') depth--
+            } while (at > 0 && depth > 0)
+        }
+        val before = at
+        while (at > 0 && part(text[at - 1])) at--
+        if (at == before) return null
+        start = at
+    }
+    return TextRange(start, end)
 }
 
 /**

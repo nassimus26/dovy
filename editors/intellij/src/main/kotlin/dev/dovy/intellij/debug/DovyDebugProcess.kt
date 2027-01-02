@@ -9,7 +9,10 @@ import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessOutputTypes
 import com.intellij.icons.AllIcons
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.util.execution.ParametersListUtil
 import com.intellij.xdebugger.XDebugProcess
@@ -303,12 +306,15 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
     }
 
     override fun getEvaluator(): XDebuggerEvaluator = object : XDebuggerEvaluator() {
+        override fun getExpressionRangeAtOffset(project: Project, document: Document, offset: Int, sideEffectsAllowed: Boolean): TextRange? =
+            expressionAt(document.immutableCharSequence, offset)
+
         override fun evaluate(expression: String, callback: XEvaluationCallback, expressionPosition: XSourcePosition?) {
             val frame = (session.currentStackFrame as? DovyStackFrame)?.id
             client.request("evaluate", jsonOf("expression" to expression, "frameId" to frame, "context" to "watch"))
                 .thenAccept { body ->
                     callback.evaluated(
-                        DovyValue(expression, body.str("result") ?: "", body.str("type"), body.int("variablesReference") ?: 0),
+                        DovyValue(expression, body.str("result") ?: "", body.str("type"), body.int("variablesReference") ?: 0, expression),
                     )
                 }
                 .exceptionally { e ->
@@ -401,7 +407,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
         }
         client.request("variables", jsonOf("variablesReference" to reference)).thenAccept { body ->
             for (v in body.arr("variables")) {
-                into.add(DovyValue(v.str("name") ?: "?", v.str("value") ?: "", v.str("type"), v.int("variablesReference") ?: 0))
+                into.add(DovyValue(v.str("name") ?: "?", v.str("value") ?: "", v.str("type"), v.int("variablesReference") ?: 0, v.str("evaluateName")))
             }
             node.addChildren(into, true)
         }.exceptionally { e ->
@@ -414,8 +420,16 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
         override fun computeChildren(node: XCompositeNode) = variables(reference, node)
     }
 
-    inner class DovyValue(name: String, private val value: String, private val type: String?, private val reference: Int) :
-        XNamedValue(name) {
+    /** A value; [path] is the expression by which a watch finds it again. */
+    inner class DovyValue(
+        name: String,
+        private val value: String,
+        private val type: String?,
+        private val reference: Int,
+        private val path: String?,
+    ) : XNamedValue(name) {
+        override fun getEvaluationExpression(): String? = path
+
         override fun computePresentation(node: XValueNode, place: XValuePlace) {
             node.setPresentation(AllIcons.Nodes.Variable, type, value, reference > 0)
         }
