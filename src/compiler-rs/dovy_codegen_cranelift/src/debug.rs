@@ -158,7 +158,14 @@ pub fn emit(
             (&b""[..], id.name().as_bytes().to_vec())
         };
         let sid = product.object.add_section(segment.to_vec(), name, SectionKind::Debug);
-        product.object.set_section_data(sid, section.data.slice().to_vec(), 1);
+        let mut data = section.data.slice().to_vec();
+        // Mach-O debug sections are never linked: an offset between them is
+        // read as it is written here.
+        for r in section.relocs.iter().filter(|r| macho && matches!(r.target, RelocationTarget::Section(_))) {
+            let (at, size) = (r.offset, usize::from(r.size));
+            data[at..at + size].copy_from_slice(&r.addend.to_le_bytes()[..size]);
+        }
+        product.object.set_section_data(sid, data, 1);
         ids.insert(id, sid);
         written.push((sid, section.clone()));
         Ok(())
@@ -198,8 +205,7 @@ pub fn emit(
                     let value = s.value as i64;
                     (product.object.section_symbol(text), r.addend + value)
                 }
-                // Mach-O debug sections are never linked, so offsets
-                // between them are final as written.
+                // Written above.
                 RelocationTarget::Section(_) if macho => continue,
                 RelocationTarget::Section(id) => {
                     let Some(&target) = ids.get(&id) else { continue };
