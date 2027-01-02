@@ -164,11 +164,12 @@ dovy test --record                        # use the application and get the test
 <p>What Dovy-UI takes from Flutter's test APIs (<code>WidgetTester</code>, finders, matchers, <code>integration_test</code>, golden files, the accessibility guidelines and Patrol) is listed in <a href="../spec/30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12 of the specification</a>.</p>
 <p>, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</p>
 <h2 id="live-reload">Live reload</h2>
-<p><code>dovy run --watch</code> builds the program again after each change and starts the new build in place of the old one.</p>
+<p><code>dovy run --watch</code> builds the program again after each change.</p>
 <details class="more"><summary>Read more</summary>
+<p>When only the bodies of functions changed, or functions were added, they are put into the running window without a restart, and its whole state stays (<code>reloaded: 1 function replaced in the running program</code>).</p>
+<p>Any other change, such as a new field or another signature, starts the new build in place of the old one.</p>
 <p>A Dovy-UI window keeps its state across that restart: each <code>state(...)</code> holding a number, a <code>Bool</code> or a <code>String</code> is saved under its identity (the path of call sites and keys of 30.2) after every change, and the new build takes the values back on its first frame, so adding a line or a component above a state does not move it.</p>
 <p>A state whose type changed starts again, and the window says which one, on standard error and in <code>window.resetOnReload</code>. <code>window.saveState()</code> and <code>window.restoreState(text)</code> do the same by hand, in tests for instance.</p>
-<p>The design's final form reloads only the changed functions into the running program, through the compiler's per-function machine-code reuse; until then the program restarts with its state.</p>
 </details>
 <h2 id="previews">Previews</h2>
 <p>A function marked <code>@Preview</code> shows a component at a size, in a theme, under touch, at a text size or right to left: <code>@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)</code>.</p>
