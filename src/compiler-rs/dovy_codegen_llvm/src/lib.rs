@@ -326,6 +326,19 @@ fn ext(t: &str, signed: bool) -> &'static str {
 
 // ----------------------------------------------------------------- module
 
+/// What memory an access is to. Two accesses of different kinds never touch
+/// the same bytes, so a store to one leaves what was read of the others in
+/// registers.
+#[derive(Clone, Copy)]
+enum Memory {
+    /// The length in the head of a list's block.
+    Head,
+    /// The elements of a list.
+    Elements,
+    /// A field of an object.
+    Object,
+}
+
 /// The access tags of the parts of a list (`Module::list_tags`).
 #[derive(Clone, Copy, Default)]
 struct ListTags {
@@ -392,6 +405,9 @@ struct Module<'p> {
     /// are numbers are never the same memory, so that a loop that adds to
     /// a list keeps the first ones in registers.
     list_tags: ListTags,
+    /// What an access to each [`Memory`] is annotated with: the scope it is
+    /// in, and those it is not.
+    scopes: [String; 3],
     /// In a mixed build: which functions this part holds, and whether it is
     /// the first part, which defines the shared data.
     part: Option<(Vec<bool>, bool)>,
@@ -656,6 +672,7 @@ impl<'p> Module<'p> {
             count_range: 0,
             length_range: 0,
             list_tags: ListTags::default(),
+            scopes: Default::default(),
             part: options.part.as_ref().map(|p| (p.functions.clone(), p.index == 0)),
             copy_small: options.part.as_ref().is_some_and(|p| p.all_release),
             // Another backend's functions copy what they are given.
@@ -698,6 +715,13 @@ impl<'p> Module<'p> {
             room: tag("room"),
             number: tag("number"),
         };
+        let domain = m.md("!{!\"dovy memory\"}".into());
+        let kinds = ["head", "elements", "object"].map(|s| m.md(format!("!{{!\"{s}\", !{domain}}}")));
+        m.scopes = [0, 1, 2].map(|own: usize| {
+            let (x, y) = (kinds[(own + 1) % 3], kinds[(own + 2) % 3]);
+            let (own, others) = (m.md(format!("!{{!{}}}", kinds[own])), m.md(format!("!{{!{x}, !{y}}}")));
+            format!(", !alias.scope !{own}, !noalias !{others}")
+        });
         m
     }
 
@@ -2501,7 +2525,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let at = self.addr(p);
         let t = ty(p.ty);
         let align = Self::align(p);
-        let tag = self.tbaa(p);
+        let tag = self.tbaa(p) + self.scope(p);
         // A list's count (`Function::list_blocks`).
         let range = match p.base {
             Base::Deref(l)
@@ -2544,7 +2568,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
         let v = self.coerce(v, t);
         let at = self.addr(p);
         let align = Self::align(p);
-        let tag = self.tbaa(p);
+        let tag = self.tbaa(p) + self.scope(p);
         self.emit(format!("store {t} {}, ptr {at}{align}{tag}", v.text));
     }
 
@@ -2552,6 +2576,24 @@ impl<'m, 'p> FnGen<'m, 'p> {
     /// ([`into_values`]): past the head of the list, for an element.
     fn inside_value(&self, l: dovy_mir::LocalId, offset: u32) -> bool {
         self.into_values[l.0 as usize] && (self.func.by_ref.contains_key(&l) || offset >= dovy_mir::LIST_ELEMS)
+    }
+
+    /// The scopes of an access to memory of a known kind ([`Memory`]).
+    fn scope(&self, p: Place) -> &str {
+        let Base::Deref(l) = p.base else { return "" };
+        let kind = if self.func.fields.contains_key(&l) {
+            Memory::Object
+        } else if p.offset == dovy_mir::LIST_LEN && p.ty == MTy::I64 && self.func.list_blocks.contains(&l) {
+            Memory::Head
+        } else if p.offset >= dovy_mir::LIST_ELEMS
+            && self.func.list_elems.contains(&l)
+            && self.into_values[l.0 as usize]
+        {
+            Memory::Elements
+        } else {
+            return "";
+        };
+        &self.m.scopes[kind as usize]
     }
 
     /// The alias tag of an access to a class field: `let` and `var` fields

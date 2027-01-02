@@ -32,6 +32,7 @@ mod idiom;
 mod inplace;
 mod lazy;
 mod lending;
+mod level;
 mod list;
 mod marks;
 mod nest;
@@ -299,7 +300,9 @@ fn lower_with(
         l.layout(ty);
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
-    if let Some(found) = l.alone.as_ref().filter(|a| !a.fields.is_empty() || !a.params.is_empty()) {
+    if let Some(found) =
+        l.alone.as_ref().filter(|a| !a.fields.is_empty() || !a.params.is_empty() || !a.level.is_empty())
+    {
         let free = made.iter().filter(|(_, f)| matches!(hir.func(**f).kind, FuncKind::Free)).map(|(id, _)| *id);
         let exports = l.program.exports.iter().map(|e| e.func);
         let run = crate::reach::reach_from(&l.program, l.program.entry.into_iter().chain(exports).chain(free));
@@ -1917,6 +1920,8 @@ struct FnLower<'l, 'a> {
     viewed: Option<hir::LocalId>,
     /// The `inout` parameters looked at by `reached_by_others`.
     reached: HashMap<hir::LocalId, bool>,
+    /// The elements that are the next step of a walk ([`Self::note_steps`]).
+    walk_steps: HashSet<ExprId>,
     /// The range of the elements of the function's local lists of `Int`,
     /// computed when first asked for (`range`).
     elem_ranges: Option<HashMap<hir::LocalId, (i64, i64)>>,
@@ -2105,6 +2110,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            list_elems: Default::default(),
             elem_ranges: Default::default(),
             idiom: None,
         };
@@ -2152,6 +2158,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
+            walk_steps: HashSet::new(),
             elem_ranges: None,
             ranges: None,
             alone: Vec::new(),
@@ -3057,6 +3064,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     None => Val::None,
                 }
             }
+            ExprKind::Call { .. } if let Some(v) = self.level_get(e) => v,
+            ExprKind::Call { .. } if let Some(v) = self.alone_set(e) => v,
             ExprKind::Call { .. } if self.fixed_element(e).is_some() => self.get_in_place(e).unwrap_or(Val::None),
             ExprKind::Call { .. } if self.row_element(e) => self.get_in_row(e).unwrap_or(Val::None),
             ExprKind::Call { .. } if let Some(r) = self.row_count(e) => self.count_in_row(r).unwrap_or(Val::None),
@@ -3627,9 +3636,53 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let p = self.op(list, MTy::Ptr);
         let i = self.op(i, MTy::I64);
         if !self.proved(e) {
-            self.check_index(p, i);
+            self.check_index_of(r, index, p, i);
         }
         self.elem_place(p, i, elem)
+    }
+
+    /// The place of the field `index` of `base`: [`Self::place`].
+    fn field_place(&mut self, base: ExprId, index: usize, reading: bool, holding: Option<bool>) -> Option<Place> {
+        let bt = self.ty(base);
+        let (adt, _) = self.l.tys.adt_of(bt).unwrap();
+        let (off, mty) = match self.l.field(bt, index) {
+            Some(f) => f,
+            None => {
+                self.expr(base);
+                return None;
+            }
+        };
+        match self.l.hir.adt(adt).kind {
+            AdtKind::Value | AdtKind::Enum => {
+                let element = if reading { self.element_place(base) } else { None };
+                let bp = match element {
+                    Some(p) => p,
+                    None if reading => self.read_place(base)?,
+                    None => self.held_place(base, holding)?,
+                };
+                Some(bp.field(off, mty))
+            }
+            AdtKind::Class => {
+                // An element read only to reach its field.
+                let peeked = if holding.is_none() && self.glances(base) { self.glance(base) } else { None };
+                let v = match peeked {
+                    Some(v) => v,
+                    None => self.expr(base),
+                };
+                let v = match holding {
+                    Some(locals) if self.loose(v, base, locals) => self.hold(v, base),
+                    _ => v,
+                };
+                let ptr = self.op(v, MTy::Ptr);
+                let tl = self.object_local(ptr);
+                if let Some(f) = self.l.hir.adt(adt).fields.get(index) {
+                    self.func.fields.insert(tl, !f.mutable);
+                    self.func.field_at.insert(tl, OBJECT_HEADER + off);
+                }
+                self.l.know_field(&mut self.func, tl, OBJECT_HEADER + off, bt, index);
+                Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
+            }
+        }
     }
 
     /// The place an expression denotes, or a temporary holding its value.
@@ -3640,48 +3693,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
         let ty = self.ty(e);
         match self.body.expr(e).kind {
             ExprKind::Local(l) => self.var_place(l),
-            ExprKind::Field { base, index } => {
-                let bt = self.ty(base);
-                let (adt, _) = self.l.tys.adt_of(bt).unwrap();
-                let (off, mty) = match self.l.field(bt, index) {
-                    Some(f) => f,
-                    None => {
-                        self.expr(base);
-                        return None;
-                    }
-                };
-                match self.l.hir.adt(adt).kind {
-                    AdtKind::Value | AdtKind::Enum => {
-                        let element = if reading { self.element_place(base) } else { None };
-                        let bp = match element {
-                            Some(p) => p,
-                            None if reading => self.read_place(base)?,
-                            None => self.held_place(base, holding)?,
-                        };
-                        Some(bp.field(off, mty))
-                    }
-                    AdtKind::Class => {
-                        // An element read only to reach its field.
-                        let peeked = if holding.is_none() && self.glances(base) { self.glance(base) } else { None };
-                        let v = match peeked {
-                            Some(v) => v,
-                            None => self.expr(base),
-                        };
-                        let v = match holding {
-                            Some(locals) if self.loose(v, base, locals) => self.hold(v, base),
-                            _ => v,
-                        };
-                        let ptr = self.op(v, MTy::Ptr);
-                        let tl = self.object_local(ptr);
-                        if let Some(f) = self.l.hir.adt(adt).fields.get(index) {
-                            self.func.fields.insert(tl, !f.mutable);
-                            self.func.field_at.insert(tl, OBJECT_HEADER + off);
-                        }
-                        self.l.know_field(&mut self.func, tl, OBJECT_HEADER + off, bt, index);
-                        Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + off, ty: mty })
-                    }
-                }
-            }
+            ExprKind::Field { base, index } => self.field_place(base, index, reading, holding),
             _ => {
                 let mty = self.l.mty(ty)?;
                 match self.expr(e) {
@@ -5965,6 +5977,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             }
             hir::Stmt::Assign { target, value } => {
                 let holding = self.may_write(*value).then_some(true);
+                self.note_steps(*target, *value);
                 let p = self.held_place(*target, holding);
                 if let ExprKind::Binary(hir::BinOp::Add, a, _) = self.body.expr(*value).kind
                     && self.grows(*target)

@@ -307,6 +307,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            list_elems: Default::default(),
             elem_ranges: Default::default(),
             idiom: None,
         };
@@ -354,6 +355,7 @@ impl<'l, 'a> FnLower<'l, 'a> {
             computed_again: Vec::new(),
             viewed: None,
             reached: Default::default(),
+            walk_steps: Default::default(),
             elem_ranges: None,
             ranges: None,
             alone: Vec::new(),

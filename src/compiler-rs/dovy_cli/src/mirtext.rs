@@ -192,6 +192,9 @@ fn function(out: &mut String, f: &Function) {
     for l in &f.list_blocks {
         let _ = writeln!(out, "listblock {}", l.0);
     }
+    for l in &f.list_elems {
+        let _ = writeln!(out, "listelem {}", l.0);
+    }
     for l in &f.marks.peeked {
         let _ = writeln!(out, "peeked {}", l.0);
     }

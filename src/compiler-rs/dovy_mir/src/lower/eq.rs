@@ -123,6 +123,7 @@ impl<'a> Lower<'a> {
             vcalls: Default::default(),
             field_at: Default::default(),
             list_blocks: Default::default(),
+            list_elems: Default::default(),
             elem_ranges: Default::default(),
             idiom: None,
         };
@@ -170,6 +171,7 @@ impl<'a> Lower<'a> {
             computed_again: Vec::new(),
             viewed: None,
             reached: HashMap::new(),
+            walk_steps: Default::default(),
             elem_ranges: None,
             ranges: None,
             alone: Vec::new(),

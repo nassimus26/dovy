@@ -682,6 +682,11 @@ pub struct Function {
     /// memory that addresses can reach. The release backend states the
     /// range, which removes overflow checks on sums of indices.
     pub list_blocks: std::collections::BTreeSet<LocalId>,
+    /// Pointer temporaries that hold the address computed for an element of
+    /// a list, less the list's head: what is read or written through one,
+    /// past the head, lies in the list's block. The release backend tells its alias
+    /// analysis that this is no field of an object.
+    pub list_elems: std::collections::BTreeSet<LocalId>,
     /// A function of the prelude that a backend may compute in a way of
     /// its own, with the same results; its body is the meaning.
     pub idiom: Option<Idiom>,

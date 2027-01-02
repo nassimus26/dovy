@@ -470,6 +470,7 @@ pub fun readMir(text: String): Program {
                     "fields" -> f.fields.add(LocalFlag(number(w[1]), truth(w[2])))
                     "fieldat" -> f.fieldAt.add(LocalNumber(number(w[1]), number(w[2])))
                     "listblock" -> f.listBlocks.add(number(w[1]))
+                    "listelem" -> f.listElems.add(number(w[1]))
                     "peeked" -> f.peeked.add(number(w[1]))
                     "elemrange" -> f.elemRanges.add(LocalRange(number(w[1]), number(w[2]), number(w[3])))
                     "vcall" -> f.vcalls.add(LocalNumber(number(w[1]), number(w[2])))
@@ -679,6 +680,9 @@ fun writeFunction(out: StringBuilder, f: Function, names: KeyNames? = null) {
     }
     for l in f.listBlocks {
         out.append("listblock $l\n")
+    }
+    for l in f.listElems {
+        out.append("listelem $l\n")
     }
     for l in f.peeked {
         out.append("peeked $l\n")

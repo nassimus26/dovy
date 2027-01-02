@@ -1,0 +1,102 @@
+105
+links index out of range
+kinds index out of range
+done index out of range
+names index out of range
+sum index out of range
+put index out of range
+links index out of range
+kinds index out of range
+done index out of range
+names index out of range
+sum index out of range
+put index out of range
+links index out of range
+kinds index out of range
+done index out of range
+names index out of range
+sum index out of range
+put index out of range
+links index out of range
+kinds index out of range
+done index out of range
+names index out of range
+sum index out of range
+put index out of range
+told 5
+written index out of range
+[-1, 0, 1, 2] [0, 1, 2, 3] [false, false, false, true] [n0, n1, n2, n3]
+100
+5 4 0
+emptied 1
+emptied index out of range
+0 6
+names 5
+halfway division by zero
+[6, 1] [3]
+first 63
+a 1
+b index out of range
+both index out of range
+between index out of range
+[3, 4] [3]
+b index out of range
+close 3 of 2 2
+seen index out of range
+last 2
+close 2 of 1 2
+seen 2
+last 2
+[1] 1
+close 1 of 0 0
+seen index out of range
+last index out of range
+11
+25
+uneven index out of range
+[1] [1, 7]
+more index out of range
+a 6
+b 6
+c 6
+d 6
+e 6
+f 6
+g 6
+6
+a 6
+b 6
+c 2
+d 6
+e 6
+f index out of range
+g 6
+a index out of range
+b 1
+c 3
+d 7
+e 4
+f index out of range
+g 0
+a index out of range
+b index out of range
+c index out of range
+d index out of range
+e index out of range
+f index out of range
+g 1
+12
+pairs index out of range
+6
+(b, 1)
+hit index out of range
+Point(x=3, y=4, on=false)
+point index out of range
+y index out of range
+set index out of range
+y index out of range
+1 1
+x index out of range
+true
+2 2 -2
+walk index out of range
