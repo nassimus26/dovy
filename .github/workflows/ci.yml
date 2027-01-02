@@ -84,6 +84,11 @@ jobs:
       - name: lld
         if: matrix.target == 'linux-arm64'
         run: sudo apt-get install -y lld
+      # Ubuntu keeps the processor's counters from a program without rights;
+      # `dovy profile cpu --event` reads a program's own (monitor.rs).
+      - name: Let programs count their own events
+        if: startsWith(matrix.target, 'linux')
+        run: sudo sysctl kernel.perf_event_paranoid=2
       # The GPU tests' drivers: lavapipe (Mesa's Vulkan on the CPU) with
       # spirv-val, Chromium for WebGPU on SwiftShader, and naga's tool of the
       # version the compiler links, with which dovyc writes SPIR-V

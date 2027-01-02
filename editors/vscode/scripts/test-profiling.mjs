@@ -27,6 +27,15 @@ fs.rmSync(out);
 assert.deepEqual(r.KINDS.map((k) => k.id), ["cpu", "wall", "memory", "locks"]);
 const [cpu, , , locks] = r.KINDS;
 
+// The debugger records when its adapter says so, which one up to 0.5.8 does not.
+const initialized = (body) => ({ type: "response", command: "initialize", success: true, body });
+assert.deepEqual(r.debuggerKinds(initialized({ dovyProfileKinds: ["cpu", "wall"] })), ["cpu", "wall"]);
+assert.equal(r.debuggerKinds(initialized({ supportsConfigurationDoneRequest: true })), undefined);
+assert.equal(r.debuggerKinds(initialized(undefined)), undefined);
+assert.equal(r.debuggerKinds({ type: "event", event: "initialized" }), undefined);
+assert.match(r.kindInDebugger(cpu).detail, /99 samples/);
+assert.equal(r.kindInDebugger(locks), locks);
+
 // The toolchains are told apart.
 assert.equal(r.problem("usage:\n  dovy profile KIND [options] -- PROGRAM [ARGUMENTS]"), undefined);
 const missing = "error: `dovy profile` runs `dovy-monitor`, which is not beside `dovy` nor on PATH: it ships in the release archives";

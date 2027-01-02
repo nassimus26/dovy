@@ -56,6 +56,8 @@ usage:
                                     diagnostics (`import diagnostics`), with
                                     --token-file FILE (or DOVY_MONITOR_TOKEN),
                                     --ca FILE, and --cert FILE with --key FILE
+  --until-closed with a PID         record until standard input is closed, as
+                                    `dovy dap` does
   --quiet with any recording        write the .dovyrec file alone, no tables
 """
 
@@ -298,7 +300,7 @@ internal fun planOf(what: String, a: Args): Result<Plan, any Error> {
     )
 }
 
-const FLAGS: List<String> = ["--all", "--quiet", "--wall"]
+const FLAGS: List<String> = ["--all", "--quiet", "--wall", "--until-closed"]
 const EVENTS: List<String> = ["instructions", "cycles", "cache-misses", "branch-misses", "page-faults"]
 const VALUED: List<String> = ["--for", "--hz", "--event", "-o", "--top", "--format", "--against", "--source", "--remote", "--token-file", "--ca", "--cert", "--key"]
 
@@ -569,14 +571,23 @@ fun profile(args: List<String>): Result<Unit, any Error> {
         // allocated.
         let atOnce = what == "heap" and p.time == null
         let time = if atOnce { 0ms } else { p.time ?? 30s }
+        // `dovy dap` ends a recording by closing what this program reads.
+        let told = a.has("--until-closed")
+        if told and (far or atOnce or p.time != null) {
+            return Err(ToolError("--until-closed goes with a process id, and without --for"))
+        }
         let program = target.open()?
         let build = buildOf(program)?
         if not atOnce {
             begin(p, program)?
         }
-        print(if atOnce { "reading the heap of ${target.name}" } else { "recording ${target.name} for ${brief(time.nanos)}" })
+        print(if atOnce { "reading the heap of ${target.name}" } else if told { "recording ${target.name}" } else { "recording ${target.name} for ${brief(time.nanos)}" })
+        if told {
+            let input = fs.stdin()
+            while (input.read(4096).ok() ?? "") != "" {}
+        }
         // A remote program stops a recording that nobody asks about.
-        var left = time
+        var left = if told { 0ms } else { time }
         while left > 0ms {
             let part = if far { min(left, 5s) } else { left }
             sleep(part)

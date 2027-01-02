@@ -207,12 +207,20 @@ struct Pair {
 
 impl Pair {
     fn start(dir: &Path, scenario: &'static str) -> Pair {
+        Pair::start_with(dir, scenario, &[])
+    }
+
+    /// Both with the variables `env`.
+    fn start_with(dir: &Path, scenario: &'static str, env: &[(&str, &Path)]) -> Pair {
         // Built before any server starts: on macOS a process started
         // meanwhile can hold the build's output open, which is read to its
         // end.
         let mut command = Command::new(dovyc());
-        let rust = Client::start(Command::new(env!("CARGO_BIN_EXE_dovy")), dir);
+        let mut first = Command::new(env!("CARGO_BIN_EXE_dovy"));
+        first.envs(env.iter().copied());
+        let rust = Client::start(first, dir);
         command
+            .envs(env.iter().copied())
             .env("DOVY_STD", root().join("src/std"))
             .env("DOVY_PRELUDE", root().join("src/compiler-rs/dovy_hir/src"));
         let dovy = Client::start(command, dir);
@@ -1284,6 +1292,117 @@ fn lints_about_a_class_kind_read_the_whole_program() {
     std::fs::write(&other, KINDS_OTHER.replace("a === b", "a.id == b.id")).unwrap();
     c.notify("workspace/didChangeWatchedFiles", json!({ "changes": [{ "uri": uri(&other), "type": 2 }] }));
     c.diagnostics("lints after another file changed", &doc);
+    c.finish();
+}
+
+/// The last recording in the sources (chapter 20.9). What the recorder says
+/// of it comes from a stand-in, so that no program has to be recorded.
+#[cfg(unix)]
+#[test]
+fn a_recording_is_shown_at_the_ends_of_its_lines() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = project(MAIN);
+    let main = root.join("src/main.dovy");
+    let other = root.join("src/other.dovy");
+    std::fs::write(&other, "fun other(): Int = 1\n").unwrap();
+    let line = |at: &str, total: i64| json!({ "name": "f", "place": at, "origin": "project", "own": 1_000_000, "total": total });
+    let lines = [
+        // `let c = a + b`, `return c`, `print(total)`, and what is not shown.
+        line("src/main.dovy:12", 1_240_000_000),
+        line("src/main.dovy:13", 2_000_000),
+        line("src/main.dovy:26", 500_000_000),
+        line("src/main.dovy:25", 900_000),
+        line("src/other.dovy:1", 400_000_000),
+        line("src/gone.dovy:1", 400_000_000),
+        line("<std>/fs/fs.dovy:7", 400_000_000),
+    ];
+    let side = json!({ "calls": [], "functions": [], "lines": lines });
+    let view = json!({
+        "version": 1, "kind": "cpu", "nanos": 2_000_000_000, "graphs": [
+            { "name": "Processor time", "unit": "nanoseconds", "total": 2_000_000_000, "all": side, "own": side },
+        ],
+    });
+    let monitor = root.join("recorder");
+    std::fs::write(root.join("recorder.json"), view.to_string()).unwrap();
+    std::fs::write(
+        &monitor,
+        "#!/bin/sh\n[ \"$*\" = \"profile export $3 --format json -o -\" ] || exit 2\n\
+         case \"$3\" in *bad*) echo 'error: not a recording' >&2; exit 1;; esac\ncat \"$0.json\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(root.join("target/profile")).unwrap();
+    let recording = root.join("target/profile/geo.dovyrec");
+    std::fs::write(&recording, "").unwrap();
+    std::fs::write(root.join("target/profile/bad.dovyrec"), "").unwrap();
+
+    // The program was built in between: `other.dovy` was written since.
+    let built = std::time::SystemTime::now() - Duration::from_secs(60);
+    let set = |path: &Path, at| std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    set(&main, built - Duration::from_secs(5));
+    set(&other, built + Duration::from_secs(5));
+    let built = built.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+
+    let doc = uri(&main);
+    let td = json!({ "uri": doc });
+    let mut c = Pair::start_with(&root, "a recording", &[("DOVY_MONITOR", &monitor)]);
+    c.initialize(&root, json!({ "workspace": { "inlayHint": { "refreshSupport": true } } }));
+    c.open(&doc, MAIN);
+    c.diagnostics("diagnostics", &doc);
+    let notes = |c: &mut Pair, label: &str, first: u32, last: u32| -> Vec<(Value, String)> {
+        let hints = c.request(
+            label,
+            "textDocument/inlayHint",
+            json!({ "textDocument": td, "range": { "start": pos(first, 0), "end": pos(last, 0) } }),
+        );
+        let shown = |h: &&Value| h["label"].as_str().unwrap().contains('%');
+        let hints = hints.as_array().unwrap().iter().filter(shown);
+        hints.map(|h| (h["position"].clone(), h["label"].as_str().unwrap().to_string())).collect()
+    };
+    let run = |c: &mut Pair, label: &str, command: &str, arguments: Value| {
+        c.request(label, "workspace/executeCommand", json!({ "command": command, "arguments": [arguments] }))
+    };
+    assert_eq!(notes(&mut c, "no recording", 0, 40), []);
+
+    let asked = json!({ "path": recording, "built": built });
+    let answer = run(&mut c, "annotate", "dovy.profile.annotate", asked.clone());
+    assert_eq!(answer, json!({ "lines": 3, "changed": [uri(&other)] }));
+    for side in [&mut c.rust, &mut c.dovy] {
+        let refresh = side.notes.iter().position(|m| m["method"] == "workspace/inlayHint/refresh");
+        side.notes.remove(refresh.expect("the editor is told to ask again"));
+    }
+    let all = [
+        (at(MAIN, "a + b\n", 0, 5), "62.0% · 1.24 s".to_string()),
+        (at(MAIN, "return c", 0, 8), "0.1% · 2.0 ms".to_string()),
+        (at(MAIN, "print(total)", 0, 12), "25.0% · 500.0 ms".to_string()),
+    ];
+    assert_eq!(notes(&mut c, "the recording", 0, 40), all);
+    assert_eq!(notes(&mut c, "some of its lines", 0, 11), all[..1]);
+
+    // Two lines more above, and one of the lines changed.
+    let edited = format!("// one\n// two\n{}", MAIN.replace("return c", "return c + 0"));
+    c.change(&doc, 2, &edited);
+    c.diagnostics("diagnostics after an edit", &doc);
+    let moved =
+        [(at(&edited, "a + b\n", 0, 5), all[0].1.clone()), (at(&edited, "print(total)", 0, 12), all[2].1.clone())];
+    assert_eq!(notes(&mut c, "after an edit", 0, 40), moved);
+
+    // What cannot be read leaves the recording before it.
+    let bad = json!({ "path": root.join("target/profile/bad.dovyrec") });
+    let answer = run(&mut c, "not a recording", "dovy.profile.annotate", bad);
+    assert!(answer["error"]["message"].as_str().unwrap().ends_with("bad.dovyrec: not a recording"), "{answer}");
+    let answer = run(&mut c, "no such command", "dovy.nothing", Value::Null);
+    assert!(answer["error"].is_object(), "{answer}");
+    assert_eq!(notes(&mut c, "after what failed", 0, 40), moved);
+
+    run(&mut c, "hide", "dovy.profile.clear", Value::Null);
+    assert_eq!(notes(&mut c, "hidden", 0, 40), []);
+
+    // Without the time of the build: no file may be newer than the start of
+    // the recording, two seconds before it was written.
+    set(&main, std::time::SystemTime::now());
+    let answer = run(&mut c, "a file newer than the recording", "dovy.profile.annotate", json!({ "path": recording }));
+    assert_eq!(answer, json!({ "lines": 1, "changed": [doc] }));
     c.finish();
 }
 

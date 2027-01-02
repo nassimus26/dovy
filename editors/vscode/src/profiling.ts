@@ -12,6 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import type { DovyLineNotes, LastRecording } from "./linenotes";
 import {
   KINDS,
   ProfileKind,
@@ -73,6 +74,12 @@ interface Row {
 
 const VIEW = "dovy.recording";
 
+/** When `program` was built, in milliseconds since 1970. */
+export function builtAt(program: string): number | undefined {
+  const at = fs.statSync(program, { throwIfNoEntry: false })?.mtimeMs;
+  return at === undefined ? undefined : Math.floor(at);
+}
+
 /**
  * Waits for `pid` to end, 10 seconds at most: a task whose terminal was
  * closed is over for the editor while its recording is still being written.
@@ -108,6 +115,7 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
     private readonly env: () => Record<string, string>,
     private readonly storage: vscode.Uri,
     private readonly output: vscode.LogOutputChannel,
+    private readonly notes: DovyLineNotes,
   ) {
     this.status.command = "dovy.stopProfiling";
     this.status.tooltip = "Stop the program and show what was recorded";
@@ -132,10 +140,10 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
   }
 
   /** Asks what to record. */
-  async chooseKind(): Promise<ProfileKind | undefined> {
+  async chooseKind(title = "Run with Profiling", kinds = KINDS): Promise<ProfileKind | undefined> {
     const chosen = await vscode.window.showQuickPick(
-      KINDS.map((records) => ({ label: records.title, detail: records.detail, records })),
-      { title: "Run with Profiling", placeHolder: "What to record" },
+      kinds.map((records) => ({ label: records.title, detail: records.detail, records })),
+      { title, placeHolder: "What to record" },
     );
     return chosen?.records;
   }
@@ -155,8 +163,9 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
       );
       if (program === undefined) return undefined;
       const scope = vscode.workspace.getWorkspaceFolder(uri) ?? vscode.TaskScope.Workspace;
+      const built = builtAt(program);
       await this.record(name, scope, cwd, recordArguments(kind, file, program));
-      return this.show(name, file);
+      return this.show(name, file, { built, bases: [cwd] });
     });
   }
 
@@ -331,8 +340,11 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
     cp.execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => undefined);
   }
 
-  /** Opens the recording that was made, or says why there is none. */
-  async show(name: string, file: string): Promise<string | undefined> {
+  /**
+   * Opens the recording that was made, and shows its times in the sources,
+   * or says why there is none.
+   */
+  async show(name: string, file: string, of: Omit<LastRecording, "path">): Promise<string | undefined> {
     if (!fs.existsSync(file)) {
       throw new Refused(`${name} was not recorded: its output says why.`);
     }
@@ -341,6 +353,7 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
       void vscode.window.showWarningMessage(`Nothing of ${name} was recorded: ${nothing}`);
       return undefined;
     }
+    void this.notes.show({ path: file, ...of });
     await vscode.commands.executeCommand("vscode.openWith", vscode.Uri.file(file), VIEW);
     return file;
   }
@@ -466,6 +479,7 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
     });
     try {
       await fill();
+      void this.notes.opened(file);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       const text = `${path.basename(file)} cannot be read: ${why}`;

@@ -70,6 +70,17 @@ dovy profile export flight.dovyrec --format chrome     # https://ui.perfetto.dev
 
 `dovy monitor 4711` shows the same live, in the terminal or with `--web` as a page.
 
+### In the editor and the debugger
+
+In a version after 0.5.8, VS Code and the IntelliJ plugin show the last recording in the sources: each line that was measured ends with its share, `62.0% · 1.24 s`, or the bytes it allocated. It counts the line with what it calls. A line you changed since the program was built shows nothing. **Show or Hide the Times of the Last Recording** in VS Code's command palette, and **Tools > Show Times of the Last Recording in Sources** in IntelliJ, hide them.
+
+The same version records a program while you debug it: the debugger's toolbar has a button that starts a recording and one that stops it and opens it. Stop at breakpoints as you like: the time the program is stopped does not count. Start and stop the recording while the program runs; at a breakpoint the debugger refuses, and says so. Two things to know:
+
+- The debugger runs a dev build, and each sample passes through it. Use it to find what a program does between two points, and `dovy profile` or Run with Profiling on a release build for how long it takes.
+- A recording is lost when the program ends before you stop it.
+
+Other editors can do the same: [the debug adapter's requests and the language server's commands](../spec/20-debugging.md#formats-and-integration).
+
 ## What the optimizer did: `--explain`
 
 `--explain` writes, by source line, what the optimizer did and what it left: calls inlined, loops vectorized, and the checks, reference-count operations and allocations left inside loops, each with the reason.

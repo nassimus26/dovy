@@ -10,10 +10,12 @@
 // points the request at the executable, teaches lldb to show Dovy values
 // (strings as text), shows parked fibers as threads through an lldb
 // plugin (`dap_fibers.py`, the same file as the one of
-// src/compiler-rs/dovy_cli/src), and passes every other message through unchanged.
+// src/compiler-rs/dovy_cli/src), answers the requests that record the program
+// itself (`dap_profile.dovy`), and passes every other message through unchanged.
 //
-// Two fibers carry the messages, one in each direction. Both write to
-// the editor and both write to lldb-dap, so each of the two outputs is a
+// Two fibers carry the messages, one in each direction, and a recording
+// has one of its own. They write to
+// the editor and to lldb-dap, so each of the two outputs is a
 // `shared class`, whose lock keeps a message whole.
 
 import driver.removeAll
@@ -40,7 +42,7 @@ const OWN_SEQ: Int = 1099511627776
 fun dapFramed(body: String): String = "Content-Length: ${body.byteCount}\r\n\r\n$body"
 
 // The editor's side: standard output, one message at a time.
-shared class EditorLink {
+internal shared class EditorLink {
     var sent = 0
 
     // Write one message; false when the editor is gone. The lock is held
@@ -61,8 +63,11 @@ shared class EditorLink {
 // see that stale list, without its carriers and parked fibers. When the
 // program stops before the editor asked, the adapter asks first, and its
 // answer is dropped.
-shared class AdapterLink(process: os.Process) {
+internal shared class AdapterLink(process: os.Process) {
     var askFirst = false
+    // The adapter's own requests: how many there were, and those whose
+    // answer has not come.
+    var made = 0
     var own: List<Int> = []
 
     // Pass one message on; false when lldb-dap is gone.
@@ -88,6 +93,17 @@ shared class AdapterLink(process: os.Process) {
         return true
     }
 
+    // Ask lldb-dap something of the adapter's own.
+    @ParksLocked
+    internal fun ask(command: String, arguments: JsonValue) {
+        made += 1
+        let seq = OWN_SEQ + made
+        own.add(seq)
+        _ = forward(
+            jobj([("seq", jint(seq)), ("type", jstr("request")), ("command", jstr(command)), ("arguments", arguments)]).show(),
+        )
+    }
+
     // The program stopped: ask for the threads if the editor has not.
     @ParksLocked
     internal fun stopped() {
@@ -95,10 +111,7 @@ shared class AdapterLink(process: os.Process) {
             return
         }
         askFirst = false
-        let seq = OWN_SEQ + own.count
-        if forward("{\"seq\":$seq,\"type\":\"request\",\"command\":\"threads\",\"arguments\":{}}") {
-            own.add(seq)
-        }
+        ask("threads", jobj([]))
     }
 }
 
@@ -144,7 +157,7 @@ class Messages(read: () -> String) {
     }
 }
 
-fun dapText(v: JsonValue?): String = match v {
+internal fun dapText(v: JsonValue?): String = match v {
     JsonValue.Str(s) -> s
     else             -> ""
 }
@@ -178,13 +191,17 @@ fun adapt(): Result<Unit, String> {
     }
     let editor = EditorLink()
     let link = AdapterLink(child)
+    let scope = TaskScope()
+    let profiles = DapProfiles(link, editor)
     // Messages from lldb-dap go to the editor unchanged, but for the
-    // answers to the adapter's own requests.
-    let pump = async { fromAdapter(child, link, editor) }
+    // answers to the adapter's own requests, and the profilers' ability in
+    // its capabilities.
+    let pump = async { fromAdapter(child, link, editor, profiles) }
     // A single file builds in a directory of this adapter, removed at
     // its end.
     let scratch = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
-    let done = fromEditor(link, editor, scratch)
+    let done = fromEditor(link, editor, profiles, scope, scratch)
+    profiles.close()
     // Closing lldb-dap's input ends it. Some versions (LLVM 18) now and
     // then never leave after a `disconnect`, waiting for a thread of their
     // own: past a few seconds it is ended, so that the editor's session
@@ -195,15 +212,16 @@ fun adapt(): Result<Unit, String> {
         let _ = child.wait()
     }
     await pump
+    scope.close()
     child.close()
     removeAll(scratch)
     return done
 }
 
-fun fromAdapter(child: os.Process, link: AdapterLink, editor: EditorLink) {
+fun fromAdapter(child: os.Process, link: AdapterLink, editor: EditorLink, profiles: DapProfiles) {
     let messages = Messages({ child.stdout.read().ok() ?? "" })
     while true {
-        let body = messages.next() ?? break
+        var body = messages.next() ?? break
         match json.parse(body) {
             Ok(m)  -> {
                 let kind = dapText(m.get("type"))
@@ -216,6 +234,10 @@ fun fromAdapter(child: os.Process, link: AdapterLink, editor: EditorLink) {
                 if kind == "event" and dapText(m.get("event")) == "stopped" {
                     link.stopped()
                 }
+                let changed = profiles.heard(m)
+                if changed != null {
+                    body = changed.show()
+                }
             }
             Err(_) -> {}
         }
@@ -225,7 +247,7 @@ fun fromAdapter(child: os.Process, link: AdapterLink, editor: EditorLink) {
     }
 }
 
-fun fromEditor(link: AdapterLink, editor: EditorLink, scratch: String): Result<Unit, String> {
+fun fromEditor(link: AdapterLink, editor: EditorLink, profiles: DapProfiles, scope: TaskScope, scratch: String): Result<Unit, String> {
     let input = fs.stdin()
     let messages = Messages({ input.read(65536).ok() ?? "" })
     while true {
@@ -235,6 +257,13 @@ fun fromEditor(link: AdapterLink, editor: EditorLink, scratch: String): Result<U
             Ok(m)  -> {
                 if dapText(m.get("type")) == "request" {
                     let command = dapText(m.get("command"))
+                    if profiles.asked(m) {
+                        let followed = profiles.toFollow()
+                        if followed != null {
+                            scope.spawn { followRecorder(profiles, followed) }
+                        }
+                        continue
+                    }
                     link.asked(command)
                     if command == "launch" {
                         match preparedLaunch(m, scratch) {
@@ -246,6 +275,8 @@ fun fromEditor(link: AdapterLink, editor: EditorLink, scratch: String): Result<U
                                 continue
                             }
                         }
+                    } else if command == "attach" {
+                        passed = dapWith(m, "arguments", preparedSession(m.get("arguments") ?? JsonValue.Null)).show()
                     }
                 }
             }
@@ -258,7 +289,7 @@ fun fromEditor(link: AdapterLink, editor: EditorLink, scratch: String): Result<U
     return Ok(Unit)
 }
 
-fun dapErrorReply(request: JsonValue, message: String): String {
+internal fun dapErrorReply(request: JsonValue, message: String): String {
     let text = JsonValue.Str(message)
     let error = JsonValue.Object([
         JsonMember("id", JsonValue.Integer(1)),
@@ -317,19 +348,49 @@ fun preparedLaunch(message: JsonValue, scratch: String): Result<JsonValue, Strin
         let exe = builtForDebugging(if path == "" then "." else path, scratch)?
         arguments = dapWith(arguments, "program", JsonValue.Str(exe))
     }
-    var commands: List<JsonValue> = []
-    for c in INIT_COMMANDS {
-        commands.add(JsonValue.Str(c))
+    return Ok(dapWith(message, "arguments", listening(preparedSession(arguments))))
+}
+
+// What lldb is told before a program is launched or attached to.
+fun preparedSession(arguments: JsonValue): JsonValue {
+    var first = INIT_COMMANDS
+    first.addAll(fiberCommands())
+    let ready = withCommands(arguments, "initCommands", first)
+    return if os.target().contains("windows") { ready } else { withCommands(ready, "preRunCommands", [PASS_SIGNALS]) }
+}
+
+// `arguments` with `commands` before those it has under `name`.
+fun withCommands(arguments: JsonValue, name: String, commands: List<String>): JsonValue {
+    var all: List<JsonValue> = []
+    for c in commands {
+        all.add(JsonValue.Str(c))
     }
-    for c in fiberCommands() {
-        commands.add(JsonValue.Str(c))
+    all.addAll(asList(arguments.get(name)))
+    return dapWith(arguments, name, JsonValue.Array(all))
+}
+
+// Have the program start with the thread that answers the recorder (20.9):
+// one that only computes may never come to start it. Nothing for a program
+// whose `DOVY_DIAGNOSTICS` is given.
+fun listening(arguments: JsonValue): JsonValue {
+    let name = "DOVY_DIAGNOSTICS"
+    if os.env(name) != null {
+        return arguments
     }
-    match arguments.get("initCommands") {
-        JsonValue.Array(existing) -> commands.addAll(existing)
-        else                      -> {}
+    let env = arguments.get("env") ?? JsonValue.Null
+    match env {
+        JsonValue.Array(given) -> {
+            if given.any({ (asStr(it) ?? "").startsWith(name) }) {
+                return arguments
+            }
+            var all = given
+            all.add(JsonValue.Str("$name=start"))
+            return dapWith(arguments, "env", JsonValue.Array(all))
+        }
+        else                   -> {
+            return if env.get(name) != null { arguments } else { dapWith(arguments, "env", dapWith(env, name, JsonValue.Str("start"))) }
+        }
     }
-    arguments = dapWith(arguments, "initCommands", JsonValue.Array(commands))
-    return Ok(dapWith(message, "arguments", arguments))
 }
 
 // The commands that load the fibers plugin: written to a file of

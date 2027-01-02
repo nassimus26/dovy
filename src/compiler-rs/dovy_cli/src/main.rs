@@ -21,6 +21,7 @@ mod confine;
 mod coverage;
 mod cppbridge;
 mod dap;
+mod dap_profile;
 mod db;
 mod dbrunner;
 mod deps;

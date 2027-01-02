@@ -186,7 +186,9 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
     }
 
     /** What to start, or the output of a build that failed. */
-    private class Ready(val record: GeneralCommandLine?, val file: Path, val output: String)
+    private class Ready(val record: GeneralCommandLine?, val last: LastRecording, val output: String) {
+        val file: Path get() = last.file
+    }
 
     private fun prepare(configuration: DovyRunConfiguration, kind: ProfileKind, indicator: ProgressIndicator): Ready {
         fun run(args: List<String>): ProcessOutput {
@@ -217,14 +219,17 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
             log += "\nThe release build needs tools that are not here: the dev build is measured instead, which is not optimized.\n\n"
             built = build(release = false)
         }
-        if (built.exitCode != 0) return Ready(null, file, log)
+        if (built.exitCode != 0) return Ready(null, LastRecording(file), log)
         val programs = Profiling.built(built.stdout + "\n" + built.stderr)
         val program = programs.singleOrNull() ?: throw ExecutionException(
             if (programs.isEmpty()) "There is no program here to profile: dovy built none."
             else "${programs.size} programs were built: name one member of the workspace in the configuration's File or directory.",
         )
         val arguments = if (configuration.command == DovyCommand.RUN) ParametersListUtil.parse(configuration.arguments) else emptyList()
-        return Ready(configuration.dovy(Profiling.recordArguments(kind, file, program, arguments)), file, log)
+        // The places of a recording are from where the compiler ran.
+        val cwd = configuration.effectiveWorkingDirectory()
+        val last = LastRecording(file, LastRecording.builtAt(cwd.resolve(program)), listOf(cwd))
+        return Ready(configuration.dovy(Profiling.recordArguments(kind, file, program, arguments)), last, log)
     }
 
     private fun show(environment: ExecutionEnvironment, configuration: DovyRunConfiguration, ready: Ready): RunContentDescriptor {
@@ -239,7 +244,7 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
         console.print(ready.output, if (ready.record == null) ConsoleViewContentType.ERROR_OUTPUT else ConsoleViewContentType.SYSTEM_OUTPUT)
         if (ready.record != null) {
             ProcessTerminatedListener.attach(handler)
-            handler.addProcessListener(Finished(project, configuration.name, ready.file))
+            handler.addProcessListener(Finished(project, configuration.name, ready.last))
         }
         val content = RunContentBuilder(DefaultExecutionResult(console, handler), environment).showRunContent(environment.contentToReuse)
         if (ready.record == null) {
@@ -270,7 +275,7 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
     }
 
     /** At the end: opens the recording, or says why there is none. */
-    private class Finished(private val project: Project, private val name: String, private val file: Path) : ProcessListener {
+    private class Finished(private val project: Project, private val name: String, private val last: LastRecording) : ProcessListener {
         private var error: String? = null
 
         override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
@@ -278,10 +283,22 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
         }
 
         override fun processTerminated(event: ProcessEvent) {
-            if (!Files.isRegularFile(file)) {
+            if (!Files.isRegularFile(last.file)) {
                 tell(project, "$name was not recorded", error ?: "The program was ended before its recording was read.", NotificationType.ERROR)
                 return
             }
+            open(project, name, last)
+        }
+    }
+
+    companion object {
+        /**
+         * Opens a recording of [name] that was made, and shows its times in
+         * the sources, or says why there is nothing to show. Not on the
+         * interface's thread.
+         */
+        fun open(project: Project, name: String, last: LastRecording) {
+            val file = last.file
             val recording = try {
                 Profiling.load(project, file)
             } catch (e: IllegalArgumentException) {
@@ -297,14 +314,13 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
                 tell(project, "$name ended with nothing recorded", why, NotificationType.WARNING)
                 return
             }
+            DovyLineTimes.getInstance(project).show(last)
             val found = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(file) ?: return
             ApplicationManager.getApplication().invokeLater {
                 if (!project.isDisposed) FileEditorManager.getInstance(project).openFile(found, true)
             }
         }
-    }
 
-    companion object {
         fun runs(profile: RunProfile): Boolean =
             profile is DovyRunConfiguration && (profile.command == DovyCommand.RUN || profile.command == DovyCommand.TEST)
 

@@ -609,7 +609,7 @@ pub(crate) fn left() {
 pub(crate) fn stop() {
     let c = cpu();
     if c.every != 0 {
-        c.ran = sys::now() - c.started;
+        c.ran = crate::watch::lasted(c.started, sys::now());
         c.every = 0;
         crate::spans::record(false);
         let now = crate::hardware::read();
@@ -786,7 +786,7 @@ fn number(word: &[u8]) -> Option<u64> {
 fn recording(out: &mut Text) {
     let c = cpu();
     out.push(b"cpu ");
-    out.int(if c.every != 0 { sys::now() - c.started } else { c.ran });
+    out.int(if c.every != 0 { crate::watch::lasted(c.started, sys::now()) } else { c.ran });
     out.push(b" ");
     out.int(c.samples);
     out.push(b" ");

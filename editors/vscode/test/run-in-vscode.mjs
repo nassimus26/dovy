@@ -45,7 +45,8 @@ writeFileSync(
   'fun add(a: Int, b: Int): Int = a + b\n\nfun main() {\n    print(add(1, 2))\n}\n\ntest "adds" {\n    assert(add(1, 2) == 3)\n}\n\ntest "fails" {\n    assert(add(1, 2) == 4)\n}\n',
 );
 // Programs for Run with Profiling: one that computes for a while and ends,
-// and one that only Stop ends. It needs dovy-monitor beside dovy.
+// one that only Stop ends, and one for the
+// debugger that computes until it is ended. It needs dovy-monitor beside dovy.
 const program = (name, text) => {
   mkdirSync(path.join(project, name, "src"), { recursive: true });
   writeFileSync(path.join(project, name, "dovy.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\n`);
@@ -54,6 +55,10 @@ const program = (name, text) => {
 program(
   "hot",
   "fun hot(n: Int): Int {\n    var x = n\n    for i in 0..<200000000 {\n        x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main() {\n    print(hot(hot(3)))\n}\n",
+);
+program(
+  "busy",
+  "fun hot(n: Int): Int {\n    var x = n\n    for i in 0..<2000000 {\n        x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main() {\n    var x = 3\n    while true {\n        x = hot(x)\n        sleep(1ms)\n    }\n}\n",
 );
 program("endless", "fun main() {\n    while true {\n        sleep(10ms)\n    }\n}\n");
 // A project with a package of its own, for Run Current File and Debug.

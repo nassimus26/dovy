@@ -52,6 +52,43 @@ static mut WAITS: Stacks = Stacks::new();
 static WAITS_FROM: AtomicU64 = AtomicU64::new(0);
 static WAITS_FOR: AtomicU64 = AtomicU64::new(0);
 
+/// How many stops a debugger's list holds, the last ones.
+const STOPS: usize = 256;
+
+/// When a debugger had the whole program stopped while it was recorded
+/// (20.9): how many times so far, then for each of the last [`STOPS`] when
+/// it went on, on the clock of [`sys::now`], and how long it had been
+/// stopped by then, all stops together. `dovy dap` writes it just before the
+/// program goes on.
+#[repr(C)]
+pub struct DebugStops {
+    count: AtomicU64,
+    stops: [[AtomicU64; 2]; STOPS],
+}
+
+#[unsafe(no_mangle)]
+#[used]
+pub static dovy_debug_stops: DebugStops =
+    DebugStops { count: AtomicU64::new(0), stops: [const { [const { AtomicU64::new(0) }; 2] }; STOPS] };
+
+/// The nanoseconds from `since` to `now`, without those a debugger had the
+/// program stopped.
+pub(crate) fn lasted(since: u64, now: u64) -> u64 {
+    let passed = now.saturating_sub(since);
+    let count = dovy_debug_stops.count.load(Ordering::Relaxed) as usize;
+    if count == 0 {
+        return passed;
+    }
+    let stop = |i: usize| dovy_debug_stops.stops[i % STOPS].each_ref().map(|v| v.load(Ordering::Relaxed));
+    let [_, all] = stop(count - 1);
+    // The newest stop that was over by `since` says how long all up to it
+    // were; past the end of the list, the oldest one there stands for it.
+    let first = count.saturating_sub(STOPS);
+    let before = (first..count).rev().map(stop).find(|s| s[0] <= since);
+    let before = before.map_or(if first > 0 { stop(first)[1] } else { 0 }, |s| s[1]);
+    passed.saturating_sub(all.saturating_sub(before))
+}
+
 /// Whether the profiler records waits.
 #[inline]
 pub(crate) fn waits_on() -> bool {
@@ -95,7 +132,8 @@ pub(crate) fn waited(kind: Kind, nanos: u64) {
     if !profiled {
         return;
     }
-    record(&stack[..n], nanos.min(sys::now().saturating_sub(WAITS_FROM.load(Ordering::Relaxed))));
+    let now = sys::now();
+    record(&stack[..n], lasted(now.saturating_sub(nanos).max(WAITS_FROM.load(Ordering::Relaxed)), now));
 }
 
 /// The running fiber was ready since `since`.
@@ -113,7 +151,7 @@ pub(crate) fn held(since: u64) {
 /// Record, for the profiler only, `kind` from `since` until now with the
 /// running fiber's stack.
 fn profiled(kind: Kind, since: u64) {
-    let nanos = sys::now().saturating_sub(since.max(WAITS_FROM.load(Ordering::Relaxed)));
+    let nanos = lasted(since.max(WAITS_FROM.load(Ordering::Relaxed)), sys::now());
     if !waits_on() || nanos < LEAST.load(Ordering::Relaxed) {
         return;
     }
@@ -138,7 +176,7 @@ fn record(stack: &[usize], nanos: u64) {
 pub(crate) fn unfinished(from: u64, least: u64, f: &mut dyn FnMut(&[usize], u64)) {
     let now = sys::now();
     fiber::each_parked(&mut |_, _, frames, since| {
-        let nanos = now.saturating_sub(since.max(from));
+        let nanos = lasted(since.max(from), now);
         if since == 0 || nanos < least {
             return;
         }
@@ -398,7 +436,7 @@ fn stop_waits() {
         unfinished(WAITS_FROM.load(Ordering::Relaxed), LEAST.load(Ordering::Relaxed), &mut record);
         LEAST.store(u64::MAX, Ordering::Relaxed);
         least();
-        WAITS_FOR.store(sys::now() - WAITS_FROM.load(Ordering::Relaxed), Ordering::Relaxed);
+        WAITS_FOR.store(lasted(WAITS_FROM.load(Ordering::Relaxed), sys::now()), Ordering::Relaxed);
     }
 }
 
@@ -420,8 +458,11 @@ fn read_waits(out: &mut Text) {
         crate::sampler::frames_of(&stack[1..], out);
         out.push(b"\n");
     }
-    let ran =
-        if waits_on() { sys::now() - WAITS_FROM.load(Ordering::Relaxed) } else { WAITS_FOR.load(Ordering::Relaxed) };
+    let ran = if waits_on() {
+        lasted(WAITS_FROM.load(Ordering::Relaxed), sys::now())
+    } else {
+        WAITS_FOR.load(Ordering::Relaxed)
+    };
     out.push(b"waits ");
     out.int(ran);
     out.push(b"\n");
@@ -444,7 +485,7 @@ fn read_waits(out: &mut Text) {
 /// of where an object of it was made, if that was recorded.
 fn read_heap(out: &mut Text) {
     out.push(b"memory ");
-    out.int(sys::now() - HEAP_FROM.load(Ordering::Relaxed));
+    out.int(lasted(HEAP_FROM.load(Ordering::Relaxed), sys::now()));
     out.push(b" ");
     out.int(RATE.load(Ordering::Relaxed) as u64);
     out.push(b"\n");

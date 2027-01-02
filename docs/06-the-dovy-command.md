@@ -248,7 +248,7 @@ The VS Code and IntelliJ extensions start both for you.
 | `dovy profile heap PID` | A snapshot of everything that lives, and what holds it, while the program stops for an instant only; two snapshots compare with `dovy profile diff` |
 | `dovy profile KIND -- PROGRAM` | Starts a built program and records it from its start to its end |
 | `dovy profile dump PID` | What the flight recorder kept of its last moments: where it ran, waited and allocated, its memory and its fibers (`dovy profile memory` measures exactly how much each place allocates) |
-| `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks; `show FILE --source DIR` prints the source with what each line weighs |
+| `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof, speedscope, OTLP, folded stacks or, of the flight recorder, Chrome's trace format; `show FILE --source DIR` prints the source with what each line weighs |
 | `--remote URL` in place of `PID` | A program on another machine, which must serve its diagnostics ([guide](11-application-services.md)) |
 
 These work on macOS, Linux and Windows.
