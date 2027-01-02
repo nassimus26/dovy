@@ -13,6 +13,10 @@ import dovy.ui.*
 internal const WIDE: f64 = 480
 internal const HIGH: f64 = 270
 
+// Behind the window and the drawing: a light blue, softer than white on a
+// dark page.
+const PAPER: Color = Color(214, 230, 247)
+
 const MOST_MARKS: Int = 5000
 const MOST_CONTROLS: Int = 6
 
@@ -218,7 +222,10 @@ fun Knob(c: Control, chosen: State<Map<String, Int>>) {
 internal fun Sketch(source: String) {
     let chosen: State<Map<String, Int>> = state([:])
     let picture = draw(source, chosen.value)
-    Column(gap = 12.dp, modifier = Modifier.padding(18.dp) + Modifier.fill()) {
+    Column(
+        gap = 12.dp,
+        modifier = Modifier.fill() + Modifier.background(PAPER) + Modifier.padding(18.dp),
+    ) {
         Text(picture.title, style = Type.Title)
         if not picture.controls.isEmpty {
             Flow(gap = 14.dp) {

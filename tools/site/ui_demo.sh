@@ -63,8 +63,12 @@ fun main(): Result<Unit> {
     return Ok(())
 }
 END
-    # The page that holds the frame gives the code.
-    sed -i.bak 's/^import { start }/globalThis.dovyCode = String(parent.dovyCode ?? "");\n&/' "$root/site/ui-demo/sketch/index.html"
+    # The page that holds the frame gives the code. The program's address
+    # has its checksum, so that a browser never keeps the one before.
+    v=$(cksum < "$root/site/ui-demo/sketch/sketch.wasm" | cut -d' ' -f1)
+    sed -i.bak -e 's/^import { start }/globalThis.dovyCode = String(parent.dovyCode ?? "");\n&/' \
+        -e "s/sketch\.js/&?v=$v/" \
+        -e "s/await start()/await start({ source: new URL(\"sketch.wasm?v=$v\", location.href) })/" "$root/site/ui-demo/sketch/index.html"
     rm "$root/site/ui-demo/sketch/index.html.bak"
     ;;
 esac
