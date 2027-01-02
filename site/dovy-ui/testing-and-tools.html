@@ -127,7 +127,7 @@
 </table></div>
 <p>Both use the same finders, actions and expectations, the same as the application uses at run time (<a href="coming-from-flutter.html#acting-on-any-element">direct manipulation</a>). Both wait by themselves: there are no sleeps and nothing like Flutter's <code>pumpAndSettle</code>.</p>
 <h2 id="component-tests">Component tests</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 @Variants(theme = [Theme.Light, Theme.Dark], textScale = [1.0, 2.0])
 test "the counter cannot go below zero" {
@@ -140,7 +140,7 @@ test "the counter cannot go below zero" {
 }</code></pre></div>
 <p>Component tests render headlessly on the CPU rasterizer with bundled fonts and a fake clock. <code>@Variants</code> runs one test per platform, size class, theme, text size or locale, like Flutter's <code>TargetPlatformVariant</code>. For an exact animation test, <code>screen.advance(300.ms)</code> steps the clock frame by frame.</p>
 <h2 id="application-tests">Application tests</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 test "a new user signs up and sees the welcome screen" {
     let app = launch(fakes = [test.http])

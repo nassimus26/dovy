@@ -40,7 +40,7 @@ Flutter makes you plan, before building a widget, every way the program will eve
 | Open a menu or play an animation | Its controller, if its author exposed one | `handle.open()`, `handle.play()` |
 
 ```kotlin dovy preview
-import ui.*
+import dovy.ui.*
 
 @View
 fun Editor(doc: Document) {

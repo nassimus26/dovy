@@ -1,4 +1,4 @@
-import math
+import dovy.math
 import window
 
 window.title("My flower")
