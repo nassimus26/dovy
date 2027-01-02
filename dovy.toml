@@ -13,6 +13,7 @@ members = ["src/packages/*", "src/packages/drivers/*", "products/flow/*", "produ
 db-drivers = ["src/packages/drivers/*"]
 kafka = ["src/packages/kafka*"]
 ml-native = ["src/packages/xgboost", "src/packages/lightgbm", "src/packages/onnxruntime"]
+charts = ["src/packages/plotly"]
 keystores = ["src/packages/keystore-*"]
 db = ["products/db/*"]
 cache = ["products/cache/*"]

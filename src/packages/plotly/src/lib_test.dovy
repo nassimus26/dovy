@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Figures against the documents Plotly for Python 7.3 writes for the same
+// charts: places of a grid, second axes, rules, themes, and the page.
+
+import json.{JsonValue}
+
+fun at(v: JsonValue, path: String): String {
+    var x = v
+    for part in path.split(".") {
+        let next = if part.toInt() != null { x.at(part.toInt() ?? 0) } else { x.get(part) }
+        if next == null {
+            return "nothing at $part"
+        }
+        x = next
+    }
+    return x.show()
+}
+
+fun refusal(body: () -> Unit): String = match catchFailure(body) {
+    Ok(_)  -> "accepted"
+    Err(e) -> e.message
+}
+
+fun plain(): Figure = figure(theme = Theme.Plain)
+
+test "a figure is the document plotly.js draws" {
+    let fig = plain()
+        .add(
+            line(["a", "b"], [1, 2], name = "n").stroke(
+                color = "red",
+                width = 3,
+                dash = Dash.Dotted,
+            ),
+        )
+        .title("T").xaxis(title = "X").yaxis(scale = Scale.Log, range = (0.0, 2.0))
+    assert fig.document() == "{\"data\":[{\"type\":\"scatter\",\"name\":\"n\",\"mode\":\"lines\",\"x\":[\"a\",\"b\"],\"y\":[1,2],\"line\":{\"color\":\"red\",\"width\":3,\"dash\":\"dot\"}}],\"layout\":{\"template\":{},\"title\":{\"text\":\"T\"},\"xaxis\":{\"title\":{\"text\":\"X\"}},\"yaxis\":{\"type\":\"log\",\"range\":[0,2]}}}"
+}
+
+test "a number that is not finite is a gap" {
+    let zero = 0.0
+    assert at(line([1, 2, 3], [1.5, 0.0 / zero, 1.0 / zero]).toJson(), "y") == "[1.5,null,null]"
+}
+
+test "set reaches any attribute, and replaces what was there" {
+    let t = trace("scatter").set("marker.line.width", 2).set("marker.line.color", "red").set("marker.line.width", 4)
+    assert t.toJson().show() == "{\"type\":\"scatter\",\"marker\":{\"line\":{\"width\":4,\"color\":\"red\"}}}"
+    assert refusal({ -> _ = trace("bar").set("marker..color", 1) }).contains("not the path")
+}
+
+test "a grid has the places of make_subplots" {
+    let fig = subplots(2, 2, titles = ["a", "b", "c", "d"])
+        .add(bar(["x"], [1]), row = 1, col = 1)
+        .add(pie(["x"], [1]), row = 1, col = 2)
+        .add(surface([[1, 2], [3, 4]]), row = 2, col = 1)
+        .add(line([1], [1]), row = 2, col = 2)
+    let d = fig.toJson()
+    assert at(d, "layout.xaxis.domain") == "[0,0.45]"
+    assert at(d, "layout.yaxis.domain") == "[0.625,1]"
+    assert at(d, "data.1.domain") == "{\"x\":[0.55,1],\"y\":[0.625,1]}"
+    assert at(d, "data.2.scene") == "\"scene3\""
+    assert at(d, "layout.scene3.domain.y") == "[0,0.375]"
+    assert at(d, "data.3.xaxis") == "\"x4\""
+    assert at(d, "data.3.yaxis") == "\"y4\""
+    assert at(d, "layout.xaxis4.anchor") == "\"y4\""
+    assert at(d, "layout.annotations.2.y") == "0.375"
+}
+
+test "shared axes zoom together" {
+    let d = subplots(2, 2, sharedX = true, sharedY = true).toJson()
+    assert at(d, "layout.xaxis.matches") == "\"x3\""
+    assert at(d, "layout.xaxis.showticklabels") == "false"
+    assert at(d, "layout.xaxis3.matches") == "nothing at matches"
+    assert at(d, "layout.yaxis4.matches") == "\"y3\""
+    assert at(d, "layout.yaxis.domain") == "[0.575,1]"
+}
+
+test "prices have no slider over the next row, unless it is asked for" {
+    fun prices(): Trace = candlestick(["2027-01-01"], [1], [3], [0], [2])
+    assert at(plain().add(prices()).toJson(), "layout.xaxis") == "nothing at xaxis"
+    assert at(subplots(2, 1).add(prices()).toJson(), "layout.xaxis.rangeslider.visible") == "false"
+    assert at(subplots(2, 1).set("xaxis.rangeslider.visible", true).add(prices()).toJson(), "layout.xaxis.rangeslider.visible") == "true"
+}
+
+test "a second y axis lies over the first" {
+    let d = plain().add(bar([1], [2])).add(line([1], [200]), secondary = true).yaxis(title = "right", secondary = true).toJson()
+    assert at(d, "data.0.yaxis") == "nothing at yaxis"
+    assert at(d, "data.1.yaxis") == "\"y2\""
+    assert at(d, "layout.yaxis2.overlaying") == "\"y\""
+    assert at(d, "layout.yaxis2.side") == "\"right\""
+    assert at(d, "layout.yaxis2.title.text") == "\"right\""
+}
+
+test "rules and notes are kept in order" {
+    let d = plain().hline(3.0).vline(1.0, color = "red").annotate("here", 1, 2).toJson()
+    assert at(d, "layout.shapes.0.xref") == "\"x domain\""
+    assert at(d, "layout.shapes.0.y1") == "3"
+    assert at(d, "layout.shapes.1.yref") == "\"y domain\""
+    assert at(d, "layout.shapes.1.line.color") == "\"red\""
+    assert at(d, "layout.annotations.0.text") == "\"here\""
+}
+
+test "a figure keeps a copy of a chart" {
+    let t = bar(["a"], [1], name = "before")
+    let fig = plain().add(t)
+    _ = t.set("name", "after")
+    assert at(fig.toJson(), "data.0.name") == "\"before\""
+}
+
+test "what cannot be drawn is refused with the reason" {
+    assert refusal({ -> _ = line([1, 2], [1]) }).contains("`x` has 2 items and `y` has 1")
+    assert refusal({ -> _ = plain().add(bar([1], [1]), row = 2) }).contains("outside a figure of 1 by 1")
+    assert refusal({ -> _ = plain().add(bar([1], [1])).add(pie(["a"], [1])) }).contains("drawn on x and y axes")
+    assert refusal({ -> _ = plain().add(pie(["a"], [1]), secondary = true) }).contains("has no y axis")
+    assert refusal({ -> _ = sankey(["a"], [(0, 1, 1.0)]) }).contains("there are 1 nodes")
+}
+
+test "no text of the data ends the script or opens a tag" {
+    let page = plain().add(bar(["</script><script>alert(1)</script>"], [1])).title("<b>&</b>").html()
+    assert not page.contains("<script>alert")
+    assert page.contains("\\u003c/script>")
+    assert page.contains("<title>&lt;b&gt;&amp;&lt;/b&gt;</title>")
+}
+
+test "plotly.js comes from where the page says" {
+    let fig = plain().add(bar([1], [1]))
+    assert fig.html().contains("https://cdn.plot.ly/plotly-$PLOTLYJS_VERSION.min.js")
+    assert fig.html().contains("s.integrity = \"sha256-")
+    assert fig.html(Script.Url("/js/plotly.js")).contains("s.src = \"/js/plotly.js\"")
+    assert not fig.html(Script.Url("/js/plotly.js")).contains("integrity")
+    assert not fig.fragment(Script.Loaded).contains("s.src")
+    assert fig.fragment(Script.Inline("var a = '</script>'")).contains("<script>var a = '<\\/script>'</script>")
+    assert not fig.fragment().contains("<html>")
+    assert script("/nowhere/plotly.min.js").ok() == null
+}
+
+test "two figures of a page have their own places" {
+    let fig = plain().add(bar([1], [1]))
+    assert fig.fragment() != fig.fragment()
+}
+
+test "the themes have Plotly's colours" {
+    assert at(figure().toJson(), "layout.template.layout.plot_bgcolor") == "\"#E5ECF6\""
+    assert at(figure(theme = Theme.Dark).toJson(), "layout.template.layout.font.color") == "\"#f2f5fa\""
+    assert at(figure(theme = Theme.White).toJson(), "layout.template.layout.xaxis.gridcolor") == "\"#EBF0F8\""
+}

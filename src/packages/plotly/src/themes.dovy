@@ -1,0 +1,267 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The looks of Plotly for Python: its templates `plotly`, `plotly_white` and
+// `plotly_dark`, made from the few colours in which they differ.
+
+import json
+import json.{JsonMember, JsonValue}
+
+// How a figure looks where its charts say nothing.
+pub enum Theme {
+    // A light blue background with white lines, Plotly's own.
+    Plotly
+    White
+    Dark
+    // plotly.js's defaults.
+    Plain
+}
+
+value Colours(
+    pub font: String,
+    pub paper: String,
+    pub plot: String,
+    pub grid: String,
+    pub line: String,
+    pub zero: String,
+    pub polar: String,
+    pub sceneGrid: String,
+    pub sceneLine: String,
+    pub sceneZero: String,
+    pub ternaryGrid: String,
+    pub ternaryLine: String,
+    pub subunit: String,
+    pub cells: String,
+    pub header: String,
+    pub map: String,
+)
+
+const DARK_PAPER: String = "rgb(17,17,17)"
+
+internal fun themeOf(theme: Theme): JsonValue = match theme {
+    Theme.Plain  -> JsonValue.Object([])
+    Theme.Plotly -> template(
+        Colours(
+            "#2a3f5f",
+            "white",
+            "#E5ECF6",
+            "white",
+            "white",
+            "white",
+            "white",
+            "white",
+            "white",
+            "white",
+            "white",
+            "white",
+            "white",
+            "#EBF0F8",
+            "#C8D4E3",
+            "light",
+        ),
+    )
+    Theme.White  -> template(
+        Colours(
+            "#2a3f5f",
+            "white",
+            "white",
+            "#EBF0F8",
+            "#EBF0F8",
+            "#EBF0F8",
+            "#EBF0F8",
+            "#DFE8F3",
+            "#EBF0F8",
+            "#EBF0F8",
+            "#DFE8F3",
+            "#A2B1C6",
+            "#C8D4E3",
+            "#EBF0F8",
+            "#C8D4E3",
+            "light",
+        ),
+    )
+    Theme.Dark   -> template(
+        Colours(
+            "#f2f5fa",
+            DARK_PAPER,
+            DARK_PAPER,
+            "#283442",
+            "#506784",
+            "#283442",
+            "#506784",
+            "#506784",
+            "#506784",
+            "#C8D4E3",
+            "#506784",
+            "#506784",
+            "#506784",
+            "#506784",
+            "#2a3f5f",
+            "dark",
+        ),
+    )
+}
+
+const COLORWAY = [
+    "#636efa",
+    "#EF553B",
+    "#00cc96",
+    "#ab63fa",
+    "#FFA15A",
+    "#19d3f3",
+    "#FF6692",
+    "#B6E880",
+    "#FF97FF",
+    "#FECB52",
+]
+const PLASMA = [
+    "#0d0887",
+    "#46039f",
+    "#7201a8",
+    "#9c179e",
+    "#bd3786",
+    "#d8576b",
+    "#ed7953",
+    "#fb9f3a",
+    "#fdca26",
+    "#f0f921",
+]
+const DIVERGING = [
+    "#8e0152",
+    "#c51b7d",
+    "#de77ae",
+    "#f1b6da",
+    "#fde0ef",
+    "#f7f7f7",
+    "#e6f5d0",
+    "#b8e186",
+    "#7fbc41",
+    "#4d9221",
+    "#276419",
+]
+
+fun template(c: Colours): JsonValue = JsonValue.Object([
+    JsonMember("data", chartsOf(c)),
+    JsonMember("layout", layoutOf(c)),
+])
+
+fun layoutOf(c: Colours): JsonValue {
+    let flat = ruled(c.grid, c.line, [
+        ("zerolinecolor", text(c.zero)),
+        ("zerolinewidth", json.toJson(2)),
+        ("automargin", json.toJson(true)),
+        ("title.standoff", json.toJson(15)),
+    ])
+    return filled([
+        ("autotypenumbers", text("strict")),
+        ("colorway", json.toJson(COLORWAY)),
+        ("font.color", text(c.font)),
+        ("hovermode", text("closest")),
+        ("hoverlabel.align", text("left")),
+        ("paper_bgcolor", text(c.paper)),
+        ("plot_bgcolor", text(c.plot)),
+        ("title.x", json.toJson(0.05)),
+        ("colorscale.sequential", steps(PLASMA)),
+        ("colorscale.sequentialminus", steps(PLASMA)),
+        ("colorscale.diverging", steps(DIVERGING)),
+        ("coloraxis.colorbar", colorbar()),
+        ("xaxis", flat),
+        ("yaxis", flat),
+        ("shapedefaults.line.color", text(c.font)),
+        ("annotationdefaults.arrowcolor", text(c.font)),
+        ("annotationdefaults.arrowhead", json.toJson(0)),
+        ("annotationdefaults.arrowwidth", json.toJson(1)),
+    ], over = areasOf(c))
+}
+
+// The scenes, circles, triangles and maps.
+fun areasOf(c: Colours): JsonValue {
+    let solid = ruled(c.sceneGrid, c.sceneLine, [
+        ("backgroundcolor", text(c.plot)),
+        ("showbackground", json.toJson(true)),
+        ("zerolinecolor", text(c.sceneZero)),
+        ("gridwidth", json.toJson(2)),
+    ])
+    let round = ruled(c.polar, c.polar)
+    let ternary = ruled(c.ternaryGrid, c.ternaryLine)
+    return filled([
+        ("scene.xaxis", solid),
+        ("scene.yaxis", solid),
+        ("scene.zaxis", solid),
+        ("polar.bgcolor", text(c.plot)),
+        ("polar.angularaxis", round),
+        ("polar.radialaxis", round),
+        ("ternary.bgcolor", text(c.plot)),
+        ("ternary.aaxis", ternary),
+        ("ternary.baxis", ternary),
+        ("ternary.caxis", ternary),
+        ("geo.bgcolor", text(c.paper)),
+        ("geo.landcolor", text(c.plot)),
+        ("geo.subunitcolor", text(c.subunit)),
+        ("geo.lakecolor", text(c.paper)),
+        ("geo.showland", json.toJson(true)),
+        ("geo.showlakes", json.toJson(true)),
+        ("map.style", text(c.map)),
+    ])
+}
+
+// What each kind of chart takes from the theme.
+fun chartsOf(c: Colours): JsonValue {
+    var kinds: List<JsonMember> = []
+    for kind in ["heatmap", "contour", "histogram2d", "histogram2dcontour", "surface"] {
+        kinds.add(chartOf(kind, [("colorbar", colorbar()), ("colorscale", steps(PLASMA))]))
+    }
+    for kind in ["choropleth", "mesh3d"] {
+        kinds.add(chartOf(kind, [("colorbar", colorbar())]))
+    }
+    for kind in ["scattergeo", "scatterpolar", "scattermap", "scatterternary"] {
+        kinds.add(chartOf(kind, [("marker.colorbar", colorbar())]))
+    }
+    kinds.add(
+        chartOf("scatter3d", [("line.colorbar", colorbar()), ("marker.colorbar", colorbar())]),
+    )
+    let pattern = filled(
+        [("fillmode", text("overlay")), ("size", json.toJson(10)), ("solidity", json.toJson(0.2))],
+    )
+    let edge = filled([("color", text(c.plot)), ("width", json.toJson(0.5))])
+    kinds.add(chartOf("histogram", [("marker.pattern", pattern)]))
+    kinds.add(chartOf("barpolar", [("marker.line", edge), ("marker.pattern", pattern)]))
+    kinds.add(chartOf("bar", [
+        ("error_x.color", text(c.font)),
+        ("error_y.color", text(c.font)),
+        ("marker.line", edge),
+        ("marker.pattern", pattern),
+    ]))
+    kinds.add(chartOf("table", [
+        ("cells.fill.color", text(c.cells)),
+        ("cells.line.color", text(c.paper)),
+        ("header.fill.color", text(c.header)),
+        ("header.line.color", text(c.paper)),
+    ]))
+    kinds.add(chartOf("pie", [("automargin", json.toJson(true))]))
+    return JsonValue.Object(kinds)
+}
+
+fun chartOf(kind: String, attributes: List<(String, JsonValue)>): JsonMember =
+    JsonMember(kind, JsonValue.Array([filled(attributes, over = filled([("type", text(kind))]))]))
+
+fun text(s: String): JsonValue = JsonValue.Str(s)
+
+fun colorbar(): JsonValue = filled([("outlinewidth", json.toJson(0)), ("ticks", text(""))])
+
+fun ruled(grid: String, line: String, more: List<(String, JsonValue)> = []): JsonValue =
+    filled(
+        more,
+        over = filled([("gridcolor", text(grid)), ("linecolor", text(line)), ("ticks", text(""))]),
+    )
+
+// Colours at equal steps from 0 to 1.
+fun steps(colours: List<String>): JsonValue {
+    var out: List<JsonValue> = []
+    for i in 0..<colours.count {
+        out.add(
+            JsonValue.Array([JsonValue.Number(f64(i) / f64(colours.count - 1)), text(colours[i])]),
+        )
+    }
+    return JsonValue.Array(out)
+}
