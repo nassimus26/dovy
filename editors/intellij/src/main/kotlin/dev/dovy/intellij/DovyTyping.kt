@@ -10,6 +10,7 @@ import com.intellij.codeInsight.editorActions.enter.EnterHandlerDelegate
 import com.intellij.codeInsight.editorActions.enter.EnterHandlerDelegateAdapter
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.EditorModificationUtil
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Ref
@@ -66,7 +67,13 @@ class DovyTypedHandler : TypedHandlerDelegate() {
             val (opened, closed) = depths(text, at, open, c)
             CodeInsightSettings.getInstance().AUTOINSERT_PAIR_BRACKET && opened <= closed
         }
-        if (!over) return Result.CONTINUE
+        if (!over) {
+            if (open == c) return Result.CONTINUE
+            // Written here: the platform's own handling of a closing bracket
+            // asks the TextMate brace matcher for what it does not have, and fails.
+            EditorModificationUtil.insertStringAtCaret(editor, c.toString())
+            return Result.STOP
+        }
         editor.caretModel.moveToOffset(at + 1)
         return Result.STOP
     }
