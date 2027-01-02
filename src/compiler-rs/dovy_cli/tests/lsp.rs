@@ -2260,7 +2260,7 @@ fn completion_imports_documents_and_fills_in() {
     // What no import brings yet comes with its import, after what is here.
     let l = offered("let disc = Dis");
     let disc = named(&l, "Disc");
-    assert_eq!((&disc["detail"], &disc["sortText"]), (&json!("import shapes.Disc"), &json!("~Disc")));
+    assert_eq!((&disc["detail"], &disc["sortText"]), (&json!("import shapes.Disc"), &json!("2")));
     assert_eq!(disc["documentation"]["value"], "A disc of some radius.");
     let text = edited(TYPED, &additional(disc));
     assert!(text.starts_with("import dovy.math.{PI}\nimport shapes.Disc\n\nenum Mood"), "{text}");

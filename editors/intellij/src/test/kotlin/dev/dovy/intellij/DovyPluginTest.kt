@@ -163,6 +163,46 @@ class DovyPluginTest : BasePlatformTestCase() {
         assertEquals("//fun main() {}\n", myFixture.editor.document.text)
     }
 
+    /** [keys] typed where `|` is: what the text is then, with `|` at the caret. */
+    private fun typed(before: String, keys: String): String {
+        myFixture.configureByText("main.dovy", before.replace("|", "<caret>"))
+        for (k in keys) if (k == '\b') myFixture.performEditorAction(IdeActions.ACTION_EDITOR_BACKSPACE) else myFixture.type(k)
+        val at = myFixture.editor.caretModel.offset
+        return myFixture.editor.document.text.let { it.substring(0, at) + "|" + it.substring(at) }
+    }
+
+    fun testBracketsAndQuotesAreClosed() {
+        assertEquals("print(|)", typed("print|", "("))
+        assertEquals("print(halve(4))|", typed("|", "print(halve(4))"))
+        assertEquals("print(f(1)|)", typed("print(f(1|)", ")"))
+        assertEquals("print(\"a\")|", typed("print|", "(\"a\")"))
+        assertEquals("let t = \"\"\"|", typed("let t = |", "\"\"\""))
+        assertEquals("let c = 'a'|", typed("let c = |", "'a'"))
+        assertEquals("let xs = [1, 2]|", typed("let xs = |", "[1, 2]"))
+        // In front of a word, in a comment and in a string, nothing is added.
+        assertEquals("(|sum", typed("|sum", "("))
+        assertEquals("// it's (|", typed("// it|", "'s ("))
+        assertEquals("let t = \"it's (|\"", typed("let t = \"it|\"", "'s ("))
+        assertEquals("let t = \"a ${'$'}{b}|\"", typed("let t = \"a |\"", "${'$'}{b}"))
+        // One that the line has already is not added again.
+        assertEquals("f(|)", typed("f|)", "("))
+    }
+
+    fun testBackspaceRemovesBothOfAPair() {
+        assertEquals("print|", typed("print|", "(\b"))
+        assertEquals("let t = |", typed("let t = |", "\"\b"))
+        assertEquals("f|a)", typed("f(|a)", "\b"))
+    }
+
+    fun testEnterKeepsTheShape() {
+        assertEquals("fun f() {\n    |\n}", typed("fun f() |", "{\n"))
+        assertEquals("    f(\n        |\n    )", typed("    f|", "(\n"))
+        assertEquals("fun f() {\n    |let a = 1\n}", typed("fun f() {| let a = 1\n}", "\n"))
+        assertEquals("    let a = 1\n    |", typed("    let a = 1|", "\n"))
+        assertEquals("    /// One.\n    /// |\n    fun f() {}", typed("    /// One.|\n    fun f() {}", "\n"))
+        assertEquals("let t = \"{\"\n|", typed("let t = \"{\"|", "\n"))
+    }
+
     fun testRunGutterOnMainAndTests() {
         val file = myFixture.configureByText("main.dovy", source)
         val main = file.findElementAt(source.indexOf("main"))!!
