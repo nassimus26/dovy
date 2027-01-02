@@ -3700,11 +3700,13 @@ parquet/snappyDecode	pub fun snappyDecode ( block : Bytes ) : Result < Bytes , P
 parquet/snappyEncode	pub fun snappyEncode ( data : Bytes ) : Bytes
 parquet/table	pub fun table < T > ( items : List < T > ) : Table
 parquet/write	pub fun write ( table : Table , compression : Compression = Compression . Snappy , rowGroupRows : Int = 65536 ) : Bytes
+perf/AllocationSite	pub value AllocationSite ( pub place : String , pub blocks : Int , pub bytes : Int )
 perf/Costs	pub value Costs ( pub allocatedBlocks : Int = 0 , pub allocatedBytes : Int = 0 , pub freedBlocks : Int = 0 , pub freedBytes : Int = 0 , pub lockWaits : Int = 0 , pub lockWaitTime : Duration = Duration ( 0 ) , pub conditionWaits : Int = 0 , pub cycleRuns : Int = 0 , pub cycleTime : Duration = Duration ( 0 ) , pub fibersStarted : Int = 0 , pub fibersFinished : Int = 0 , )
 perf/Costs.fibers	pub get fibers : Int
 perf/Costs.liveBlocks	pub get liveBlocks : Int
 perf/Costs.liveBytes	pub get liveBytes : Int
 perf/Costs.since	pub fun since ( earlier : Costs ) : Costs
+perf/HotFunction	pub value HotFunction ( pub name : String , pub samples : Int , pub share : f64 )
 perf/Measurement	pub value Measurement ( pub runs : Int , pub times : List < Duration > , pub costs : Costs , )
 perf/Measurement.allocatedBytesPerRun	pub get allocatedBytesPerRun : Int
 perf/Measurement.allocationsPerRun	pub get allocationsPerRun : Int
@@ -3722,8 +3724,16 @@ perf/Measurement.percentile	pub fun percentile ( p : f64 ) : Duration
 perf/Measurement.spread	pub get spread : Duration
 perf/Measurement.summary	pub fun summary ( ) : String
 perf/MemoryDelta	pub value MemoryDelta ( pub liveBlocks : Int , pub liveBytes : Int , pub fibers : Int , pub allocatedBlocks : Int , pub allocatedBytes : Int , )
+perf/Recording	pub value Recording ( let cpu : String = " " , let memory : String = " " , let locks : String = " " , )
+perf/Recording.allocations	pub fun allocations ( n : Int = 10 ) : List < AllocationSite >
+perf/Recording.hottest	pub fun hottest ( n : Int = 10 ) : List < HotFunction >
+perf/Recording.samples	pub get samples : Int
+perf/Recording.save	pub fun save ( path : String ) : Result < List < String > , fs . IoError >
+perf/Recording.share	pub fun share ( name : String ) : f64
+perf/Recording.waits	pub fun waits ( n : Int = 10 ) : List < WaitSite >
 perf/Subject<()->T>.allocatesAtMost	pub fun allocatesAtMost ( limit : ByteSize ) : Subject < T >
 perf/Subject<()->T>.allocatesNothing	pub fun allocatesNothing ( ) : Subject < T >
+perf/WaitSite	pub value WaitSite ( pub place : String , pub kind : String , pub count : Int , pub time : Duration )
 perf/assertFasterThan	pub fun assertFasterThan ( other : Measurement , m : Measurement , by : f64 = 0.0 )
 perf/assertMaxAllocations	pub fun assertMaxAllocations < T > ( n : Int , body : ( ) -> T ) : T
 perf/assertNoAllocation	pub fun assertNoAllocation < T > ( body : ( ) -> T ) : T
@@ -3732,9 +3742,11 @@ perf/consume	@ NoInline pub fun consume < T > ( value : T )
 perf/costOf	pub fun costOf < T > ( body : ( ) -> T ) : Costs
 perf/isRelease	pub fun isRelease ( ) : Bool
 perf/measure	pub fun measure < T > ( label : String = " " , runs : Int = 100 , warmup : Int = 10 , body : ( ) -> T ) : Measurement
+perf/measureEach	pub fun measureEach < S , T > ( setup : ( ) -> S , label : String = " " , runs : Int = 100 , warmup : Int = 10 , cleanup : ( S ) -> Unit = { _ -> Unit } , body : ( S ) -> T , ) : Measurement
 perf/measureFibers	pub fun measureFibers < T > ( fibers : Int , runs : Int = 1000 , label : String = " " , warmup : Int = 10 , body : shared ( ) -> T , ) : Measurement
 perf/measureFor	pub fun measureFor < T > ( time : Duration , label : String = " " , warmup : Duration = 200ms , samples : Int = 100 , body : ( ) -> T , ) : Measurement
 perf/memoryDelta	pub fun memoryDelta < T > ( body : ( ) -> T ) : MemoryDelta
+perf/profile	pub fun profile < T > ( cpu : Bool = true , memory : Bool = false , locks : Bool = false , body : ( ) -> T ) : Recording
 perf/reportTo	pub fun reportTo ( on : Bool )
 proto/decode	pub fun decode < T > ( data : Bytes ) : Result < T , ProtoError >
 proto/encode	pub fun encode < T > ( x : T ) : Bytes

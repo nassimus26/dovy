@@ -33,6 +33,8 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
     pub var table: Bool = false
     // A `bench` block (19.11), which only `dovy bench` runs.
     pub var bench: Bool = false
+    // `@Profile(cpu = true)`: what is recorded of it (19.14).
+    pub var profile: TestProfile? = null
     // The parameters of a `bench` block, each with its values (19.14).
     pub var params: List<BenchParam> = []
     // The `K` of the block's function, and what the runner calls it with.
@@ -76,6 +78,7 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
             t.tags = tags
             t.table = table
             t.bench = bench
+            t.profile = profile
             t.func = func
             t.args = args.join(", ")
             t.of = of
@@ -85,6 +88,9 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
         return out
     }
 }
+
+// What a test is recorded with: the processor's time, allocations, waits.
+pub value TestProfile(pub cpu: Bool, pub memory: Bool, pub locks: Bool)
 
 // `{ size: Int -> ... }` with `@Param("size", [100, 10_000])`: each value as
 // the source has it, and as names show it.
@@ -184,12 +190,17 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
             } else {
                 t.problems.add(Problem(file, tree.starts[args[0]], tree.ends[args[0]], "`@Timeout` takes a duration, such as `@Timeout(5s)`"))
             }
+        } else if which == "Profile" {
+            t.profile = profileOf(tree, list)
+            if t.profile == null {
+                t.problems.add(Problem(file, tree.starts[a], tree.ends[a], "`@Profile` says what to record: `@Profile(cpu = true, memory = true)`, or `locks = true`"))
+            }
         } else if which == "Param" and bench {
             readValues(t, tree, a, args)
         } else if which == "Param" {
             t.problems.add(Problem(file, tree.starts[a], tree.ends[a], "`@Param` is for `bench` blocks: a test of several values is a table, `test \"...\" for row in rows`"))
         } else {
-            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Softly" then "`@Softly` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
+            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Softly" then "`@Softly` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Profile`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
             t.problems.add(Problem(file, tree.starts[a], tree.ends[a], message))
         }
     }
@@ -200,6 +211,42 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
         }
     }
     return t
+}
+
+// The arguments of `@Profile`, in `list`; the processor's time without any.
+fun profileOf(tree: Tree, list: Int): TestProfile? {
+    var args: List<Int> = []
+    if list >= 0 {
+        for n in tree.nodes(list) {
+            if tree.kinds[n] == Kind.ARG {
+                args.add(n)
+            }
+        }
+    }
+    var cpu = args.isEmpty
+    var memory = false
+    var locks = false
+    for arg in args {
+        let name = tree.child(arg, Kind.NAME)
+        if name < 0 {
+            return null
+        }
+        var value = ""
+        for n in tree.nodes(arg) {
+            value = tree.textOf(n).trim()
+        }
+        if value != "true" and value != "false" {
+            return null
+        }
+        let on = value == "true"
+        match tree.textOf(name).trim() {
+            "cpu"    -> { cpu = on }
+            "memory" -> { memory = on }
+            "locks"  -> { locks = on }
+            _        -> return null
+        }
+    }
+    return if cpu or memory or locks then TestProfile(cpu, memory, locks) else null
 }
 
 // What a benchmark's parameter may be: its values are written out.

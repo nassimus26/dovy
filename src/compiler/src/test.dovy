@@ -17,7 +17,7 @@
 
 import driver.{loadUnit, shownOf, workspaceMembers, settleWorkspace, removeTree, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, targetArch, toolchainFor, layoutOf, blankSeparated}
 import fs
-import hir.{testsKept, testFnName, TestDecl}
+import hir.{testsKept, testFnName, TestDecl, TestProfile}
 import os
 import syntax.{parse, Tree, Kind}
 
@@ -55,6 +55,11 @@ class TestRequest {
     internal var watch = false
     // `dovyc bench`: the `bench` blocks run instead of the tests (19.11).
     internal var bench = false
+    // `--cpu-profile`: where each test spends the processor's time (19.14).
+    internal var cpuProfile = false
+    // `--forks N`: in how many processes each benchmark runs, 0 for one
+    // that runs all.
+    internal var forks = 0
     // What it saves and compares with (19.14).
     internal var against = Against()
     // An option that is not there yet, which stops the run.
@@ -99,6 +104,8 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
             r.updateSnapshots = true
         } else if a == "--watch" {
             r.watch = true
+        } else if a == "--cpu-profile" {
+            r.cpuProfile = true
         } else if a == "--race" {
             // The number of schedules is optional: 20 without one.
             let n = value.toInt(10)
@@ -164,6 +171,13 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
     if r.watch and r.noRun {
         return Err("`--watch` cannot be used with `--no-run`")
     }
+    if r.cpuProfile {
+        for (given, name) in [(r.noRun, "--no-run"), (race, "--race"), (r.seeds.count > 0, "--schedule")] {
+            if given {
+                return Err("`--cpu-profile` cannot be used with `$name`")
+            }
+        }
+    }
     if r.devices != null {
         for (given, name) in [(r.noRun, "--no-run"), (r.watch, "--watch"), (r.doc, "--doc"), (r.coverage, "--coverage"), (r.coverageMin != null, "--coverage-min")] {
             if given {
@@ -182,6 +196,7 @@ internal fun benchCommand(args: List<String>): Int {
     var rest: List<String> = []
     var dev = false
     let against = Against()
+    var forks = 0
     var i = 0
     while i < args.count {
         let a = args[i]
@@ -189,7 +204,7 @@ internal fun benchCommand(args: List<String>): Int {
             dev = true
         } else if a == "--check" {
             against.check = true
-        } else if a == "--save" or a == "--compare" or a == "--regress" {
+        } else if a == "--save" or a == "--compare" or a == "--regress" or a == "--forks" {
             if i + 1 >= args.count {
                 printError("error: `$a` needs a value")
                 return 2
@@ -199,6 +214,12 @@ internal fun benchCommand(args: List<String>): Int {
                 against.save = args[i]
             } else if a == "--compare" {
                 against.compare = args[i]
+            } else if a == "--forks" {
+                forks = args[i].toInt(10) ?? 0
+                if forks < 1 or forks > 1000 {
+                    printError("error: `--forks` takes a number of processes from 1 to 1000, not `${args[i]}`")
+                    return 2
+                }
             } else {
                 against.regress = args[i]
             }
@@ -216,6 +237,7 @@ internal fun benchCommand(args: List<String>): Int {
     }
     request.bench = true
     request.against = against
+    request.forks = forks
     request.jobs = 1
     request.release = not dev
     match runTests(request, ".") {
@@ -490,6 +512,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     }
     let how = fetching(request.offline, request.target)
     how.profile = "dev"
+    how.perf = args.bench or args.cpuProfile
     let unit = loadUnit(dir, request.std, true, how)?
     times.mark("load")
     if unit.root == "" {
@@ -499,7 +522,32 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     let cross = unit.target != os.target()
     let through = if args.noRun or not cross then [] else runnerProgram(unit)?
     let root = unit.root
-    let before = if args.bench { args.against.ready(root)? } else { null }
+    let forks = if args.forks > 0 then args.forks else unit.benchForks
+    if args.against.regress == null {
+        args.against.regress = unit.benchRegress
+    }
+    var before: String? = null
+    if args.bench {
+        var again = ["bench"]
+        let only = args.filter
+        if only != null {
+            again.add(only)
+        }
+        if not args.release {
+            again.add("--dev")
+        }
+        if args.offline {
+            again.add("--offline")
+        }
+        if forks > 0 {
+            again.add("--forks")
+            again.add("$forks")
+        }
+        for a in args.build {
+            again.add(a)
+        }
+        before = args.against.ready(root, again)?
+    }
     // The examples in the documentation of the project's own files are
     // tests too (18.6): one generated file for each file that has some,
     // with the name and the path of its source, so that a failure and an
@@ -610,8 +658,16 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         }
     }
 
+    // Another target's runner, objects and reports have a directory of
+    // their own, `target/test/NAME`.
+    var outDir = fs.join(fs.join(root, "target"), "test")
+    if cross {
+        outDir = fs.join(outDir, targetName(unit.target))
+    }
+    let profiles = testProfiles(tests, toRun, args, outDir)
+
     // The test view, with the runner.
-    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places, unit.compared, unit.testTimeout), if unit.files.count > 0 then unit.files[0].package else "")
+    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places, unit.compared, unit.testTimeout, profiles), if unit.files.count > 0 then unit.files[0].package else "")
     runner.display = "<test runner>"
     runner.generated = true
     unit.files.add(runner)
@@ -626,12 +682,6 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         for o in own {
             view.cover[o] = true
         }
-    }
-    // Another target's runner, objects and reports have a directory of
-    // their own, `target/test/NAME`.
-    var outDir = fs.join(fs.join(root, "target"), "test")
-    if cross {
-        outDir = fs.join(outDir, targetName(unit.target))
     }
     let _ = fs.createDir(outDir, parents = true)
     // The optimized runner and its objects go beside the dev ones; the
@@ -690,12 +740,15 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         for t in tests {
             limits.add(if t.timeout >= 0 then t.timeout else unit.testTimeout)
         }
-        let watched = TestRun(limits, unit.testGrace, through.isEmpty, not args.failFast, { text ->
+        for p in profiles.values {
+            p.clear()?
+        }
+        let each = { text: String ->
             if tree != null {
                 tree.line(text)
             }
-        })
-        watched.run(toRun, { turn, done ->
+        }
+        let start: (Int, String) -> Result<os.Process, String> = { turn, done ->
             var env = given
             let _ = fs.remove(keysOf(turn))
             if coverage {
@@ -709,7 +762,12 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
                 Ok(p)  -> Ok(p)
                 Err(e) -> Err(if through.isEmpty then "cannot run $exe: ${e.message}" else "cannot run ${through[0]}, which runs the tests built for another target: ${e.message}")
             }
-        })?
+        }
+        let run = { -> TestRun(limits, unit.testGrace, through.isEmpty, not args.failFast, each) }
+        let watched = if args.bench and forks > 0 then forkedRuns(toRun, forks, run, start)? else run()
+        if not args.bench or forks == 0 {
+            watched.run(toRun, start)?
+        }
         let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
         let stdout = watched.stdout.build()
         let results = readResults(stdout)
@@ -749,6 +807,10 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
             for line in r.message.lines() {
                 printError("  $line")
             }
+            let recorded = profiles[r.k]
+            if recorded != null and fs.exists(recorded.path) {
+                printError("  profile: ${nearTo(recorded.path, root)}")
+            }
         }
         // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
         // of a run goes on a slow machine.
@@ -782,6 +844,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
                 print(table.__slice(0, table.byteCount - 1))
             }
         }
+        reportProfiles(profiles, tests, root)
         // Tests and benchmarks are counted apart: the others are not filtered out.
         var kind = 0
         for t in tests {
@@ -902,7 +965,7 @@ fun driverLoads(_file: String): Bool = false
 fun shown(f: SourceFile): String = shownOf(f)
 
 // How a program ended, as Rust's `ExitStatus` shows it.
-fun statusOf(status: Int): String {
+internal fun statusOf(status: Int): String {
     if status >= 0 {
         return "exit status: $status"
     }
@@ -1054,10 +1117,10 @@ fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("
 
 // The runner's source: `__outcome_K` for each test, and `__main`, which
 // starts the tests in waves.
-fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>, compared: String, timeout: Int): String {
+fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>, compared: String, timeout: Int, profiles: Map<Int, Profiled>): String {
     let s = StringBuilder()
     // A benchmark's `measure` reports to the runner (`perf.reportTo`).
-    if bench {
+    if bench or not profiles.isEmpty {
         s.append("import perf\n\n")
     }
     s.append(RUNNER_HEAD)
@@ -1080,14 +1143,19 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
         if compared != "" {
             call = "__comparedAs($compared, { $call })"
         }
+        let recorded = profiles[k]
+        if recorded != null {
+            let p = recorded.what
+            call = "perf.__profiled(${quotedText(recorded.path)}, ${p.cpu}, ${p.memory}, ${p.locks}, { $call })"
+        }
         s.append("\nfun __outcome_$k(): String {\n    match $call {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
     }
     // Waves: parallel tests in groups of `jobs`, then each `@Serial` one
-    // alone.
+    // alone, and each one recorded: a recording is of the whole program.
     var waves: List<List<Int>> = []
     var wave: List<Int> = []
     for k in toRun {
-        if not tests[k].serial {
+        if not tests[k].serial and profiles[k] == null {
             wave.add(k)
             if wave.count == jobs {
                 waves.add(wave)
@@ -1099,7 +1167,7 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
         waves.add(wave)
     }
     for k in toRun {
-        if tests[k].serial {
+        if tests[k].serial or profiles[k] != null {
             waves.add([k])
         }
     }
@@ -1115,7 +1183,7 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
         for k in waves[w] {
             let limit = if tests[k].timeout >= 0 then tests[k].timeout else timeout
             if bench {
-                s.append("    print(\"\\u{1}bench $k\")\n")
+                s.append("    if not __done.contains(\"$k\") {\n        print(\"\\u{1}bench $k\")\n    }\n")
             }
             if seeds.count == 0 {
                 s.append("    let t$k = async { __run($k, $limit, { __outcome_$k() }) }\n")
@@ -1136,75 +1204,312 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
     return s.build()
 }
 
+// What is recorded of a test, and where.
+class Profiled(internal let what: TestProfile, internal let path: String) {
+    // The files of the recording: one for each kind, as `Recording.save`
+    // names them.
+    internal fun files(): List<String> {
+        let name = path.dropLast(8)
+        return [path, "$name-memory.dovyrec", "$name-locks.dovyrec"]
+    }
+
+    // Makes the directory of the recording, without the files of an
+    // earlier run.
+    internal fun clear(): Result<Unit, String> {
+        let dir = path.__slice(0, max(path.lastIndexOf("/")?.byte ?? 0, path.lastIndexOf("\\")?.byte ?? 0))
+        match fs.createDir(dir, parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot make $dir: ${e.message}")
+        }
+        for f in files() {
+            let _ = fs.remove(f)
+            let _ = fs.remove(pageOf(f))
+        }
+        return Ok(Unit)
+    }
+}
+
+// The page drawn of a recording.
+fun pageOf(recording: String): String = "${recording.dropLast(8)}.html"
+
+// The tests recorded: those with `@Profile`, and all of them with
+// `--cpu-profile`. Not those that run under schedules, whose clock is not
+// the machine's.
+fun testProfiles(tests: List<TestDecl>, toRun: List<Int>, args: TestRequest, outDir: String): Map<Int, Profiled> {
+    var out: Map<Int, Profiled> = [:]
+    var names: List<String> = []
+    for k in toRun {
+        let all = if args.cpuProfile then TestProfile(true, false, false) else null
+        let what = tests[k].profile ?? all ?? continue
+        if args.seeds.count > 0 {
+            continue
+        }
+        // The test's name as its snapshots have it; a second test of the
+        // same name has `-2`.
+        let kept = Regex("[^A-Za-z0-9_-]")
+        var name = ""
+        for c in tests[k].name.chars() {
+            if not kept.matches("$c") {
+                name = "$name$c"
+            } else if not name.endsWith("_") {
+                name = "${name}_"
+            }
+        }
+        var same = 0
+        for n in names {
+            if n == name {
+                same += 1
+            }
+        }
+        names.add(name)
+        if same > 0 {
+            name = "$name-${same + 1}"
+        }
+        out[k] = Profiled(what, fs.join(fs.join(outDir, "profiles"), "$name.dovyrec"))
+    }
+    return out
+}
+
+// Draws the page of each recording and names the files.
+fun reportProfiles(profiles: Map<Int, Profiled>, tests: List<TestDecl>, root: String) {
+    var drawn = true
+    let out = StringBuilder()
+    for k in profiles.keys.sorted() {
+        let p = profiles[k] ?? continue
+        var files: List<String> = []
+        for f in p.files() {
+            if fs.exists(f) {
+                let page = pageOf(f)
+                drawn = profilePage(f, page) and drawn
+                files.add(nearTo(f, root))
+                if fs.exists(page) {
+                    files.add(nearTo(page, root))
+                }
+            }
+        }
+        if not files.isEmpty {
+            out.append("\n  \"${tests[k].name}\": ${files.join(", ")}")
+        }
+    }
+    let text = out.build()
+    if text == "" {
+        return
+    }
+    printError("\nprofiles:$text")
+    if not drawn {
+        printError("  no pages: they are drawn by `dovy-monitor`, which is not beside `dovy` nor on PATH")
+    }
+}
+
+// `path` from `root`, with `/`.
+fun nearTo(path: String, root: String): String =
+    (if isUnder(path, root) then path.__slice(root.byteCount + 1, path.byteCount) else path).replace("\\", "/")
+
+// Runs each benchmark in `forks` processes of its own, one after the other:
+// what they printed, as if one had.
+fun forkedRuns(
+    toRun: List<Int>,
+    forks: Int,
+    run: () -> TestRun,
+    start: (Int, String) -> Result<os.Process, String>,
+): Result<TestRun, String> {
+    let all = run()
+    all.status = 0
+    for k in toRun {
+        var others: List<String> = []
+        for o in toRun {
+            if o != k {
+                others.add("$o")
+            }
+        }
+        let leftOut = others.join(" ")
+        for fork in 1..forks {
+            let one = run()
+            one.run([k], { turn, done -> start(turn, "$leftOut $done") })?
+            all.turns += one.turns
+            let passed = MARK + "pass $k "
+            let lines = one.stdout.build().lines()
+            let ok = one.status == 0 and lines.any({ l -> l.startsWith(passed) })
+            for l in lines {
+                // It passes once, with the last of its processes.
+                if not (ok and fork < forks and l.startsWith(passed)) {
+                    all.stdout.append(l)
+                    all.stdout.append("\n")
+                }
+            }
+            if all.status == 0 {
+                all.status = one.status
+            }
+            if not ok {
+                break
+            }
+        }
+    }
+    return Ok(all)
+}
+
+// What one `measure` gave: its times in nanoseconds, and what its runs cost.
+// `half` is half of the 95% confidence interval of the mean.
+value Measured(
+    internal label: String,
+    // Runs, median, mean, spread, p99, allocations, bytes, samples, lock
+    // waits and their time, and the time of the cycle collector.
+    internal figures: List<Int>,
+    internal half: f64,
+) {
+    internal get median: Int = figures[1]
+    internal get mean: Int = figures[2]
+    internal get spread: Int = figures[3]
+    internal get lockWaits: Int = figures[8]
+    internal get lockNanos: Int = figures[9]
+    internal get cycleNanos: Int = figures[10]
+
+    // Its figures as `--save` keeps them.
+    internal fun fields(): List<String> {
+        var out = figures.map({ n -> "$n" })
+        out.add("${half:.2}")
+        return out
+    }
+}
+
+// The fields of a `\x01measure` line, its label first.
+fun measuredOf(f: List<String>, nth: Int): Measured {
+    var figures: List<Int> = []
+    for i in 1..11 {
+        figures.add(if i < f.count then f[i].toInt(10) ?? 0 else 0)
+    }
+    let half = 2.0 * f64(figures[3]) / f64(max(figures[7], 1)).sqrt()
+    return Measured(if f[0] == "" then "#$nth" else f[0], figures, half)
+}
+
+// The same `measure` in several processes as one: the median of the medians,
+// the mean of the means, and the largest p99. Runs of one process are alike,
+// so the interval of the mean comes from how far the processes are apart
+// (Student's t), or from the spread of the runs when that says more.
+fun joinedRuns(all: List<Measured>): Measured {
+    let n = all.count
+    if n == 1 {
+        return all[0]
+    }
+    let sum = { i: Int -> all.map({ m -> m.figures[i] }).sum() }
+    let most = { i: Int ->
+        var top = 0
+        for m in all {
+            top = max(top, m.figures[i])
+        }
+        top
+    }
+    let medians = all.map({ m -> m.median }).sorted()
+    let mean = sum(2) / n
+    var between = 0.0
+    var within = 0.0
+    for m in all {
+        between += f64(m.mean - mean) * f64(m.mean - mean)
+        within += f64(m.spread) * f64(m.spread)
+    }
+    between = between / f64(n - 1)
+    within = within / f64(n)
+    let student = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23]
+    let t = if n - 2 < student.count then student[n - 2] else 2.1
+    let spread = (between + within).sqrt()
+    let half = max(t * (between / f64(n)).sqrt(), 2.0 * spread / f64(max(sum(7), 1)).sqrt())
+    let figures = [sum(0), medians[(n - 1) / 2], mean, Int(spread.floor()), most(4), most(5), most(6), sum(7), sum(8), sum(9), sum(10)]
+    return Measured(all[0].label, figures, half)
+}
+
+// A benchmark with its rows, and each row with what each of its processes
+// gave.
+class BenchRows(internal let k: Int) {
+    internal var rows: List<List<Measured>> = []
+}
+
 // The results of `dovyc bench`, from the runner's `\x01bench K` lines and
 // the `\x01measure` lines each `measure` prints after them: one table per
 // benchmark, a row per `measure`; and the lines `--save` keeps.
 fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String, String) {
-    let out = StringBuilder()
-    let saved = StringBuilder()
-    var rows: List<List<String>> = []
-    var current = -1
+    var benches: List<BenchRows> = []
+    var nth = 0
     for line in stdout.lines() {
         if line.startsWith(MARK + "bench ") {
-            flushBench(out, current, rows, tests, unit)
-            rows = []
+            nth = 0
             let k = line.__slice(7, line.byteCount).trim().toInt(10) ?? -1
-            current = if k >= 0 and k < tests.count then k else -1
+            if k >= 0 and k < tests.count and benches.last?.k != k {
+                benches.add(BenchRows(k))
+            }
         } else if line.startsWith(MARK + "measure\t") {
             let f = line.__slice(9, line.byteCount).split("\t")
+            let b = benches.last ?? continue
             if f.count < 8 {
                 continue
             }
-            let label = if f[0] == "" then "#${rows.count + 1}" else f[0]
-            if current >= 0 {
-                let t = tests[current]
-                saved.append(resultLine(shown(unit.files[t.file]), t.name, label, f.drop(1)))
+            nth += 1
+            let m = measuredOf(f, nth)
+            // The row at this place, when an earlier process made it.
+            if nth <= b.rows.count and b.rows[nth - 1][0].label == m.label {
+                b.rows[nth - 1].add(m)
+            } else {
+                b.rows.add([m])
             }
-            rows.add([label, f[1], durationText(f[2]), durationText(f[3]), durationText(f[4]), durationText(f[5]), f[6], f[7]])
         }
     }
-    flushBench(out, current, rows, tests, unit)
-    return (out.build(), saved.build())
-}
-
-// The table of benchmark `k`, when there is one.
-fun flushBench(out: StringBuilder, k: Int, rows: List<List<String>>, tests: List<TestDecl>, unit: BuildUnit) {
-    if k < 0 {
-        return
-    }
-    let t = tests[k]
-    out.append("\nbench \"${t.name}\" (${shown(unit.files[t.file])})\n")
-    if rows.count == 0 {
-        out.append("  no `measure` ran\n")
-        return
-    }
-    var table: List<List<String>> = [["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]]
-    for r in rows {
-        table.add(r)
-    }
-    var widths: List<Int> = []
-    var c = 0
-    while c < 8 {
-        var w = 0
+    let out = StringBuilder()
+    let saved = StringBuilder()
+    for b in benches {
+        let t = tests[b.k]
+        let file = shown(unit.files[t.file])
+        out.append("\nbench \"${t.name}\" ($file)\n")
+        if b.rows.isEmpty {
+            out.append("  no `measure` ran\n")
+            continue
+        }
+        let rows = b.rows.map({ r -> joinedRuns(r) })
+        // What most benchmarks have none of is shown when there is some.
+        let waits = rows.any({ m -> m.lockWaits != 0 })
+        let cycles = rows.any({ m -> m.cycleNanos != 0 })
+        var head = ["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]
+        if waits {
+            head.add("lock waits")
+            head.add("waited")
+        }
+        if cycles {
+            head.add("cycle collector")
+        }
+        var table = [head]
+        for m in rows {
+            saved.append(resultLine(file, t.name, m.label, m.fields()))
+            var row = [m.label]
+            var i = 0
+            while i < 7 {
+                row.add(if i >= 1 and i <= 4 then durationText("${m.figures[i]}") else "${m.figures[i]}")
+                i += 1
+            }
+            if waits {
+                row.add("${m.lockWaits}")
+                row.add(durationText("${m.lockNanos}"))
+            }
+            if cycles {
+                row.add(durationText("${m.cycleNanos}"))
+            }
+            table.add(row)
+        }
+        var widths: List<Int> = []
+        for c in 0..<head.count {
+            var w = 0
+            for r in table {
+                w = max(w, r[c].charCount())
+            }
+            widths.add(w)
+        }
         for r in table {
-            if c < r.count and r[c].charCount() > w {
-                w = r[c].charCount()
+            var line = " "
+            for c in 0..<head.count {
+                let pad = " ".repeat(widths[c] - r[c].charCount())
+                line = if c == 0 then line + " " + r[c] + pad else line + "  " + pad + r[c]
             }
+            out.append(line.trimEnd() + "\n")
         }
-        widths.add(w)
-        c += 1
     }
-    for r in table {
-        var line = " "
-        c = 0
-        while c < 8 {
-            let v = if c < r.count then r[c] else ""
-            let pad = " ".repeat(widths[c] - v.charCount())
-            line = if c == 0 then line + " " + v + pad else line + "  " + pad + v
-            c += 1
-        }
-        out.append(line.trimEnd() + "\n")
-    }
+    return (out.build(), saved.build())
 }
 
 // A time in nanoseconds, given as text, with three significant digits and

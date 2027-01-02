@@ -95,6 +95,9 @@ internal class Manifest(pub name: String) {
     // (19.12).
     pub var testTimeout: Int = TEST_TIMEOUT
     pub var testGrace: Int = TEST_GRACE
+    // `[bench] regress`, in percent, and `forks` (19.14).
+    pub var benchRegress: String = "5"
+    pub var benchForks: Int = 0
     pub var registries: List<(String, String)> = []
     pub var patches: List<(String, Source)> = []
     pub var releaseDeps: Bool = false
@@ -160,6 +163,33 @@ fun testTime(testing: JsonValue, key: String, otherwise: Int): Result<Int, Strin
     let scale = if unit == "ns" then 1 else if unit == "us" then 1_000 else if unit == "ms" then 1_000_000 else if unit == "s" then 1_000_000_000 else if unit == "min" then 60_000_000_000 else 3_600_000_000_000
     let n = digits.toInt(10) ?? 0
     return if n > 0 and n <= 9_223_372_036_854_775_807 / scale then Ok(n * scale) else Err(wrong)
+}
+
+// `[bench]`: by how many percent `--check` lets a median rise, and how many
+// processes each benchmark runs in, 0 for one process that runs them all.
+fun benchOf(m: Manifest, bench: JsonValue): Result<Unit, String> {
+    let t = tableOf(bench) ?? return Err("[bench] must be a table, like `regress = \"5%\"`")
+    for f in sortedMembers(t) {
+        if f.key == "regress" {
+            let text = stringOf(f.value) ?? ""
+            if not Regex("[0-9]+(\\.[0-9]+)?%?").matches(text) {
+                return Err("[bench] regress is a percentage, like \"5%\"")
+            }
+            m.benchRegress = text
+        } else if f.key == "forks" {
+            let n = match f.value {
+                JsonValue.Integer(n) -> n
+                else                 -> 0
+            }
+            if n < 1 or n > 1000 {
+                return Err("[bench] forks is a number of processes from 1 to 1000")
+            }
+            m.benchForks = n
+        } else {
+            return Err("[bench]: unknown key `${f.key}`; [bench] takes `forks` and `regress`")
+        }
+    }
+    return Ok(Unit)
 }
 
 const COMPARED: String = "[test.recursive-comparison]"
@@ -1028,6 +1058,10 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
         m.compared = comparedOf(testing)?
         m.testTimeout = testTime(testing, "timeout", TEST_TIMEOUT)?
         m.testGrace = testTime(testing, "grace", TEST_GRACE)?
+    }
+    let bench = memberOf(table, "bench")
+    if bench != null {
+        benchOf(m, bench)?
     }
     let modules = memberOf(table, "modules")
     if modules != null {

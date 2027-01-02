@@ -314,6 +314,31 @@ test "the lint of unproved conditions is read as manifest.rs reads it" {
     }
 }
 
+test "the settings of benchmarks are read as manifest.rs reads them" {
+    let head = "[package]\nname = \"a\"\n"
+    let given = parseManifest(head + "[bench]\nregress = \"2.5%\"\nforks = 3\n", "/p").orFail("a manifest")
+    assert given.benchRegress == "2.5%"
+    assert given.benchForks == 3
+    let none = parseManifest(head, "/p").orFail("a manifest")
+    assert none.benchRegress == "5"
+    assert none.benchForks == 0
+    let refused = [
+        ("regress = 5", "regress is a percentage"),
+        ("regress = \"-5%\"", "regress is a percentage"),
+        ("regress = \"fast\"", "regress is a percentage"),
+        ("forks = 0", "forks is a number of processes"),
+        ("warmup = \"1s\"", "unknown key `warmup`"),
+    ]
+    for (bad, says) in refused {
+        match parseManifest(head + "[bench]\n" + bad + "\n", "/p") {
+            Ok(_)  -> fail("`$bad` is read as a setting")
+            Err(e) -> {
+                assert e.contains(says)
+            }
+        }
+    }
+}
+
 test "the time limits of tests are read as manifest.rs reads them" {
     let head = "[package]\nname = \"a\"\n"
     let given = parseManifest(head + "[test]\ntimeout = \"2min\"\ngrace = \"500ms\"\n", "/p").orFail("a manifest")

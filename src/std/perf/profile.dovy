@@ -170,9 +170,10 @@ fun seen(text: String): List<Seen> {
         let count = (if words.count == 1 { words[0] } else { words[1] }).toInt() ?? continue
         let amount = if words.count > 2 { words[2].toInt() ?? 0 } else { 0 }
         let frames = parts.drop(1)
-        // What recording itself does is not the block's.
+        // What recording itself does is not the block's, nor what the
+        // runner of the tests does beside them.
         let own = frames.find({ f -> not f.contains(" <prelude>") }) ?? ""
-        if not own.contains(" <std>/perf/") {
+        if not own.contains(" <std>/perf/") and not own.contains(" <test runner>") {
             out.add(Seen(words, count, amount, frames))
         }
     }

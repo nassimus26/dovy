@@ -88,6 +88,11 @@ pub class BuildUnit(pub name: String) {
     // `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
     pub var testTimeout: Int = TEST_TIMEOUT
     pub var testGrace: Int = TEST_GRACE
+    // `[bench] regress` and `forks` of the manifest (19.14).
+    pub var benchRegress: String = "5"
+    pub var benchForks: Int = 0
+    // The runner of the tests imports `perf`: they are measured or profiled.
+    pub var perf: Bool = false
     pub var graph: Graph? = null
     // The `.sql` files of `migrations/`, sorted by name, as
     // `sql.Database.migrate` applies them: names (`migrations/001.sql`)
@@ -364,6 +369,9 @@ pub class Fetching {
     // The profile when neither `DOVY_PROFILE` nor the manifest names one:
     // `dev` to run or test a program (24.3).
     pub var profile: String = ""
+    // Include the `perf` package, which the runner of `dovy bench` and of
+    // `dovy test --cpu-profile` imports.
+    pub var perf: Bool = false
 
     // The triple built for.
     pub get triple: String = if target == "" then os.target() else target
@@ -429,6 +437,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.compared = top.compared
     unit.testTimeout = top.testTimeout
     unit.testGrace = top.testGrace
+    unit.benchRegress = top.benchRegress
+    unit.benchForks = top.benchForks
+    unit.perf = how.perf
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
     unit.unproved = top.unproved

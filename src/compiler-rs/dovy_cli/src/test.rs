@@ -1028,7 +1028,8 @@ impl Measured {
     /// The same `measure` in several processes as one: the median of the
     /// medians, the mean of the means, and the largest p99. Runs of one
     /// process are alike, so the interval of the mean comes from how far
-    /// the processes are apart (Student's t).
+    /// the processes are apart (Student's t), or from the spread of the
+    /// runs when that says more.
     fn joined(all: &[Measured]) -> Measured {
         let n = all.len() as i64;
         if n == 1 {
@@ -1044,20 +1045,22 @@ impl Measured {
         let within = all.iter().map(|m| square(m.spread)).sum::<f64>() / n as f64;
         const T: [f64; 10] = [12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23];
         let t = T.get(n as usize - 2).copied().unwrap_or(2.1);
+        let spread = (between + within).sqrt();
+        let samples = sum(&|m| m.samples);
         Measured {
             label: all[0].label.clone(),
             runs: sum(&|m| m.runs),
             median: medians[(medians.len() - 1) / 2],
             mean,
-            spread: (between + within).sqrt().floor() as i64,
+            spread: spread.floor() as i64,
             p99: most(&|m| m.p99),
             allocations: most(&|m| m.allocations),
             bytes: most(&|m| m.bytes),
-            samples: sum(&|m| m.samples),
+            samples,
             lock_waits: sum(&|m| m.lock_waits),
             lock_nanos: sum(&|m| m.lock_nanos),
             cycle_nanos: sum(&|m| m.cycle_nanos),
-            half: t * (between / n as f64).sqrt(),
+            half: (t * (between / n as f64).sqrt()).max(2.0 * spread / (samples.max(1) as f64).sqrt()),
         }
     }
 

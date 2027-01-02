@@ -176,6 +176,8 @@ A `Percent` is never below 0, so the build warns: `this test is always false`. `
 | `dovy test --changed` | Only the tests that uncommitted changes can affect |
 | `dovy test --doc` | Only the examples in `///` comments, which every `dovy test` also runs |
 | `dovy test --coverage` | Also writes `target/test/lcov.info`; `--coverage-min 80` fails below 80% |
+| `dovy bench` | Runs the `bench` blocks in release mode; `--save`, `--compare NAME` (saved results, or a branch), `--check`, `--forks N` ([guide](14-testing.md#performance-tests-and-benchmarks)) |
+| `dovy test --cpu-profile` | Records where each test spends its time, in `target/test/profiles/`; `dovy bench` takes it too |
 | `dovy test --format teamcity` | Output that editors read to build their test tree |
 | `dovy test --target linux-arm64` | The tests built for another target, run through qemu, wine or the target's `runner` in `dovy.toml`; `--no-run` only builds them |
 | `dovy fmt` | Formats every file in the one style; `--check` only reports |

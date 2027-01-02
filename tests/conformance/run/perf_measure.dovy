@@ -4,7 +4,7 @@
 // The `perf` package (19.14): what a block costs, counted exactly, and
 // timed.
 
-import perf.{measure, measureFor, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+import perf.{measure, measureFor, measureEach, measureFibers, assertWithin, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
 class Point(pub x: Int, pub y: Int)
 
@@ -82,6 +82,21 @@ fun main() {
     let f = measureFor(20ms, warmup = 5ms, samples = 10) { consume(points(4)) }
     print("batches: ${f.times.count >= 1 and f.times.count <= 10}, ${f.runs >= f.times.count}")
     print("allocations per run: ${f.allocationsPerRun}, ${f.perSecond >= 0.0}")
+
+    // Each run of a value of its own, which is not measured.
+    var made = 0
+    var left = 0
+    let each = measureEach(
+        {
+            made += 1
+            points(5)
+        },
+        label = "count",
+        runs = 30,
+        warmup = 2,
+        cleanup = { xs -> left += xs.count },
+    ) { xs -> consume(xs.count) }
+    print("each: ${each.runs} runs, $made made, $left left, ${each.allocationsPerRun} allocations per run")
 
     // From several fibers at once, whose own costs are taken off.
     let sum4 = Total()

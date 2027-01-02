@@ -47,6 +47,16 @@ internal fun serveCommand(args: List<String>): Int =
 internal fun monitorCommand(args: List<String>): Int =
     runProgram(args[0], "dovy-monitor", "tools/monitor", "DOVY_MONITOR", args)
 
+// Draws the page of a recording, `dovyc profile export`; whether
+// `dovy-monitor` is there and did.
+internal fun profilePage(recording: String, page: String): Bool {
+    let program = findProgram("dovy-monitor", "DOVY_MONITOR") ?? return false
+    return match os.run(program, ["profile", "export", recording, "--format", "html", "-o", page]) {
+        Ok(out) -> out.status == 0
+        Err(_)  -> false
+    }
+}
+
 // Runs the program `name`, whose source is `source`, for `dovyc COMMAND`.
 fun runProgram(
     command: String,
