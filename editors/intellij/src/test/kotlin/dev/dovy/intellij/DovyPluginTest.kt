@@ -126,7 +126,6 @@ class DovyPluginTest : BasePlatformTestCase() {
         assertEquals(DefaultLanguageHighlighterColors.KEYWORD, tokens.getTextAttributesKey("keyword", emptyList()))
     }
 
-    /** The IDE asks for the libraries under a read action, where waiting for a program freezes it. */
     /** What the platform leaves to files without a language, unless told otherwise. */
     fun testTheServerRenamesAndMarksTheUses() {
         val file = myFixture.configureByText("main.dovy", source)
@@ -135,6 +134,7 @@ class DovyPluginTest : BasePlatformTestCase() {
         assertTrue((asked.documentHighlightsCustomizer as LspDocumentHighlightsSupport).shouldAskServerForDocumentHighlights(file))
     }
 
+    /** The IDE asks for the libraries under a read action, where waiting for a program freezes it. */
     fun testDependenciesAreReadInTheBackground() {
         if (SystemInfo.isWindows) return
         val dir = FileUtil.createTempDirectory("dovy", "libraries").toPath()
