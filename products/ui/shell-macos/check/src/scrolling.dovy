@@ -283,7 +283,8 @@ internal fun checkOrder(b: Bench) {
         b.r.that(o.told == ["work begins at depth 1", "work ends", "next begins at depth 1", "next ends"], "${o.told}")
         b.r.that((nextAt - 40).abs() < 0.6, "the list was at $nextAt dp when the click came")
         b.r.that((far - 47).abs() < 0.6, "the list went $far dp")
-        b.r.that(app.carriedFrames > 0 and (app.carriedFar - 40).abs() < 0.6, "shown at ${app.carriedFar} dp meanwhile, in ${app.carriedFrames} frames")
+        let shown = if app.renderer == "metal" then app.carriedFrames > 0 and (app.carriedFar - 40).abs() < 0.6 else app.carriedFrames == 0
+        b.r.that(shown, "shown at ${app.carriedFar} dp meanwhile, in ${app.carriedFrames} frames")
     }
     app.close()
 }
@@ -330,10 +331,15 @@ internal fun checkScrolling(b: Bench) {
         let name = if under then "goes on" else "begins"
         b.r.check("a scroll $name while a handler runs: the list follows it, and is there when the handler ends") {
             let w = holdFor(b, busy, h, 600ms, under)
-            b.r.that(w.frames >= 4, w.line())
             b.r.that((w.far - w.sent).abs() < 1, w.line())
-            // An event or two may come after the last frame.
-            b.r.that(w.jump.abs() <= 60, w.line())
+            if busy.renderer == "metal" {
+                b.r.that(w.frames >= 4, w.line())
+                // An event or two may come after the last frame.
+                b.r.that(w.jump.abs() <= 60, w.line())
+            } else {
+                // What the CPU draws stays as it is meanwhile (30.3).
+                b.r.that(w.frames == 0, w.line())
+            }
         }
     }
     checkOrder(b)

@@ -60,7 +60,11 @@ fun Hello() {
 // reference rasterizer's and a tap on the button; a tap on the field, then
 // text through UIKit; then, once sim-check.sh has sent the app to the
 // background and back, the lifecycle counts.
-class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0) {}
+class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0) {
+    // When the spinner began to turn, and the frames shown until then.
+    pub var since: Instant = Instant.now()
+    pub var from: Int = 0
+}
 
 fun measure(app: AppWindow): Int {
     let shot = app.screenshot()
@@ -157,6 +161,8 @@ fun step(app: AppWindow, c: Check) {
             c.ok = c.ok and attached and reached
             let (wx, wy) = center(app, byText("Work")) ?? (f32(-1), f32(-1))
             app.tap(wx, wy)
+            c.since = Instant.now()
+            c.from = app.presented
             c.step = 2
         }
         2 -> {
@@ -164,12 +170,16 @@ fun step(app: AppWindow, c: Check) {
             if app.beats % 16 != 0 {
                 return
             }
+            // Half the frames this device shows by itself in that time, 8
+            // at most: the Simulator on a virtual Mac is slower than a phone.
+            let each = (Instant.now() - c.since).nanos / max(1, app.presented - c.from)
+            let wanted = clamp(400000000 / max(1, each) / 2, 1, 8)
             let before = app.carriedFrames
             let (wx, wy) = center(app, byText("Work")) ?? (f32(-1), f32(-1))
             app.tap(wx, wy)
             let carried = app.carriedFrames - before
-            print("dovy-ui-test: the spinner ${if carried >= 8 then "turned" else "stopped"} while the program was busy, $carried frames in 400 ms")
-            c.ok = c.ok and carried >= 8
+            print("dovy-ui-test: the spinner ${if carried >= wanted then "turned" else "stopped"} while the program was busy, $carried frames in 400 ms ($wanted wanted, a frame here takes ${each / 1000000} ms)")
+            c.ok = c.ok and carried >= wanted
             // Launching counts as entering the foreground once already.
             c.resumed = app.resumes
             print("dovy-ui-test: waiting for the background")
