@@ -5,7 +5,7 @@
 # The tests of kernels through MLIR (chapter 21.8) with each LLVM named, by
 # its version, from Ubuntu's packages:
 #
-#   tools/ci/mlir-kernels.sh 18 20
+#   tools/ci/mlir-kernels.sh 18 20 22
 #
 # They fail when MLIR's tools are missing, where the whole suite skips them.
 set -u
