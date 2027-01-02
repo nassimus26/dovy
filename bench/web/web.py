@@ -100,6 +100,32 @@ class Database:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
+class DovyDatabase(Database):
+    """Dovy-DB in its place, on the same cores and in memory too. It syncs its
+    log at each commit: it has no setting that leaves that out."""
+
+    def __init__(self, cores):
+        self.dir = tempfile.mkdtemp(prefix="web-db-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+        self.user = []
+        self.server = subprocess.Popen(["taskset", "-c", cores, env.get("BENCH_DOVYDB", "dovy-db"), "--data", self.dir + "/data",
+                                        "--listen", f"127.0.0.1:{DB_PORT}", "--trust"], stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                self.sql("select 1")
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(0.1)
+
+    def sql(self, text, database="bench", file=False):
+        if not file:
+            return super().sql(text, database)
+        # The table of world.sql, without `generate_series`.
+        rows = [f"({n}, {1 + n * 7919 % 10000})" for n in range(1, 10001)]
+        for text in ["drop table if exists world", "create table world (id integer primary key, random_number integer not null)",
+                     *(f"insert into world values {', '.join(rows[i:i + 1000])}" for i in range(0, 10000, 1000))]:
+            super().sql(text)
+
+
 def get(path):
     with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{PORT}{path}", timeout=5) as r:
         assert "application/json" in r.headers["Content-Type"], r.headers["Content-Type"]
@@ -179,7 +205,7 @@ def load(path, users, duration, cores):
 def measure(name, server, db, args):
     directory, _, command = server
     db.sql(f"{HERE}/world.sql", file=True)
-    values = dict(env, PORT=str(PORT), DB_PORT=str(DB_PORT), DOTNET_gcServer="0")
+    values = dict(env, PORT=str(PORT), DB_PORT=str(DB_PORT), DOTNET_gcServer="0", DB_WRITE=args.write)
     for other in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS"):
         values.pop(other, None)
     log = open(f"{args.out}/{directory}.log", "w")
@@ -242,6 +268,9 @@ def report(results):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--only", help="languages, separated by commas")
+    p.add_argument("--database", choices=["postgresql", "dovydb"], default="postgresql",
+                   help="dovydb: Dovy-DB, the program that BENCH_DOVYDB names, with the service in Dovy")
+    p.add_argument("--write", choices=["update", "upsert"], help="how the service in Dovy writes: dovydb needs `upsert`")
     p.add_argument("--tests", help="json,db,queries,updates")
     p.add_argument("--users", type=int, default=64, help="connections open at once")
     p.add_argument("--seconds", type=int, default=10)
@@ -256,6 +285,10 @@ def main():
     args = p.parse_args()
     if args.quick:
         args.seconds, args.warm, args.runs = 2, 1, 1
+    if args.database == "dovydb":
+        args.only = args.only or "Dovy"
+        args.write = "upsert"
+    args.write = args.write or "update"
     os.makedirs(args.out, exist_ok=True)
     chosen = servers(args.out)
     if args.only:
@@ -267,7 +300,7 @@ def main():
                 print(f"{name}: it does not build", file=sys.stderr)
                 broken.append(name)
                 del chosen[name]
-    db = Database(args.db_cores)
+    db = (DovyDatabase if args.database == "dovydb" else Database)(args.db_cores)
     try:
         for name, server in chosen.items():
             try:

@@ -21,7 +21,7 @@ It needs PostgreSQL 16 or later, [`wrk`](https://github.com/wg/wrk), Maven, Comp
 
 | Language | Server | PostgreSQL client | Connections |
 |---|---|---|---|
-| Dovy | `http` of the standard library, a fiber for each user | `postgres` of this repository, requests share a connection | 4 |
+| Dovy | `http` of the standard library, a fiber for each user | `postgres` of this repository, requests share a connection | 8 |
 | C | libh2o | libpq in pipeline mode, requests share a connection | 8 |
 | Rust | actix-web | tokio-postgres, requests share a connection | 8 |
 | Go | fasthttp | pgx, statements of a request sent together | 32 |

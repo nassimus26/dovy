@@ -15,6 +15,9 @@ import sql.{DbError, Rows, SqlValue, Statement}
 const ROWS = 10000
 const READ = "select id, random_number from world where id = ?"
 const WRITE = "update world set random_number = w.n from unnest(?::int[], ?::int[]) w(id, n) where world.id = w.id"
+// The same with what Dovy-DB has too; `DB_WRITE=upsert` asks for it.
+const UPSERT = "insert into world (id, random_number) values "
+const UPSERT_END = " on conflict (id) do update set random_number = excluded.random_number"
 
 // A value of one field is written as that field: this one is an object.
 class Message(pub message: String)
@@ -34,8 +37,13 @@ fun findAll(db: sql.Database, ids: List<Int>): Result<List<World>, DbError> =
     Ok((db.pipeline(ids.map { Statement(READ, [SqlValue.Integer(it)]) })?).map { worldOf(it.rows) })
 
 // Reads the rows, gives each a new number, and writes them in one statement.
-fun change(db: sql.Database, ids: List<Int>, random: Random): Result<List<World>, DbError> {
+fun change(db: sql.Database, ids: List<Int>, random: Random, upserts: Bool): Result<List<World>, DbError> {
     let changed = (findAll(db, ids)?).map { it.copy(randomNumber = random.between(1, ROWS)) }
+    if upserts {
+        let places = List.generate(changed.count) { "(?, ?)" }.join(", ")
+        db.execute("$UPSERT$places$UPSERT_END", changed.flatMap { [SqlValue.Integer(it.id), SqlValue.Integer(it.randomNumber)] })?
+        return Ok(changed)
+    }
     let keys = changed.map { it.id }.join(",")
     let numbers = changed.map { it.randomNumber }.join(",")
     db.execute(WRITE, [SqlValue.Text("{$keys}"), SqlValue.Text("{$numbers}")])?
@@ -65,7 +73,8 @@ fun answer<T>(result: Result<T, DbError>): Response = match result {
 fun main(): Result<Unit> {
     let port = os.env("PORT")?.toInt() ?? 8080
     let dbPort = os.env("DB_PORT")?.toInt() ?? 5432
-    let pool = Pool(Config("127.0.0.1", dbPort, "bench", "", "bench"), size = 4, pipelining = 32)
+    let upserts = os.env("DB_WRITE") == "upsert"
+    let pool = Pool(Config("127.0.0.1", dbPort, "bench", "", "bench"), size = 8, pipelining = 32)
     let router = Router()
         .get("/json") { _ -> Response.json(Message("Hello, World!")) }
         .get("/db") { _ -> answer(find(pool.database(), Random().between(1, ROWS))) }
@@ -75,7 +84,7 @@ fun main(): Result<Unit> {
         }
         .get("/updates") { r ->
             let random = Random()
-            answer(change(pool.database(), distinct(wanted(r), random), random))
+            answer(change(pool.database(), distinct(wanted(r), random), random, upserts))
         }
     Server(host = "127.0.0.1", port = port, workers = 512).serve(router)?
     return Ok(())
