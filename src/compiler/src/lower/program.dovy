@@ -543,7 +543,7 @@ extend Lower {
     // search for lists that only their field has did not read.
     internal fun missedOne(): Bool {
         let found = alone ?? return false
-        if found.fields.isEmpty and found.params.isEmpty {
+        if found.fields.isEmpty and found.params.isEmpty and found.level.isEmpty {
             return false
         }
         var roots: List<Int> = []
@@ -959,6 +959,13 @@ extend FnLower {
         func.fieldAt = func.fieldAt.sortedBy({ a -> a.local })
         func.byRef = func.byRef.sortedBy({ a -> a.local })
         func.listBlocks = func.listBlocks.sortedBy({ a -> a })
+        var elems: List<Int> = []
+        for e in func.listElems.sortedBy({ a -> a }) {
+            if elems.last != e {
+                elems.add(e)
+            }
+        }
+        func.listElems = elems
     }
 }
 

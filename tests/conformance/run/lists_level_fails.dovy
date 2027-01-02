@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An index out of range in one of several lists of the same length fails
+// where it is read or written, not where another of them was (27.4, 2.4).
+
+class Packets {
+    pub var links: List<Int> = []
+    pub var kinds: List<Int> = []
+
+    pub fun add(kind: Int) {
+        links.add(-1)
+        kinds.add(kind)
+    }
+
+    pub fun next(at: Int): Int {
+        let link = links[at]
+        return kinds[link] + 1
+    }
+}
+
+fun main() {
+    let p = Packets()
+    p.add(3)
+    p.links[0] = 0
+    print(p.next(0))
+    p.links[0] = 1
+    print(p.next(0))
+}

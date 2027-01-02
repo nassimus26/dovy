@@ -431,6 +431,11 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     pub var viewed: Int = -1
     // The `inout` parameters looked at by `reachedByOthers`.
     pub var reached: Map<Int, Bool> = [:]
+    // While `heldRow` looks at a loop: the indices of the rows that it
+    // changes.
+    pub var changedRows: List<Int>? = null
+    // The elements that are the next step of a walk (`noteSteps`).
+    pub var walkSteps: Set<Int> = Set()
     pub var fusedValue: Val = Val.None
     // For a sum of a chain of lambdas by blocks: the lambdas, where
     // each leaves its value, and the site of the checked sum.
@@ -2038,6 +2043,41 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         return p
     }
 
+    // The place of the field `index` of `base` (`place`).
+    internal fun fieldPlace(base: Int, index: Int, wasReading: Bool, how: Holding): Place? {
+        let bt = ty(base)
+        let adt = l.adtOf(bt)
+        let f = l.field(bt, index)
+        if f == null {
+            expr(base)
+            return null
+        }
+        if l.hir.adts[adt].kind == AdtKind.Class {
+            // An element read only to reach its field.
+            var v = if how == Holding.No and self.glances(base) then self.glance(base) else expr(base)
+            if how != Holding.No and loose(v, base, how == Holding.Everything) {
+                v = hold(v, base)
+            }
+            let t = objectLocal(op(v, MTy.Ptr))
+            if index < l.hir.adts[adt].fields.count {
+                func.fields.add(LocalFlag(t, not l.hir.adts[adt].fields[index].mutable))
+                func.fieldAt.add(LocalNumber(t, OBJECT_HEADER + f.offset))
+            }
+            l.knowField(func, t, OBJECT_HEADER + f.offset, bt, index)
+            return Place(true, t, OBJECT_HEADER + f.offset, f.ty)
+        }
+        if wasReading {
+            let found = Flag(false)
+            let ep = self.elementPlace(base, found)
+            if found.set {
+                let bp = ep ?? return null
+                return bp.field(f.offset, f.ty)
+            }
+        }
+        let bp = (if wasReading then readPlace(base) else heldPlace(base, how)) ?? return null
+        return bp.field(f.offset, f.ty)
+    }
+
     // The place an expression denotes, or a temporary holding its value.
     internal fun place(e: Int): Place? {
         // Only this place is read: what is evaluated to find it is not.
@@ -2050,37 +2090,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
             return varPlace(x.a)
         }
         if x.kind == E_FIELD {
-            let bt = ty(x.a)
-            let adt = l.adtOf(bt)
-            let f = l.field(bt, x.b)
-            if f == null {
-                expr(x.a)
-                return null
-            }
-            if l.hir.adts[adt].kind == AdtKind.Class {
-                // An element read only to reach its field.
-                var v = if how == Holding.No and self.glances(x.a) then self.glance(x.a) else expr(x.a)
-                if how != Holding.No and loose(v, x.a, how == Holding.Everything) {
-                    v = hold(v, x.a)
-                }
-                let t = objectLocal(op(v, MTy.Ptr))
-                if x.b < l.hir.adts[adt].fields.count {
-                    func.fields.add(LocalFlag(t, not l.hir.adts[adt].fields[x.b].mutable))
-                    func.fieldAt.add(LocalNumber(t, OBJECT_HEADER + f.offset))
-                }
-                l.knowField(func, t, OBJECT_HEADER + f.offset, bt, x.b)
-                return Place(true, t, OBJECT_HEADER + f.offset, f.ty)
-            }
-            if wasReading {
-                let found = Flag(false)
-                let ep = self.elementPlace(x.a, found)
-                if found.set {
-                    let bp = ep ?? return null
-                    return bp.field(f.offset, f.ty)
-                }
-            }
-            let bp = (if wasReading then readPlace(x.a) else heldPlace(x.a, how)) ?? return null
-            return bp.field(f.offset, f.ty)
+            return fieldPlace(x.a, x.b, wasReading, how)
         }
         let m = l.mty(ty(e)) ?? return null
         let v = expr(e)
@@ -2213,6 +2223,13 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         let known = self.knownGet(e)
         if known != null {
             return self.getKnown(e, known)
+        }
+        let level = self.levelGet(e)
+        if level != null {
+            return level
+        }
+        if self.aloneSet(e) {
+            return Val.None
         }
         let fixed = self.fixedElement(e)
         if fixed >= 0 {
@@ -3214,6 +3231,7 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
         }
         let how = if mayWrite(s.b) then Holding.Everything else Holding.No
         if s.kind == S_ASSIGN {
+            self.noteSteps(s.a, s.b)
             let p = heldPlace(s.a, how)
             let target = body.exprs[s.a]
             let value = body.exprs[s.b]

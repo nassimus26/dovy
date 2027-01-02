@@ -407,6 +407,10 @@ pub class Function(pub name: String, pub symbol: String) {
     pub var fields: List<LocalFlag> = []
     pub var fieldAt: List<LocalNumber> = []
     pub var listBlocks: List<Int> = []
+    // Pointers that hold the address computed for an element of a list, less
+    // the list's head: what is read or written through one, past the head,
+    // lies in the list's block.
+    pub var listElems: List<Int> = []
     pub var elemRanges: List<LocalRange> = []
     pub var vcalls: List<LocalNumber> = []
     pub var blocks: List<Block> = []

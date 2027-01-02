@@ -201,8 +201,17 @@ impl FnLower<'_, '_> {
         // Nor does an element of a list that stays as it is meanwhile.
         let lent = self.fixed_element(list).or_else(|| self.element_of_kept(list, body));
         let stable = lent.is_some() || self.stable_list(list) || self.stays_during(list, body);
+        let row = if stable { None } else { self.held_row(list, body) };
         let restore = self.begin_in_place(&[body], &[list]);
         self.open_temps();
+        if let Some((r, idx, changed)) = row {
+            let (snap, held) = self.row_held_if(r, idx, self.proved(list), &changed, lt);
+            self.close_temps();
+            self.own(at(held), lt);
+            self.each_of(var, list, body, snap, elem);
+            self.end_in_place(restore);
+            return;
+        }
         let v = match lent {
             Some((r, idx)) => self.lend_element(r, idx, self.proved(list)).expect("a list is a word"),
             None => self.expr(list),
@@ -217,6 +226,46 @@ impl FnLower<'_, '_> {
             self.close_temps();
             self.own(at(snap), lt);
         }
+        self.each_of(var, list, body, snap, elem);
+        self.end_in_place(restore);
+    }
+
+    /// Row `idx` of `r`, for a loop that may change those at `changed`: the
+    /// row, and a second reference to it if it is one of them, or null.
+    fn row_held_if(&mut self, r: ExprId, idx: ExprId, proved: bool, changed: &[ExprId], lt: Ty) -> (Place, Place) {
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        let index = self.compute(MTy::I64, Rvalue::Use(index));
+        let list = self.expr(r);
+        let list = self.op(list, MTy::Ptr);
+        if !proved {
+            self.check_index_of(r, idx, list, index);
+        }
+        let v = at(self.elem_place(list, index, lt).expect("a list is a word"));
+        let snap = self.temp(MTy::Ptr);
+        self.store(snap, v);
+        let held = self.temp(MTy::Ptr);
+        let none = self.int(0, MTy::Ptr);
+        self.assign(held, Rvalue::Use(none));
+        let (hold, go) = (self.new_block(), self.new_block());
+        for &x in changed {
+            let other = self.expr(x);
+            let other = self.op(other, MTy::I64);
+            let site = self.l.program.add_data(Vec::new());
+            let num = Num::Int { bits: 64, signed: true };
+            let same = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, index, other, site));
+            let next = self.new_block();
+            self.term_to(Terminator::Branch { cond: same, then: hold, els: next }, next);
+        }
+        self.term_to(Terminator::Goto(go), hold);
+        self.retain(at(snap), lt);
+        self.store(held, at(snap));
+        self.term_to(Terminator::Goto(go), go);
+        (snap, held)
+    }
+
+    /// The turns of `for var in list`, whose block is in `snap`.
+    fn each_of(&mut self, var: hir::LocalId, list: ExprId, body: ExprId, snap: Place, elem: Ty) {
         let n = self.list_len(Operand::Copy(snap));
         let i = self.temp(MTy::I64);
         let zero = self.int(0, MTy::I64);
@@ -241,7 +290,6 @@ impl FnLower<'_, '_> {
         let one = self.int(1, MTy::I64);
         self.assign(i, Rvalue::Bin(BinOp::Add, num, Operand::Copy(i), one, site));
         self.term_to(Terminator::Goto(cond), exit);
-        self.end_in_place(restore);
     }
 
     /// Whether `list` is `rows[i]` with `rows` a list that stays as it is
@@ -347,7 +395,7 @@ impl FnLower<'_, '_> {
         let index = self.expr(idx);
         let index = self.op(index, MTy::I64);
         if !proved {
-            self.check_index(list, index);
+            self.check_index_of(r, idx, list, index);
         }
         let place = self.elem_place(list, index, elem)?;
         // Read once into a temporary: whoever keeps the value counts and
@@ -473,7 +521,7 @@ impl FnLower<'_, '_> {
         let index = self.expr(idx);
         let index = self.op(index, MTy::I64);
         if !self.proved(e) {
-            self.check_index(list, index);
+            self.check_index_of(r, idx, list, index);
         }
         let place = self.elem_place(list, index, elem)?;
         let t = self.temp(place.ty);
@@ -1265,6 +1313,113 @@ impl FnLower<'_, '_> {
         self.check_index_against(n, index);
     }
 
+    /// Fail unless `0 <= index < count` of the list `p`, which `r` is, for
+    /// the index that `idx` gives.
+    pub(super) fn check_index_of(&mut self, r: ExprId, idx: ExprId, p: Operand, index: Operand) {
+        match self.level_count(r, &[idx]) {
+            Some(n) => self.check_index_against(n, index),
+            None => self.check_index(p, index),
+        }
+    }
+
+    /// The field whose list always has the length of the list that the
+    /// field `r` reads (`level.rs`), when it is another one.
+    fn level_field(&mut self, r: ExprId) -> Option<(ExprId, usize)> {
+        let hir = self.l.hir;
+        let ExprKind::Field { base, index } = self.body.expr(r).kind else { return None };
+        let (adt, _) = hir.adt_of(self.body.expr(base).ty)?;
+        if self.l.shared_lists || self.l.session.is_some() || crate::patched_build() || !self.row_holder(base) {
+            return None;
+        }
+        let first = *self.l.alone.get_or_insert_with(|| super::alone::find(hir)).level.get(&(adt, index))?;
+        (first != index).then_some((base, first))
+    }
+
+    /// The count of the list that `r` reads, taken from the first of those
+    /// that always have its length, so that the checks of one index in
+    /// several of them are one. `quiet`: what was evaluated since the list
+    /// was read, which must change nothing.
+    fn level_count(&mut self, r: ExprId, quiet: &[ExprId]) -> Option<Operand> {
+        let (base, first) = self.level_field(r)?;
+        if quiet.iter().any(|e| self.may_write(*e)) {
+            return None;
+        }
+        let p = self.field_place(base, first, true, None)?;
+        Some(self.list_len(Operand::Copy(p)))
+    }
+
+    /// Notes the two elements of `at = if c then left[at] else right[at]`, a
+    /// step down a tree. Each keeps a check of its own, against its own list:
+    /// with one check for both, the optimizer makes one load of the two,
+    /// from a list that `c` chooses, and the processor no longer goes on
+    /// down the side it expects while it computes `c`.
+    pub(super) fn note_steps(&mut self, target: ExprId, value: ExprId) {
+        let ExprKind::Local(at) = self.body.expr(target).kind else { return };
+        let ExprKind::If { then, els: Some(els), .. } = self.body.expr(value).kind else { return };
+        for mut arm in [then, els] {
+            while let ExprKind::Block { ref stmts, tail: Some(t) } = self.body.expr(arm).kind
+                && stmts.is_empty()
+            {
+                arm = t;
+            }
+            if let Some((_, idx)) = self.list_get(arm)
+                && matches!(self.body.expr(idx).kind, ExprKind::Local(l) if l == at)
+            {
+                self.walk_steps.insert(arm);
+            }
+        }
+    }
+
+    /// `xs[i]` with `xs` of [`Self::level_field`] and elements that hold no
+    /// references.
+    pub(super) fn level_get(&mut self, e: ExprId) -> Option<Val> {
+        let (r, idx) = self.list_get(e)?;
+        let elem = self.l.list_elem(self.ty(r))?;
+        if self.proved(e) || self.l.managed(elem) || self.l.mty(elem).is_none() || self.may_write(idx) {
+            return None;
+        }
+        if self.walk_steps.contains(&e) {
+            return None;
+        }
+        self.level_field(r)?;
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        let n = self.level_count(r, &[])?;
+        self.check_index_once(n, index);
+        let list = self.read_place(r)?;
+        let place = self.elem_place(Operand::Copy(list), index, elem)?;
+        let t = self.temp(place.ty);
+        self.store(t, at(place));
+        Some(at(t))
+    }
+
+    /// `xs[i] = v` with `xs` a field whose list nothing else has: written
+    /// where the field is read, so that the backend sees which memory each
+    /// access is to. The index and the value change nothing.
+    pub(super) fn alone_set(&mut self, e: ExprId) -> Option<Val> {
+        let (r, args) = self.map_call(e, "List.set")?;
+        let (idx, value) = (args.iter().find(|a| a.0 == 0)?.1, args.iter().find(|a| a.0 == 1)?.1);
+        let elem = self.l.list_elem(self.ty(r))?;
+        if self.proved(e) || self.l.managed(elem) || self.l.mty(elem).is_none() {
+            return None;
+        }
+        let ExprKind::Field { base, .. } = self.body.expr(r).kind else { return None };
+        if !self.row_holder(base) || !self.field_alone(r) || self.may_write(idx) || self.may_write(value) {
+            return None;
+        }
+        let index = self.expr(idx);
+        let index = self.op(index, MTy::I64);
+        let value = self.expr(value);
+        let n = self.level_count(r, &[]);
+        let list = self.place(r)?;
+        let list = Operand::Copy(Place::local(self.ptr_local(Operand::Copy(list)), MTy::Ptr));
+        let n = n.unwrap_or_else(|| self.block_len(list));
+        self.check_index_once(n, index);
+        let place = self.elem_place(list, index, elem)?;
+        self.store(place, value);
+        Some(Val::None)
+    }
+
     /// What `m.update(key) { old -> value }` calls in place of `func`:
     /// `Map.__updateAlone` when `value` only computes with numbers, so that
     /// nothing can change the map between the search for the key and the
@@ -1382,18 +1537,23 @@ impl FnLower<'_, '_> {
         if let Operand::Copy(Place { base: Base::Local(i), offset: 0, .. }) = &index
             && self.func.params.contains(i)
         {
-            let num = Num::Int { bits: 64, signed: false };
-            let (good, bad) = (self.new_block(), self.new_block());
-            let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
-            self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
-            let site = self.site_here();
-            self.term_to(Terminator::Trap { kind: TrapKind::IndexOutOfRange, site }, good);
-            return;
+            return self.check_index_once(n, index);
         }
         let num = Num::Int { bits: 64, signed: true };
         let (low, good, bad) = (self.new_block(), self.new_block(), self.new_block());
         let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Ge, num, index, self.int(0, MTy::I64), site));
         self.term_to(Terminator::Branch { cond: positive, then: low, els: bad }, low);
+        let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
+        self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
+        let site = self.site_here();
+        self.term_to(Terminator::Trap { kind: TrapKind::IndexOutOfRange, site }, good);
+    }
+
+    /// [`Self::check_index_against`] in one unsigned comparison.
+    fn check_index_once(&mut self, n: Operand, index: Operand) {
+        let site = self.l.program.add_data(Vec::new());
+        let num = Num::Int { bits: 64, signed: false };
+        let (good, bad) = (self.new_block(), self.new_block());
         let ok = self.compute(MTy::I8, Rvalue::Bin(BinOp::Lt, num, index, n, site));
         self.term_to(Terminator::Branch { cond: ok, then: good, els: bad }, bad);
         let site = self.site_here();
@@ -1429,6 +1589,7 @@ impl FnLower<'_, '_> {
         let size = self.l.program.size_of(emty);
         let addr = self.compute(MTy::Ptr, Rvalue::Offset(p, index, size));
         let l = self.ptr_local(addr);
+        self.func.list_elems.insert(l);
         Some(Place { base: Base::Deref(l), offset: LIST_ELEMS, ty: emty })
     }
 

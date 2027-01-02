@@ -64,6 +64,9 @@ pub(super) struct Found {
     pub(super) fields: HashSet<(AdtId, usize)>,
     /// The `inout` parameters that every call gives such a list.
     pub(super) params: HashSet<(FuncId, LocalId)>,
+    /// The fields whose list always has the length of another of the same
+    /// object, and that one (`level.rs`).
+    pub(super) level: HashMap<(AdtId, usize), usize>,
     values: HashSet<AdtId>,
     read: HashSet<FuncId>,
 }
@@ -73,7 +76,11 @@ impl Found {
     /// with a type whose fields count.
     pub(super) fn missed(&self, hir: &Hir, f: FuncId) -> bool {
         let ours = |t: Ty| {
-            hir.adt_of(t).is_some_and(|(a, _)| self.values.contains(&a) || self.fields.iter().any(|(b, _)| *b == a))
+            hir.adt_of(t).is_some_and(|(a, _)| {
+                self.values.contains(&a)
+                    || self.fields.iter().any(|(b, _)| *b == a)
+                    || self.level.keys().any(|(b, _)| *b == a)
+            })
         };
         !self.read.contains(&f)
             && hir.func(f).body.as_ref().is_some_and(|b| {
@@ -160,6 +167,7 @@ pub(super) fn forms(hir: &Hir) -> HashMap<FuncId, FuncId> {
 pub(super) fn find(hir: &Hir) -> Found {
     let mut a = Alone::new(hir);
     a.candidates();
+    let mut level = super::level::Level::new(hir);
     // The members of a value found to be copied may run after all.
     let mut read = HashSet::new();
     loop {
@@ -171,16 +179,17 @@ pub(super) fn find(hir: &Hir) -> Found {
         for f in new {
             if let Some(body) = &hir.func(f).body {
                 a.body(hir.func(f), body);
+                level.body(f, body);
             }
         }
         a.settle();
     }
     let params = a.params(&read);
-    Found { fields: a.fields, params, values: a.values, read }
+    Found { fields: a.fields, params, level: level.found(), values: a.values, read }
 }
 
 /// The expressions under `root`, `root` included; `lambdas` too.
-fn under(body: &Body, root: ExprId, lambdas: bool) -> Vec<ExprId> {
+pub(super) fn under(body: &Body, root: ExprId, lambdas: bool) -> Vec<ExprId> {
     let mut out = Vec::new();
     let mut left = vec![root];
     while let Some(e) = left.pop() {
@@ -1130,7 +1139,7 @@ fn in_place(body: &Body, e: ExprId) -> bool {
 }
 
 /// Whether `body` names the variable `l` in one place alone.
-fn once(body: &Body, l: LocalId) -> bool {
+pub(super) fn once(body: &Body, l: LocalId) -> bool {
     let Some(root) = body.root else { return false };
     let all = under(body, root, true);
     all.iter().filter(|e| matches!(body.expr(**e).kind, ExprKind::Local(x) if x == l)).count() == 1

@@ -10,10 +10,16 @@
 //! before the loop ends, that variable keeps the block, and the loop needs
 //! no reference of its own. The same holds for a row, `for v in rows[i]`,
 //! when nothing changes `rows`.
+//!
+//! `for v in rows[i] { rows[w].add(v) }` changes a row, which is another one
+//! unless `i` is `w`. When neither changes in the loop, that is asked once,
+//! before it: the loop holds the row it goes through only when it is the one
+//! that changes ([`FnLower::held_row`]).
 
 use dovy_hir as hir;
 use dovy_hir::{ExprId, ExprKind, FuncKind, Stmt as HStmt, Ty};
 
+use super::alone::under;
 use super::{FnLower, Lower};
 
 impl Lower<'_> {
@@ -61,6 +67,85 @@ impl FnLower<'_, '_> {
     pub(super) fn stays_during(&mut self, e: ExprId, body: ExprId) -> bool {
         let Some(root) = self.value_root(e) else { return false };
         self.leaves(body, e, root) && !(self.by_ref(root) && self.reached_by_others(root))
+    }
+
+    /// The list and the index of `list`, a row `rows[i]`, when all that
+    /// `body` may change of `rows` is the content of some of its rows, by the
+    /// members of `List`, and the indices of these, which the loop leaves as
+    /// they are. The rows hold numbers: changing one lets go of nothing.
+    pub(super) fn held_row(&mut self, list: ExprId, body: ExprId) -> Option<(ExprId, ExprId, Vec<ExprId>)> {
+        let (r, idx) = self.list_get(list)?;
+        let row = self.ty(list);
+        let elem = self.l.list_elem(row)?;
+        if self.may_write(idx) || self.l.managed(elem) || self.changed_rows.is_some() {
+            return None;
+        }
+        self.changed_rows = Some(Vec::new());
+        let stays = self.stays_during(r, body);
+        let changed = self.changed_rows.take()?;
+        (stays && !changed.is_empty() && changed.iter().all(|x| self.fixed_during(*x, body)))
+            .then_some((r, idx, changed))
+    }
+
+    /// Whether `e` is a literal, or a variable that is there before `body`
+    /// runs and that `body` leaves as it is.
+    fn fixed_during(&self, e: ExprId, body: ExprId) -> bool {
+        let l = match self.body.expr(e).kind {
+            ExprKind::Lit(_) => return true,
+            ExprKind::Local(l) => l,
+            _ => return false,
+        };
+        let d = self.body.local(l);
+        let binds = |root: ExprId| {
+            under(self.body, root, true).into_iter().any(|e| match &self.body.expr(e).kind {
+                ExprKind::Block { stmts, .. } => {
+                    stmts.iter().any(|s| matches!(s, HStmt::Let { local, .. } if *local == l))
+                }
+                ExprKind::ForEach { var, .. } | ExprKind::ForRange { var, .. } => *var == l,
+                _ => false,
+            })
+        };
+        !d.boxed
+            && !d.inout
+            && !self.cells[l.0 as usize]
+            && (self.body.params.contains(&l) || self.body.root.is_some_and(binds))
+            && !binds(body)
+            && !self.assigns(body, l)
+    }
+
+    /// Whether `body` gives the variable `l` another value.
+    fn assigns(&self, body: ExprId, l: hir::LocalId) -> bool {
+        let named = |e: ExprId| matches!(self.body.expr(e).kind, ExprKind::Local(x) if x == l);
+        under(self.body, body, true).into_iter().any(|e| match &self.body.expr(e).kind {
+            ExprKind::Block { stmts, .. } => stmts.iter().any(|s| match s {
+                HStmt::Assign { target, .. } | HStmt::CompoundAssign { target, .. } => named(*target),
+                _ => false,
+            }),
+            ExprKind::Call { func, args, .. } => {
+                let params = &self.l.hir.func(*func).params;
+                args.iter().any(|(p, a)| named(*a) && params.get(*p).is_none_or(|q| q.inout))
+            }
+            _ => false,
+        })
+    }
+
+    /// Whether the call `func` on `r` changes the content of a row of
+    /// `path` and no more: its index is then noted for [`Self::held_row`].
+    fn changes_row(&mut self, func: hir::FuncId, r: ExprId, path: ExprId) -> bool {
+        let def = self.l.hir.func(func);
+        let on_list = matches!(def.kind, FuncKind::Method { adt, mutates: true } if Some(adt) == self.l.hir.list)
+            && def.span.file == self.l.hir.prelude_file;
+        let Some((rows, idx)) = self.list_get(r).filter(|_| on_list) else { return false };
+        if !self.same_path(rows, path) {
+            return false;
+        }
+        match &mut self.changed_rows {
+            Some(out) => {
+                out.push(idx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The variable that the path `e` starts at, when it goes through values
@@ -120,7 +205,8 @@ impl FnLower<'_, '_> {
                 let def = self.l.hir.func(*func);
                 let mutates = match def.kind {
                     FuncKind::Method { mutates, .. } => mutates,
-                    FuncKind::Free => false,
+                    // An extension takes a copy of what it is called on.
+                    FuncKind::Free | FuncKind::Extension { .. } => false,
                     _ => true,
                 };
                 let inout = |i: usize| def.params.get(i).is_none_or(|p| p.inout);
@@ -131,8 +217,10 @@ impl FnLower<'_, '_> {
                     let list = matches!(def.kind, FuncKind::Method { adt, .. } if Some(adt) == self.l.hir.list);
                     list && !mutates && def.span.file == self.l.hir.prelude_file && self.same_path(r, path)
                 };
+                let reads = receiver.is_some_and(read);
                 if let Some(r) = *receiver
-                    && !read(r)
+                    && !reads
+                    && !(mutates && self.changes_row(*func, r, path))
                     && ((mutates && self.goes_through(r, path)) || !self.leaves(r, path, root))
                 {
                     return false;

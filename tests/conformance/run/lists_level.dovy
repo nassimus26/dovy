@@ -1,0 +1,395 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists of one object that grow and shrink together have one length, and an
+// index is then looked at once for all of them (chapter 27.4). Each of them
+// still fails on its own where it is read or written, and a program that
+// leaves them with different lengths sees each with its own.
+// spec: 27.4, 4.9, 2.4
+
+// What `at` tells of a list: the element, or that it failed.
+fun tried(name: String, body: () -> Int) {
+    match catchFailure(body) {
+        Ok(v)  -> print("$name $v")
+        Err(e) -> print("$name ${e.message}")
+    }
+}
+
+// Always the same length.
+class Packets {
+    pub var links: List<Int> = []
+    pub var kinds: List<Int> = []
+    pub var done: List<Bool> = []
+    pub var names: List<String> = []
+
+    pub fun add(kind: Int, name: String) {
+        links.add(links.count - 1)
+        kinds.add(kind)
+        done.add(kind > 2)
+        names.add(name)
+    }
+
+    pub fun shrink(): Int {
+        if links.count > 1 {
+            links.clear()
+            kinds.clear()
+            done.clear()
+        }
+        return 1
+    }
+
+    pub fun put(at: Int, kind: Int) {
+        links[at] = kind
+        kinds[at] = kind
+        done[at] = false
+    }
+
+    pub fun sum(at: Int): Int = links[at] + kinds[at] + (if done[at] then 100 else 0)
+}
+
+// A failure between two additions leaves one list longer.
+class Halfway {
+    pub var a: List<Int> = []
+    pub var b: List<Int> = []
+
+    pub fun add(x: Int, y: Int) {
+        a.add(x)
+        b.add(x / y)
+    }
+
+    pub fun both(at: Int): Int = a[at] * 10 + b[at]
+}
+
+// What is given to the second list reads it, between the two additions.
+class Between {
+    pub var a: List<Int> = []
+    pub var b: List<Int> = []
+
+    pub fun add(x: Int) {
+        a.add(x)
+        b.add(b[a.count - 1])
+    }
+
+    pub fun first(x: Int) {
+        a.add(x)
+        b.add(x)
+    }
+}
+
+// An object let go of by one list looks at the other.
+class Item(owner: Owner, id: Int) : Closeable {
+    fun close() {
+        let of = owner
+        print("close $id of ${of.items.count} ${of.ids.count}")
+        tried("seen") { of.ids[of.items.count] }
+        tried("last") { of.ids[of.ids.count - 1] }
+    }
+}
+
+class Owner {
+    pub var ids: List<Int> = []
+    pub var items: List<Item> = []
+
+    pub fun add(id: Int) {
+        ids.add(id)
+        items.add(Item(self, id))
+    }
+
+    pub fun take() {
+        ids.removeLast()
+        items.removeLast()
+    }
+
+    pub fun takeFirst() {
+        items.removeLast()
+        ids.removeLast()
+    }
+}
+
+// Given by whoever makes it.
+value Given(a: List<Int> = [], b: List<Int> = []) {
+    pub mut fun add(x: Int) {
+        a.add(x)
+        b.add(x)
+    }
+
+    pub mut fun more() {
+        grow(&b)
+    }
+
+    pub fun at(i: Int): Int = a[i] * 10 + b[i]
+}
+
+fun grow(xs: inout List<Int>) {
+    xs.add(7)
+}
+
+// One of two lists changes in a way of its own.
+class Apart(mode: Int) {
+    pub var a: List<Int> = []
+    pub var b: List<Int> = []
+    pub var c: List<Int> = []
+    pub var d: List<Int> = []
+    pub var e: List<Int> = []
+    pub var f: List<Int> = []
+    pub var g: List<Int> = []
+
+    pub fun add(x: Int) {
+        a.add(x)
+        b.add(x)
+        c.add(x)
+        d.add(x)
+        e.add(x)
+        f.add(x)
+        g.add(x)
+    }
+
+    pub fun change() {
+        if mode > 0 {
+            b.add(1)
+        }
+        c = [1, 2, 3]
+        d.addAll([7, 8])
+        let more = { -> e.add(4) }
+        more()
+        let last = f.removeLast()
+        print(last)
+        for _ in 0..<2 {
+            g.add(0)
+            g.add(1)
+        }
+    }
+
+    pub fun all(at: Int) {
+        tried("a") { a[at] }
+        tried("b") { b[at] }
+        tried("c") { c[at] }
+        tried("d") { d[at] }
+        tried("e") { e[at] }
+        tried("f") { f[at] }
+        tried("g") { g[at] }
+    }
+}
+
+// Two additions for each one of the other.
+class Pairs {
+    pub var keys: List<Int> = []
+    pub var ends: List<Int> = []
+    pub var more: List<Int> = []
+
+    pub fun add(x: Int) {
+        keys.add(x)
+        ends.add(x)
+        ends.add(x + 1)
+        more.add(x)
+    }
+
+    pub fun at(i: Int): Int = keys[i] + ends[i] + more[i]
+}
+
+// Texts beside numbers: an element is read where it is.
+class Named {
+    pub var ids: List<Int> = []
+    pub var names: List<String> = []
+
+    pub fun add(id: Int, name: String) {
+        ids.add(id)
+        names.add(name)
+    }
+
+    pub fun size(at: Int): Int = names[at].byteCount * 100 + ids[at]
+
+    pub fun isA(at: Int): Bool = names[at] == "a longer name"
+}
+
+class Columns<T> {
+    pub var keys: List<T> = []
+    pub var counts: List<Int> = []
+
+    pub fun add(key: T) {
+        keys.add(key)
+        counts.add(0)
+    }
+
+    pub fun hit(at: Int) {
+        counts[at] += 1
+    }
+
+    pub fun at(i: Int): (T, Int) = (keys[i], counts[i])
+}
+
+@Soa
+value Point(x: Int, y: Int, on: Bool = true)
+
+// A tree kept in lists; `right` is cut short by who uses it.
+class Tree {
+    pub var left: List<Int> = []
+    pub var right: List<Int> = []
+    pub var key: List<Int> = []
+
+    pub fun add(k: Int, l: Int, r: Int) {
+        key.add(k)
+        left.add(l)
+        right.add(r)
+    }
+
+    pub fun find(k: Int): Int {
+        var at = 0
+        var n = 0
+        while at >= 0 {
+            n += 1
+            if key[at] == k {
+                return n
+            }
+            at = if k < key[at] then left[at] else right[at]
+        }
+        return -n
+    }
+}
+
+fun told(x: Int): Int {
+    print("told $x")
+    return x
+}
+
+fun main() {
+    let p = Packets()
+    for i in 0..<4 {
+        p.add(i, "n$i")
+    }
+    print(p.sum(3))
+    for at in [-1, 4, -9223372036854775807, 9223372036854775807] {
+        tried("links") { p.links[at] }
+        tried("kinds") { p.kinds[at] }
+        tried("done") { if p.done[at] then 1 else 0 }
+        tried("names") { p.names[at].byteCount }
+        tried("sum") { p.sum(at) }
+        tried("put") {
+            p.put(at, 9)
+            0
+        }
+    }
+    // What is written is computed before the index is looked at.
+    tried("written") {
+        p.kinds[9] = told(5)
+        0
+    }
+    print("${p.links} ${p.kinds} ${p.done} ${p.names}")
+    p.put(2, 50)
+    print(p.sum(2))
+    // A copy changes on its own.
+    var copy = p.kinds
+    copy.add(1)
+    copy[0] = 77
+    print("${copy.count} ${p.kinds.count} ${p.kinds[0]}")
+    // The index, or the value, empties the lists.
+    tried("emptied") { p.kinds[p.shrink()] }
+    p.add(1, "again")
+    p.add(2, "more")
+    tried("emptied") {
+        p.kinds[1] = p.shrink()
+        0
+    }
+    print("${p.links.count} ${p.names.count}")
+    tried("names") { p.names[4].byteCount }
+
+    let h = Halfway()
+    h.add(6, 2)
+    tried("halfway") {
+        h.add(1, 0)
+        0
+    }
+    print("${h.a} ${h.b}")
+    tried("first") { h.both(0) }
+    tried("a") { h.a[1] }
+    tried("b") { h.b[1] }
+    tried("both") { h.both(1) }
+
+    let w = Between()
+    w.first(3)
+    tried("between") {
+        w.add(4)
+        0
+    }
+    print("${w.a} ${w.b}")
+    tried("b") { w.b[1] }
+
+    let o = Owner()
+    for i in 1..3 {
+        o.add(i)
+    }
+    o.take()
+    o.takeFirst()
+    print("${o.ids} ${o.items.count}")
+    o.take()
+
+    var g = Given()
+    g.add(1)
+    print(g.at(0))
+    var uneven = Given([1, 2, 3], [4])
+    uneven.add(5)
+    print(uneven.at(1))
+    tried("uneven") { uneven.at(2) }
+    g.more()
+    print("${g.a} ${g.b}")
+    tried("more") { g.at(1) }
+
+    let c = Apart(1)
+    c.add(5)
+    c.add(6)
+    c.all(1)
+    c.change()
+    c.all(1)
+    c.all(2)
+    c.all(5)
+
+    let pairs = Pairs()
+    pairs.add(1)
+    pairs.add(5)
+    print(pairs.at(1))
+    tried("pairs") { pairs.at(2) }
+    print(pairs.ends[3])
+
+    let names: Columns<String> = Columns()
+    names.add("a")
+    names.add("b")
+    names.hit(1)
+    print(names.at(1))
+    tried("hit") {
+        names.hit(2)
+        0
+    }
+
+    let named = Named()
+    named.add(7, "a longer name")
+    named.add(8, "b")
+    print("${named.size(0)} ${named.size(1)} ${named.isA(0)} ${named.isA(1)}")
+    for at in [-1, 2] {
+        tried("size") { named.size(at) }
+        tried("isA") { if named.isA(at) then 1 else 0 }
+    }
+
+    var points = PointSoa()
+    points.add(Point(1, 2))
+    points.add(Point(3, 4, false))
+    print(points[1])
+    tried("point") { points[2].y }
+    tried("y") { points.y[2] }
+    tried("set") {
+        points[-1] = Point(0, 0)
+        0
+    }
+    _ = points.removeLast()
+    tried("y") { points.y[1] }
+    print("${points.count} ${points.on.count}")
+    points.clear()
+    tried("x") { points.x[0] }
+    print(points.removeLast() == null)
+
+    let t = Tree()
+    t.add(50, 1, 2)
+    t.add(20, -1, -1)
+    t.add(70, 9, -1)
+    print("${t.find(20)} ${t.find(70)} ${t.find(90)}")
+    tried("walk") { t.find(60) }
+}

@@ -1,0 +1,388 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists of one type that always have the same length (chapter 27.4), as
+// src/compiler-rs/dovy_mir/src/lower/level.rs finds them.
+//
+// ```text
+// class Packets {
+//     var links: List<Int> = []
+//     var kinds: List<Int> = []
+//     fun add(kind: Int) {
+//         links.add(-1)
+//         kinds.add(kind)
+//     }
+//     fun last(at: Int): Bool = links[at] < 0 and kinds[at] == 0
+// }
+// ```
+//
+// What one list for each field of a record comes to, and what `@Soa`
+// writes. An index that is in range for one of them is in range for all, so
+// each of their checks reads the count of the first: the backend then sees
+// one check of `at` in `last`, and not two.
+//
+// They have the same length because every instance starts with them all
+// empty, and because the program changes their lengths only in runs of
+// statements that do the same to each of them, one right after the other:
+// so many times `add`, `removeLast` or `clear`. Nothing can see them halfway:
+//
+// - what a run gives to `add`, after its first statement, is a literal, a
+//   constant, a variable, a field or a comparison of these. None of it can
+//   fail, call code of the program or read a list;
+// - `add` fails only where the program ends, for want of memory;
+// - `removeLast` and `clear` are followed only for elements without
+//   references: letting go of one could run a `close()`;
+// - a `shared class`, whose fields other fibers use, is left out, and so is
+//   every type of a program with interrupt handlers.
+//
+// Anything else that could change the length of one of them, or that is not
+// understood here, takes it out. A list is a value: a copy of one that is
+// changed elsewhere changes none of these.
+
+import check.{Body, Stmt, isComparison}
+import check.{E_LIT, E_LOCAL, E_CALL_C, E_UPCAST, E_CALL_VALUE, E_FIELD, E_CALL, E_NEW, E_LIFT, E_BINARY, E_LOGIC, E_BLOCK, E_LIST_LIT}
+import check.{S_LET, S_EXPR, S_ASSIGN, S_COMPOUND}
+import hir.{AdtKind, FuncKind}
+
+// The changes of a length that are followed.
+const STEPS: List<String> = ["List.add", "List.removeLast", "List.clear"]
+// What changes a list and not its length.
+const KEEPS: List<String> = ["List.set", "List.reserve", "List.reserveExtra"]
+
+// One statement that changes the length of a list: the field, the path to
+// the object that has it, and which of `STEPS` it is.
+value LengthStep(pub call: Int, pub adt: Int, pub index: Int, pub base: Int, pub what: Int)
+
+// The field `index` of `base` that an expression reads.
+value ListField(pub adt: Int, pub index: Int, pub base: Int)
+
+// A field that a parameter of a constructor fills.
+value FilledField(pub ctor: Int, pub param: Int, pub adt: Int, pub index: Int)
+
+// The lists that are looked at, and what was found.
+internal class Level(l: Lower) {
+    // Per type: the fields that may still have the same length, in groups.
+    var groups: Map<Int, List<List<Int>>> = [:]
+    var filled: List<FilledField> = []
+    // The constructors' parameters that some call gives anything but an
+    // empty list.
+    var given: Set<(Int, Int)> = Set()
+    // The parameters that some call leaves to their default.
+    var left: Set<(Int, Int)> = Set()
+
+    internal fun candidates() {
+        if l.list < 0 or not l.cx.interrupts().isEmpty {
+            return
+        }
+        for (i, def) in l.hir.adts.indexed() {
+            if def.kind == AdtKind.Enum or def.open or def.parent != null or def.shared or def.ctor < 0 or l.funcFile(def.ctor) == l.preludeFile {
+                continue
+            }
+            var lists: List<Int> = []
+            for (k, f) in def.fields.indexed() {
+                if not f.isWeak and l.tys.adtOf(f.ty) == l.list {
+                    lists.add(k)
+                }
+            }
+            if lists.count > 1 {
+                groups[i] = [lists]
+            }
+        }
+    }
+
+    // The fields found, each with the first of its group, once every body
+    // that the program may run was read.
+    internal fun found(): Map<(Int, Int), Int> {
+        // What the runtime calls gives what nobody here sees.
+        var apart: Set<Int> = Set()
+        for f in l.cx.exports() {
+            apart.add(f)
+            apart.add(l.cx.gateOf(f))
+        }
+        for f in l.cx.runtimeCalls() {
+            apart.add(f)
+        }
+        for f in l.ck.lateExpansions() {
+            apart.add(f)
+        }
+        for (a, b) in l.hir.kernels {
+            apart.add(a)
+            apart.add(b)
+        }
+        for i in 0..<l.hir.adts.count {
+            apart.add(l.cx.textForm(i))
+        }
+        for f in filled {
+            let at = (f.ctor, f.param)
+            if apart.contains(f.ctor) or given.contains(at) or (left.contains(at) and not startsEmpty(f.ctor, f.param)) {
+                out(f.adt, f.index)
+            }
+        }
+        var found: Map<(Int, Int), Int> = [:]
+        for (adt, of) in groups {
+            for g in of {
+                if g.count > 1 {
+                    for k in g {
+                        found[(adt, k)] = g[0]
+                    }
+                }
+            }
+        }
+        return found
+    }
+
+    // Whether the default of the parameter `p` of `ctor` is an empty list.
+    fun startsEmpty(ctor: Int, p: Int): Bool {
+        let params = l.hir.funcs[ctor].params
+        if p >= params.count or params[p].fallback < 0 {
+            return false
+        }
+        let body = l.bodyOf(params[p].fallback) ?? return false
+        return body.root >= 0 and empty(body, body.root)
+    }
+
+    // Whether `e` is a list just made, with no element.
+    fun empty(body: Body, e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind == E_CALL {
+            let def = l.hir.funcs[x.a]
+            return def.kind == FuncKind.Ctor and def.owner == l.list and x.items.isEmpty
+        }
+        return x.kind == E_LIST_LIT and x.items.isEmpty
+    }
+
+    // The field that `e` reads, when it is one of those looked at.
+    fun field(body: Body, e: Int): ListField? {
+        let x = body.exprs[e]
+        if x.kind != E_FIELD {
+            return null
+        }
+        let adt = l.tys.adtOf(body.exprs[x.a].ty)
+        let of = groups[adt] ?? return null
+        return if of.any({ it.contains(x.b) }) then ListField(adt, x.b, x.a) else null
+    }
+
+    // Something else may change the length of this list.
+    fun out(adt: Int, index: Int) {
+        let of = groups[adt] ?? return
+        groups[adt] = of.map({ it.filter({ it != index }) })
+    }
+
+    fun dropField(body: Body, e: Int) {
+        let f = field(body, e) ?? return
+        out(f.adt, f.index)
+    }
+
+    // ListField a function that the program may run.
+    internal fun body(f: Int, body: Body) {
+        if body.root < 0 or groups.isEmpty {
+            return
+        }
+        var all = under(body, body.root, true)
+        for x in body.liveLanes {
+            all.addAll(under(body, x.written, true))
+        }
+        // The runs first: what they change is not looked at again.
+        var seen: Set<Int> = Set()
+        for e in all {
+            if body.exprs[e].kind == E_BLOCK {
+                runs(body, body.exprs[e].stmts, body.exprs[e].a, &seen)
+            }
+        }
+        for e in all {
+            let x = body.exprs[e]
+            if x.kind == E_CALL {
+                let def = l.hir.funcs[x.a]
+                if x.b >= 0 and def.kind == FuncKind.MutMethod and not seen.contains(e) and not (ofList(x.a) and KEEPS.contains(def.name)) {
+                    dropField(body, x.b)
+                }
+                for (i, a) in x.items.indexed() {
+                    let p = x.places[i]
+                    if p >= def.params.count or def.params[p].isInout {
+                        dropField(body, a)
+                    }
+                }
+                if def.kind == FuncKind.Ctor and groups.containsKey(def.owner) {
+                    for (i, a) in x.items.indexed() {
+                        if not empty(body, a) {
+                            given.add((x.a, x.places[i]))
+                        }
+                    }
+                    for p in x.more {
+                        left.add((x.a, p))
+                    }
+                }
+            } else if x.kind == E_CALL_VALUE or x.kind == E_CALL_C {
+                for a in x.items {
+                    dropField(body, a)
+                }
+            } else if x.kind == E_BLOCK {
+                for s in x.stmts {
+                    if s.kind == S_ASSIGN or s.kind == S_COMPOUND {
+                        dropField(body, s.a)
+                    }
+                }
+            } else if x.kind == E_NEW and groups.containsKey(x.a) {
+                for (k, v) in x.items.indexed() {
+                    starts(f, body, x.a, k, v)
+                }
+            }
+        }
+    }
+
+    // The field `k` of a new instance is given `v`.
+    fun starts(f: Int, body: Body, adt: Int, k: Int, v: Int) {
+        if empty(body, v) {
+            return
+        }
+        // A variable of the constructor, which it names nowhere else.
+        let x = body.exprs[v]
+        if x.kind == E_LOCAL and once(body, x.a) {
+            for (p, l0) in body.params.indexed() {
+                if l0 == x.a {
+                    if l.hir.adts[adt].ctor == f {
+                        filled.add(FilledField(f, p, adt, k))
+                    } else {
+                        out(adt, k)
+                    }
+                    return
+                }
+            }
+            if madeEmpty(body, x.a) {
+                return
+            }
+        }
+        out(adt, k)
+    }
+
+    // Whether the variable `v` is a list made empty where it is declared.
+    fun madeEmpty(body: Body, v: Int): Bool {
+        for e in under(body, body.root, false) {
+            if body.exprs[e].kind == E_BLOCK and (body.exprs[e].stmts.any { it.kind == S_LET and it.a == v and it.b >= 0 and empty(body, it.b) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun ofList(f: Int): Bool {
+        let def = l.hir.funcs[f]
+        return def.owner == l.list and (def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod) and l.funcFile(f) == l.preludeFile
+    }
+
+    // The runs of `stmts` and `tail`, which follows them: each splits the
+    // groups of its type by how often it changes each list. What it covers
+    // is added to `seen`.
+    fun runs(body: Body, stmts: List<Stmt>, tail: Int, seen: inout Set<Int>) {
+        var run: List<LengthStep> = []
+        for i in 0..stmts.count {
+            let e = if i == stmts.count then tail else if stmts[i].kind == S_EXPR then stmts[i].a else -1
+            let found = if e >= 0 then step(body, e) else null
+            let goesOn = found != null and not run.isEmpty and run[0].what == found.what and run[0].adt == found.adt
+                and sameBase(body, run[0].base, found.base) and (body.exprs[found.call].items.all { steady(body, it) })
+            if not goesOn {
+                split(run)
+                run.clear()
+            }
+            if found != null {
+                seen.add(found.call)
+                run.add(found)
+            }
+        }
+        split(run)
+    }
+
+    // The change of a length that the statement `e` is.
+    fun step(body: Body, e: Int): LengthStep? {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b < 0 or not x.more.isEmpty {
+            return null
+        }
+        let f = field(body, x.b) ?? return null
+        let what = STEPS.indexOf(l.hir.funcs[x.a].name) ?? return null
+        let of = l.tys.argsOf(body.exprs[x.b].ty)
+        let quiet = what == 0 or (of.count > 0 and isPlain(of[0]))
+        return if ofList(x.a) and quiet and isPath(body, f.base) then LengthStep(e, f.adt, f.index, f.base, what) else null
+    }
+
+    // Whether computing `e` neither fails, runs code of the program nor
+    // reads a list.
+    fun steady(body: Body, e: Int): Bool {
+        let x = body.exprs[e]
+        let k = x.kind
+        if k == E_LIT or k == E_LOCAL {
+            return true
+        }
+        if k == E_FIELD {
+            let adt = l.tys.adtOf(body.exprs[x.a].ty)
+            if adt < 0 or l.hir.adts[adt].kind == AdtKind.Enum or x.b >= l.hir.adts[adt].fields.count {
+                return false
+            }
+            return not l.hir.adts[adt].fields[x.b].isWeak and steady(body, x.a)
+        }
+        if k == E_LIFT or k == E_UPCAST {
+            return steady(body, x.a)
+        }
+        if k == E_BINARY {
+            return isComparison(x.c) and isPlain(body.exprs[x.a].ty) and steady(body, x.a) and steady(body, x.b)
+        }
+        if k == E_LOGIC {
+            return steady(body, x.a) and steady(body, x.b)
+        }
+        // A constant, which was computed before the program runs.
+        if k == E_CALL and x.b < 0 and x.items.isEmpty {
+            let def = l.hir.funcs[x.a]
+            if def.kind != FuncKind.Free or not def.params.isEmpty {
+                return false
+            }
+            let its = l.bodyOf(x.a) ?? return false
+            return its.root >= 0 and its.exprs[its.root].kind == E_LIT
+        }
+        return false
+    }
+
+    fun split(run: List<LengthStep>) {
+        if run.isEmpty {
+            return
+        }
+        let adt = run[0].adt
+        var next: List<List<Int>> = []
+        for g in groups[adt] ?? return {
+            var left = g
+            while not left.isEmpty {
+                let times = timesOf(run, left[0])
+                next.add(left.filter({ timesOf(run, it) == times }))
+                left = left.filter({ timesOf(run, it) != times })
+            }
+        }
+        groups[adt] = next
+    }
+}
+
+// How often the run changes the list of the field `k`.
+fun timesOf(run: List<LengthStep>, k: Int): Int {
+    var n = 0
+    for s in run {
+        if s.index == k {
+            n += 1
+        }
+    }
+    return n
+}
+
+// Whether `e` names a variable, or a field of one: reading it runs nothing.
+fun isPath(body: Body, e: Int): Bool {
+    let x = body.exprs[e]
+    return x.kind == E_LOCAL or x.kind == E_FIELD and isPath(body, x.a)
+}
+
+// Whether `a` and `b` are the same path. Nothing between two statements of
+// a run changes what it names: they change lists only.
+fun sameBase(body: Body, a: Int, b: Int): Bool {
+    let x = body.exprs[a]
+    let y = body.exprs[b]
+    if x.kind == E_LOCAL or y.kind == E_LOCAL {
+        return x.kind == y.kind and x.a == y.a
+    }
+    return x.kind == E_FIELD and y.kind == E_FIELD and x.b == y.b and sameBase(body, x.a, y.a)
+}

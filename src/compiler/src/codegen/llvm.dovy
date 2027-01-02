@@ -183,6 +183,11 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
     pub var lengthTag: Int = 0
     pub var roomTag: Int = 0
     pub var numberTag: Int = 0
+    // What an access to the length of a list, to an element of one and to a
+    // field of an object is annotated with: the scope it is in, and the two
+    // it is not. They are never the same bytes, so a store to one leaves
+    // what was read of the others in registers.
+    pub var scopes: List<String> = []
     // The parameters read where the caller has them (`lentParams`).
     pub var lent: List<List<Bool>> = []
     // The lambdas and functions the program makes values of, by the types
@@ -220,6 +225,16 @@ internal class Module(pub program: Program, pub triple: String, pub dot: DotFeat
         lengthTag = listTag("length", lists)
         roomTag = listTag("room", lists)
         numberTag = listTag("number", lists)
+        let domain = md("!{!\"dovy memory\"}")
+        var kinds: List<Int> = []
+        for s in ["head", "elements", "object"] {
+            kinds.add(md("!{!\"$s\", !$domain}"))
+        }
+        for i in 0..<3 {
+            let own = md("!{!${kinds[i]}}")
+            let others = md("!{!${kinds[(i + 1) % 3]}, !${kinds[(i + 2) % 3]}}")
+            scopes.add(", !alias.scope !$own, !noalias !$others")
+        }
     }
 
     pub fun md(text: String): Int {

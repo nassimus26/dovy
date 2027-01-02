@@ -43,6 +43,9 @@ internal class OwnLists {
     internal var fields: Set<(Int, Int)> = Set()
     // The `inout` parameters that every call gives such a list.
     internal var params: Set<(Int, Int)> = Set()
+    // The fields whose list always has the length of another of the same
+    // object, and that one (level.dovy).
+    internal var level: Map<(Int, Int), Int> = [:]
     internal var values: Set<Int> = Set()
     internal var read: Set<Int> = Set()
 
@@ -58,7 +61,7 @@ internal class OwnLists {
 
     fun ours(l: Lower, t: Type): Bool {
         let adt = l.tys.adtOf(t)
-        return adt >= 0 and (values.contains(adt) or fields.toList().any { it.0 == adt })
+        return adt >= 0 and (values.contains(adt) or (fields.toList().any { it.0 == adt }) or (level.keys.any { it.0 == adt }))
     }
 
     fun gives(f: Int): Bool = params.toList().any { it.0 == f }
@@ -138,7 +141,7 @@ fun reached(l: Lower, values: Set<Int>): List<Int> {
 }
 
 // The expressions under `root`, `root` included; `lambdas` too.
-fun under(body: Body, root: Int, lambdas: Bool): List<Int> {
+internal fun under(body: Body, root: Int, lambdas: Bool): List<Int> {
     var out: List<Int> = []
     var left = [root]
     while true {
@@ -174,7 +177,7 @@ fun inPlace(body: Body, e: Int): Bool {
 }
 
 // Whether `body` names the variable `v` in one place alone.
-fun once(body: Body, v: Int): Bool {
+internal fun once(body: Body, v: Int): Bool {
     if body.root < 0 {
         return false
     }
@@ -187,16 +190,18 @@ fun once(body: Body, v: Int): Bool {
     return n == 1
 }
 
-fun isLocal(body: Body, e: Int, v: Int): Bool = body.exprs[e].kind == E_LOCAL and body.exprs[e].a == v
+internal fun isLocal(body: Body, e: Int, v: Int): Bool = body.exprs[e].kind == E_LOCAL and body.exprs[e].a == v
 
 fun readsSelf(body: Body, e: Int): Bool = body.exprs[e].kind == E_LOCAL and body.locals[body.exprs[e].a].isSelf
 
-fun isPlain(t: Type): Bool = t.isNumeric or t.kind == TypeKind.Bool or t.kind == TypeKind.Char
+internal fun isPlain(t: Type): Bool = t.isNumeric or t.kind == TypeKind.Bool or t.kind == TypeKind.Char
 
 // What is known of the lists in fields of the program.
 internal fun findAlone(l: Lower): OwnLists {
     let a = Alone(l)
     a.candidates()
+    let level = Level(l)
+    level.candidates()
     let out = OwnLists()
     // The members of a value found to be copied may run after all.
     while true {
@@ -213,11 +218,13 @@ internal fun findAlone(l: Lower): OwnLists {
             let body = l.bodyOf(f)
             if body != null {
                 a.body(l.hir.funcs[f], body)
+                level.body(f, body)
             }
         }
         a.settle()
     }
     out.params = a.params(out.read)
+    out.level = level.found()
     out.fields = a.fields
     out.values = a.values
     return out

@@ -10,10 +10,15 @@
 // the loop ends, that variable keeps the block, and the loop needs no
 // reference of its own. The same holds for a row, `for v in rows[i]`, when
 // nothing changes `rows`.
+//
+// `for v in rows[i] { rows[w].add(v) }` changes a row, which is another one
+// unless `i` is `w`. When neither changes in the loop, that is asked once,
+// before it: the loop holds the row it goes through only when it is the one
+// that changes (`heldRow`).
 
 import check.children
-import check.{E_LOCAL, E_LAMBDA, E_FIELD, E_CALL, E_BLOCK, E_LIFT, E_NON_NULL, E_FOR_EACH}
-import check.{S_USE, S_ASSIGN, S_COMPOUND}
+import check.{E_LIT, E_LOCAL, E_LAMBDA, E_FIELD, E_CALL, E_BLOCK, E_LIFT, E_NON_NULL, E_FOR_EACH, E_FOR_RANGE}
+import check.{S_LET, S_USE, S_ASSIGN, S_COMPOUND}
 import hir.{AdtKind, FuncKind}
 import types.{Type, TypeKind}
 
@@ -67,6 +72,88 @@ extend FnLower {
     internal fun staysDuring(e: Int, loopE: Int): Bool {
         let root = valueRoot(e)
         return root >= 0 and leaves(loopE, e, root) and not (byRef(root) and reachedByOthers(root))
+    }
+
+    // The indices of the rows that `loopE` changes, for the row `list`,
+    // `rows[i]`, when all that it may change of `rows` is the content of
+    // some of its rows, by the members of `List`, and it leaves these indices
+    // as they are. The rows hold numbers: changing one lets go of nothing.
+    internal fun heldRow(list: Int, loopE: Int): List<Int>? {
+        let r = self.listGet(list)
+        if r < 0 {
+            return null
+        }
+        let elem = l.listElem(ty(list)) ?? return null
+        if mayWrite(body.exprs[list].items[0]) or l.managed(elem) or changedRows != null {
+            return null
+        }
+        changedRows = []
+        let stays = staysDuring(r, loopE)
+        let changed = changedRows ?? return null
+        changedRows = null
+        return if stays and not changed.isEmpty and (changed.all { fixedDuring(it, loopE) }) then changed else null
+    }
+
+    // Whether `e` is a literal, or a variable that is there before `loopE`
+    // runs and that `loopE` leaves as it is.
+    fun fixedDuring(e: Int, loopE: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_LOCAL {
+            return x.kind == E_LIT
+        }
+        let d = body.locals[x.a]
+        return not d.boxed and not d.isInout and not cells[x.a] and (isParam(x.a) or binds(body.root, x.a)) and not binds(loopE, x.a) and not assigns(loopE, x.a)
+    }
+
+    // Whether a `let` or a loop under `root` declares the variable `v`.
+    fun binds(root: Int, v: Int): Bool {
+        for e in under(body, root, true) {
+            let x = body.exprs[e]
+            if x.kind == E_BLOCK and (x.stmts.any { it.kind == S_LET and it.a == v }) {
+                return true
+            }
+            if (x.kind == E_FOR_EACH or x.kind == E_FOR_RANGE) and x.c == v {
+                return true
+            }
+        }
+        return false
+    }
+
+    // Whether `loopE` gives the variable `v` another value.
+    fun assigns(loopE: Int, v: Int): Bool {
+        for e in under(body, loopE, true) {
+            let x = body.exprs[e]
+            if x.kind == E_BLOCK and (x.stmts.any { (it.kind == S_ASSIGN or it.kind == S_COMPOUND) and isLocal(body, it.a, v) }) {
+                return true
+            }
+            if x.kind == E_CALL {
+                let params = l.hir.funcs[x.a].params
+                for (i, a) in x.items.indexed() {
+                    if isLocal(body, a, v) and (x.places[i] >= params.count or params[x.places[i]].isInout) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    // Whether the call of `f` on `r` changes the content of a row of `path`
+    // and no more: its index is then noted for `heldRow`.
+    fun changesRow(f: Int, r: Int, path: Int): Bool {
+        let def = l.hir.funcs[f]
+        let noted = changedRows ?? return false
+        if def.owner != l.list or def.kind != FuncKind.MutMethod or l.funcFile(f) != l.preludeFile {
+            return false
+        }
+        let rows = self.listGet(r)
+        if rows < 0 or not self.onePath(rows, path) {
+            return false
+        }
+        var all = noted
+        all.add(body.exprs[r].items[0])
+        changedRows = all
+        return true
     }
 
     // The variable that the path `e` starts at, when it goes through values
@@ -134,9 +221,10 @@ extend FnLower {
                 }
             }
             if x.b >= 0 {
-                let reads = def.kind == FuncKind.Method
-                let member = reads and def.owner == l.list and l.funcFile(x.a) == l.preludeFile
-                if not (member and self.onePath(x.b, path))
+                // An extension takes a copy of what it is called on.
+                let reads = def.kind == FuncKind.Method or def.kind == FuncKind.Extension or def.kind == FuncKind.Getter
+                let member = def.kind == FuncKind.Method and def.owner == l.list and l.funcFile(x.a) == l.preludeFile
+                if not (member and self.onePath(x.b, path)) and not (not reads and changesRow(x.a, x.b, path))
                     and ((not reads and goesThrough(x.b, path)) or not leaves(x.b, path, root)) {
                         return false
                     }

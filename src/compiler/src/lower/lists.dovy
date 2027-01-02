@@ -372,6 +372,7 @@ extend FnLower {
     // Fail unless `0 <= index < n`: two signed comparisons rather than
     // one unsigned, so that a loop's own `i < n` decides the second.
     internal fun checkIndexAgainst(n: Operand, index: Operand) {
+        // Made first in every case, as the Rust compiler does.
         let s = l.noSite()
         // An index that is a parameter of the function does not move: no
         // loop here says anything of it, and one unsigned comparison
@@ -381,12 +382,7 @@ extend FnLower {
             else             -> false
         }
         if fixed {
-            let good = newBlock()
-            let bad = newBlock()
-            let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, n, s))
-            termTo(Terminator.Branch(ok, good, bad), bad)
-            let here = siteHere()
-            termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
+            checkIndexOnce(n, index)
             return
         }
         let num = Num.Int(64, true)
@@ -401,6 +397,131 @@ extend FnLower {
         termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
     }
 
+    // `checkIndexAgainst` in one unsigned comparison.
+    fun checkIndexOnce(n: Operand, index: Operand) {
+        let s = l.noSite()
+        let good = newBlock()
+        let bad = newBlock()
+        let ok = compute(MTy.I8, Rvalue.Bin(BinOp.Lt, Num.Int(64, false), index, n, s))
+        termTo(Terminator.Branch(ok, good, bad), bad)
+        let here = siteHere()
+        termTo(Terminator.Trap(TrapKind.IndexOutOfRange, here), good)
+    }
+
+    // Fail unless `0 <= index < count` of the list `p`, which `r` is, for
+    // the index that `idx` gives.
+    internal fun checkIndexOf(r: Int, idx: Int, p: Operand, index: Operand) {
+        let n = if mayWrite(idx) then null else levelCount(r)
+        if n != null {
+            checkIndexAgainst(n, index)
+        } else {
+            checkIndex(p, index)
+        }
+    }
+
+    // The first of the fields whose lists always have the length of the one
+    // that the field `r` reads (level.dovy), when it is another one; -1
+    // otherwise.
+    fun levelField(r: Int): Int {
+        let x = body.exprs[r]
+        if x.kind != E_FIELD or l.sharedLists or l.session != null or not rowHolder(x.a) {
+            return -1
+        }
+        let adt = l.tys.adtOf(body.exprs[x.a].ty)
+        let first = (if adt >= 0 then l.aloneLists().level[(adt, x.b)] else null) ?? return -1
+        return if first != x.b then first else -1
+    }
+
+    // The count of the list that `r` reads, taken from the first of those
+    // that always have its length, so that the checks of one index in
+    // several of them are one.
+    fun levelCount(r: Int): Operand? {
+        let first = levelField(r)
+        if first < 0 {
+            return null
+        }
+        let p = self.fieldPlace(body.exprs[r].a, first, true, Holding.No) ?? return null
+        return listLen(Operand.Copy(p))
+    }
+
+    // Notes the two elements of `at = if c then left[at] else right[at]`, a
+    // step down a tree. Each keeps a check of its own, against its own list:
+    // with one check for both, the optimizer makes one load of the two, from
+    // a list that `c` chooses, and the processor no longer goes on down the
+    // side it expects while it computes `c`.
+    internal fun noteSteps(target: Int, value: Int) {
+        let to = body.exprs[target]
+        let x = body.exprs[value]
+        if to.kind != E_LOCAL or x.kind != E_IF or x.c < 0 {
+            return
+        }
+        for side in [x.b, x.c] {
+            var arm = side
+            while body.exprs[arm].kind == E_BLOCK and body.exprs[arm].stmts.isEmpty and body.exprs[arm].a >= 0 {
+                arm = body.exprs[arm].a
+            }
+            if listGet(arm) >= 0 {
+                let idx = body.exprs[body.exprs[arm].items[0]]
+                if idx.kind == E_LOCAL and idx.a == to.a {
+                    walkSteps.add(arm)
+                }
+            }
+        }
+    }
+
+    // `xs[i]` with `xs` of `levelField` and elements that hold no
+    // references; null when `e` is no such read.
+    internal fun levelGet(e: Int): Val? {
+        let r = listGet(e)
+        if r < 0 {
+            return null
+        }
+        let elem = l.listElem(ty(r)) ?? return null
+        let idx = body.exprs[e].items[0]
+        if isProved(e) or l.managed(elem) or l.mty(elem) == null or mayWrite(idx) or walkSteps.contains(e) or levelField(r) < 0 {
+            return null
+        }
+        let iv = expr(idx)
+        let index = op(iv, MTy.I64)
+        let n = levelCount(r) ?? return null
+        checkIndexOnce(n, index)
+        let list = self.readPlace(r) ?? return null
+        let place = elemPlace(Operand.Copy(list), index, elem) ?? return null
+        let t = temp(place.ty)
+        store(t, at(place))
+        return at(t)
+    }
+
+    // `xs[i] = v` with `xs` a field whose list nothing else has: written
+    // where the field is read, so that the backend sees which memory each
+    // access is to. The index and the value change nothing.
+    internal fun aloneSet(e: Int): Bool {
+        let r = self.mapCall(e, "List.set")
+        if r < 0 {
+            return false
+        }
+        let elem = l.listElem(ty(r)) ?? return false
+        let idx = self.argOf(e, 0)
+        let value = self.argOf(e, 1)
+        if isProved(e) or l.managed(elem) or l.mty(elem) == null or body.exprs[r].kind != E_FIELD or not rowHolder(body.exprs[r].a) {
+            return false
+        }
+        if not fieldAlone(r) or mayWrite(idx) or mayWrite(value) {
+            return false
+        }
+        let iv = expr(idx)
+        let index = op(iv, MTy.I64)
+        let v = expr(value)
+        let known = levelCount(r)
+        let at0 = self.place(r) ?? return false
+        let list = Operand.Copy(localPlace(ptrLocal(Operand.Copy(at0)), MTy.Ptr))
+        let n = known ?? blockLen(list)
+        checkIndexOnce(n, index)
+        let place = elemPlace(list, index, elem) ?? return false
+        store(place, v)
+        return true
+    }
+
     // The site of the code being lowered, for a failure.
     internal fun siteHere(): Int = l.addData(hexOf("${l.displays[loc.file]}:${loc.line}"))
 
@@ -411,6 +532,7 @@ extend FnLower {
         let size = l.program.sizeOf(emty)
         let addr = compute(MTy.Ptr, Rvalue.Offset(p, index, size))
         let local = ptrLocal(addr)
+        func.listElems.add(local)
         return Place(true, local, LIST_ELEMS, emty)
     }
 
@@ -1166,8 +1288,17 @@ extend FnLower {
             lentBy = elementOfKept(list, loopE)
         }
         let stable = lentBy >= 0 or stableList(list) or self.staysDuring(list, loopE)
+        let changed = if stable then null else self.heldRow(list, loopE)
         let restore = beginInPlace([loopE], [list])
         openTemps()
+        if changed != null {
+            let (snap, held) = rowHeldIf(listGet(list), body.exprs[list].items[0], isProved(list), changed, lt)
+            closeTemps()
+            own(at(held), lt)
+            eachOf(v, list, loopE, snap, elem)
+            endInPlace(restore)
+            return
+        }
         let lv = if lentBy >= 0 then lendElement(lentBy, body.exprs[list].items[0], isProved(list)) else expr(list)
         let snap = temp(MTy.Ptr)
         if stable {
@@ -1179,6 +1310,42 @@ extend FnLower {
             closeTemps()
             own(at(snap), lt)
         }
+        eachOf(v, list, loopE, snap, elem)
+        endInPlace(restore)
+    }
+
+    // Row `idx` of `r`, for a loop that may change those at `changed`: the
+    // row, and a second reference to it if it is one of them, or null.
+    fun rowHeldIf(r: Int, idx: Int, proved: Bool, changed: List<Int>, lt: Type): (Place, Place) {
+        let iv = expr(idx)
+        let index = compute(MTy.I64, Rvalue.Use(op(iv, MTy.I64)))
+        let lv = expr(r)
+        let list = op(lv, MTy.Ptr)
+        if not proved {
+            checkIndexOf(r, idx, list, index)
+        }
+        let place = elemPlace(list, index, lt) ?? fail("lowering: a list is a word")
+        let snap = temp(MTy.Ptr)
+        store(snap, at(place))
+        let held = temp(MTy.Ptr)
+        assign(held, Rvalue.Use(intOp(0, MTy.Ptr)))
+        let hold = newBlock()
+        let go = newBlock()
+        for x in changed {
+            let other = op(expr(x), MTy.I64)
+            let same = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, Num.Int(64, true), index, other, l.noSite()))
+            let next = newBlock()
+            termTo(Terminator.Branch(same, hold, next), next)
+        }
+        termTo(Terminator.Goto(go), hold)
+        retain(at(snap), lt)
+        store(held, at(snap))
+        termTo(Terminator.Goto(go), go)
+        return (snap, held)
+    }
+
+    // The turns of `for v in list`, whose block is in `snap`.
+    fun eachOf(v: Int, list: Int, loopE: Int, snap: Place, elem: Type) {
         let n = listLen(Operand.Copy(snap))
         let i = temp(MTy.I64)
         assign(i, Rvalue.Use(intOp(0, MTy.I64)))
@@ -1203,7 +1370,6 @@ extend FnLower {
         termTo(Terminator.Goto(latch), latch)
         assign(i, Rvalue.Bin(BinOp.Add, num, Operand.Copy(i), intOp(1, MTy.I64), s))
         termTo(Terminator.Goto(cond), exit)
-        endInPlace(restore)
     }
 
     // The receiver of `list` when it is `rows[i]` with `rows` a list that
@@ -1343,7 +1509,7 @@ extend FnLower {
         let iv = expr(idx)
         let index = op(iv, MTy.I64)
         if not proved {
-            checkIndex(list, index)
+            checkIndexOf(r, idx, list, index)
         }
         let place = elemPlace(list, index, elem) ?? return Val.None
         // Read once into a temporary: whoever keeps the value counts and
@@ -1468,7 +1634,7 @@ extend FnLower {
         let iv = expr(body.exprs[e].items[0])
         let index = op(iv, MTy.I64)
         if not isProved(e) {
-            checkIndex(block, index)
+            checkIndexOf(r, body.exprs[e].items[0], block, index)
         }
         let place = elemPlace(block, index, elem) ?? return Val.None
         let t = temp(place.ty)
@@ -1734,7 +1900,7 @@ extend FnLower {
         let p = op(list, MTy.Ptr)
         let i = op(iv, MTy.I64)
         if not isProved(e) {
-            checkIndex(p, i)
+            checkIndexOf(x.b, index, p, i)
         }
         return elemPlace(p, i, elem)
     }
