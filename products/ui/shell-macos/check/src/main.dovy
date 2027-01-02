@@ -972,6 +972,17 @@ fun Slide(busy: State<Int>, far: State<Bool>) {
 // Metal takes 100 ms a frame, draws too few in the time a real one is given.
 fun slowness(): Int = os.env("DOVY_CHECK_SLOW")?.toInt() ?? 1
 
+// Keeps the program busy for `ms`: runs the window until `Slow` has run that
+// long. The frame it runs in is due some time later, and a wait for it may
+// end late, so a fixed wait could stop before.
+fun keepBusy(app: AppWindow, busy: State<Int>, ms: Int) {
+    let end = Instant.now() + Duration(ms * 1000000)
+    busy.value = ms
+    while Instant.now() < end {
+        app.runFor(4ms)
+    }
+}
+
 // The list glides on, a spinner turns and an animated width grows while the
 // program is busy.
 fun checkGliding(b: Bench) {
@@ -1005,8 +1016,7 @@ fun checkGliding(b: Bench) {
         let before = place()
         let frames = app.carriedFrames
         let began = Instant.now()
-        busy.value = 400 * slowness()
-        app.pump()
+        keepBusy(app, busy, 400 * slowness())
         let took = (Instant.now() - began).nanos / 1000000
         app.runFor(20ms)
         let carried = app.carriedFrames - frames
@@ -1032,9 +1042,7 @@ fun checkGliding(b: Bench) {
         let busy = held ?? fail("no state")
         app.runFor(50ms)
         let frames = app.carriedFrames
-        busy.value = 400 * slowness()
-        // Until a frame is due.
-        app.runFor(20ms)
+        keepBusy(app, busy, 400 * slowness())
         let carried = app.carriedFrames - frames
         print("  $carried frames in ${400 * slowness()} ms")
         b.r.that(if app.renderer == "metal" then carried >= 8 else carried == 0, "$carried frames while busy")
@@ -1057,8 +1065,7 @@ fun checkGliding(b: Bench) {
         app.runFor(Duration(150000000 * slowness()))
         let before = wide()
         let frames = app.carriedFrames
-        busy.value = 250 * slowness()
-        app.runFor(20ms)
+        keepBusy(app, busy, 250 * slowness())
         let carried = app.carriedFrames - frames
         busy.value = 0
         app.runFor(20ms)
