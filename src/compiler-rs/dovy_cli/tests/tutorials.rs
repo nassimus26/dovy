@@ -2875,7 +2875,8 @@ fn refused(dir: &Path, args: &[&str]) -> String {
 /// Every example on the home page (one per tab) runs and prints what the
 /// page shows. A second run, `$ dovy run port.dovy    # with connect(70000)`,
 /// is of the program with that call in place of the one that has a number
-/// there: it does not compile, and the page shows lines of what `dovy` says.
+/// there, or else of the first: it does not compile, and the page shows lines
+/// of what `dovy` says.
 #[test]
 fn the_home_page_service_runs_as_shown() {
     let html = std::fs::read_to_string(repo().join("site/index.html")).unwrap();
@@ -2907,11 +2908,13 @@ fn the_home_page_service_runs_as_shown() {
         if let Some((call, shown)) = second {
             let call = unescape(call);
             let callee = &call[..=call.find('(').expect("a call")];
-            let at = code
-                .match_indices(callee)
-                .map(|(i, _)| i)
-                .find(|i| code[i + callee.len()..].starts_with(|c: char| c.is_ascii_digit()))
-                .unwrap_or_else(|| panic!("{name}: no `{callee}` with a number"));
+            let calls: Vec<usize> =
+                code.match_indices(callee).map(|(i, _)| i).filter(|i| !code[..*i].ends_with("fun ")).collect();
+            let at = *calls
+                .iter()
+                .find(|i| code[*i + callee.len()..].starts_with(|c: char| c.is_ascii_digit()))
+                .or(calls.first())
+                .unwrap_or_else(|| panic!("{name}: no call of `{callee}`"));
             let end = at + code[at..].find(')').unwrap() + 1;
             std::fs::write(dir.join(name), format!("{}{call}{}", &code[..at], &code[end..])).unwrap();
             let got = lines(&refused(&dir, &["run", name]));
