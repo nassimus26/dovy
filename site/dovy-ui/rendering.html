@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -124,9 +124,14 @@
 <tr><td>Display list</td><td>Each component records drawing commands (paths, text runs, images, shadows, clips, effects) into a list kept between frames</td></tr>
 <tr><td>Rasterization</td><td>A GPU renderer turns the lists into pixels: Metal on Apple systems, Direct3D 12 on Windows, Vulkan on Linux and Android, WebGPU on the web with WebGL 2 where WebGPU is missing; a CPU rasterizer for headless runs and tests</td></tr>
 <tr><td>3D scenes</td><td><code>Op.Scene</code> holds meshes, their matrices, materials and textures, directional and point lights, and image-based lighting (<code>SceneEnvironment</code>, optionally drawn as the background with <code>showEnvironment</code>)<details class="more"><summary>Read more</summary><ul><li>it is drawn with a depth buffer of its own and per-pixel shading, by Vulkan's scene pipeline or, elsewhere, by the reference rasterizer, whose image the other back ends draw.</li><li>Dovy-3D's <code>Viewport3D</code> draws through it</li></ul></details></td></tr>
-<tr><td>Text</td><td>Shaping through HarfBuzz, bidirectional text and line breaking by the Unicode algorithms of the standard library, glyphs from system fonts with bundled fallbacks, cached in an atlas</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Stage</th><th>What it does</th></tr>
+<tr><td>Text</td><td>Shaping by the toolkit's own shaper (Arabic, the Indic scripts, Khmer and Myanmar as HarfBuzz shapes them), bidirectional text and line breaking by the Unicode algorithms of the standard library, glyphs from system fonts with bundled fallbacks, cached in an atlas</td></tr>
 <tr><td>Composition</td><td>Layers for scrolling, animation and video, composed on the GPU at the display's refresh rate, with frame pacing that keeps work off the frame's critical path</td></tr>
 </table></div>
+</details>
 <h2 id="shared-with-dovy-ai">Shared with Dovy-AI</h2>
 <p>The renderer shares its GPU layer with <code>@Kernel</code> and the <code>gpu</code> package of <a href="../dovy-ai/gpu.html">Dovy-AI</a>, so a chart or an image filter written as a kernel draws straight into the interface. Metal comes from Dovy-AI; Vulkan, Direct3D 12 and WebGPU are built for the renderer and reused by <code>@Kernel</code>.</p>
 <h2 id="performance-targets">Performance targets</h2>

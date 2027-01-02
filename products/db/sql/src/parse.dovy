@@ -1,0 +1,2728 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The SQL subset: tokens, the syntax tree, and a recursive-descent parser.
+//
+//   create table t (c type [encrypted [deterministic | randomized]], ...)
+//          [with (storage = rows | columns, encrypted = true | false)]
+//   create index i on t (c)          drop table t      drop index i
+//   alter table t set storage = rows | columns
+//   alter table t add [column] [if not exists] c type [constraints], ...
+//   insert into t [(c, ...)] values (e, ...), ...
+//   select [distinct] items from t [a] [[left] join u [b] on e]...
+//          [where e] [group by e, ...] [having e] [order by e [asc|desc], ...]
+//          [limit n] [offset n] [for update | for no key update | for share
+//          | for key share [nowait | skip locked]]
+//   update t set c = e, ... [where e]          delete from t [where e]
+//   begin [isolation level serializable | repeatable read | read committed]
+//   commit   rollback   savepoint s   rollback to [savepoint] s   release [savepoint] s
+//   lock table t in <mode> mode [nowait]
+//
+// Types: int, bigint, integer, float, double precision, real, text,
+// varchar, boolean. Expressions: literals, $n parameters, columns
+// (`c` or `t.c`), + - * / %, ||, = <> != < <= > >=, and, or, not,
+// is [not] null, [not] in (...), between, like, and the functions
+// count, sum, avg, min, max, lower, upper, length, coalesce, abs.
+
+import dovydb.*
+
+pub value SqlError(pub detail: String, pub code: String = "42601") : Error {
+    pub get message: String = detail
+}
+
+internal enum Tok {
+    Word(text: String)        // an identifier or a keyword, lowercased
+    Quoted(text: String)      // "an identifier", as written
+    Num(text: String)
+    Str(text: String)
+    Param(n: Int)
+    Sym(text: String)
+    End
+}
+
+internal fun isWordByte(c: Int): Bool =
+    (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95 or c >= 128
+
+internal fun lex(sql: String): Result<List<Tok>, SqlError> {
+    let (toks, _) = lexAt(sql)?
+    return Ok(toks)
+}
+
+// The tokens of `sql` with the byte offset each starts at, so a definition
+// (a view's query, a default, a check) is kept as the text it was written in.
+internal fun lexAt(sql: String): Result<(List<Tok>, List<Int>), SqlError> {
+    let b = sql.bytes()
+    var out = List<Tok>()
+    var starts = List<Int>()
+    var last = 0
+    var i = 0
+    while i < b.count {
+        while starts.count < out.count {
+            starts.add(last)
+        }
+        let c = Int(b[i])
+        if c == 32 or c == 9 or c == 10 or c == 13 {
+            i += 1
+            continue
+        }
+        if c == 45 and i + 1 < b.count and Int(b[i + 1]) == 45 {
+            while i < b.count and Int(b[i]) != 10 {
+                i += 1
+            }
+            continue
+        }
+        last = i
+        if (c >= 48 and c <= 57) or (c == 46 and i + 1 < b.count and Int(b[i + 1]) >= 48 and Int(b[i + 1]) <= 57) {
+            var j = i
+            var split = false
+            while j < b.count {
+                let d = Int(b[j])
+                if d < 48 or d > 57 {
+                    if d == 95 and parts(b, j) {
+                        split = true
+                    } else if d != 46 and d != 101 and d != 69 and not signsExponent(b, j) {
+                        break
+                    }
+                }
+                j += 1
+            }
+            let digits = sql.__slice(i, j)
+            out.add(Tok.Num(if split { digits.replace("_", "") } else { digits }))
+            i = j
+            continue
+        }
+        if isWordByte(c) {
+            var j = i
+            var small = true
+            while j < b.count and isWordByte(Int(b[j])) {
+                let d = Int(b[j])
+                if d >= 128 or d >= 65 and d <= 90 {
+                    small = false
+                }
+                j += 1
+            }
+            let word = sql.__slice(i, j)
+            out.add(Tok.Word(if small { word } else { word.lower() }))
+            i = j
+            continue
+        }
+        if c == 39 or c == 34 {
+            // 'text' with '' for a quote; "identifier" likewise.
+            let quote = u8(c)
+            var j = b.indexOf(quote, i + 1) ?? return Err(SqlError("unterminated quoted text"))
+            var text = ""
+            if j + 1 < b.count and b[j + 1] == quote {
+                let buf = ByteBuffer()
+                var from = i + 1
+                while j + 1 < b.count and b[j + 1] == quote {
+                    buf.addBytes(b.slice(from, j + 1))
+                    from = j + 2
+                    j = b.indexOf(quote, from) ?? return Err(SqlError("unterminated quoted text"))
+                }
+                buf.addBytes(b.slice(from, j))
+                text = buf.toBytes().decodeUtf8() ?? ""
+            } else {
+                // Between two ASCII bytes of valid text.
+                text = sql.__slice(i + 1, j)
+            }
+            out.add(if c == 39 { Tok.Str(text) } else { Tok.Quoted(text) })
+            i = j + 1
+            continue
+        }
+        if c == 36 {
+            var j = i + 1
+            while j < b.count and Int(b[j]) >= 48 and Int(b[j]) <= 57 {
+                j += 1
+            }
+            out.add(Tok.Param((b.slice(i + 1, j).decodeUtf8() ?? "").toInt() ?? 0))
+            i = j
+            continue
+        }
+        // Signs that never start a longer one.
+        if c == 40 or c == 41 or c == 44 {
+            out.add(Tok.Sym(if c == 40 { "(" } else if c == 41 { ")" } else { "," }))
+            i += 1
+            continue
+        }
+        if c == 42 or c == 43 or c == 46 or c == 59 or c == 61 {
+            out.add(Tok.Sym(sql.__slice(i, i + 1)))
+            i += 1
+            continue
+        }
+        let three = if i + 2 < b.count { b.slice(i, i + 3).decodeUtf8() ?? "" } else { "" }
+        if three == "->>" or three == "<->" {
+            out.add(Tok.Sym(three))
+            i += 3
+            continue
+        }
+        let two = if i + 1 < b.count { b.slice(i, i + 2).decodeUtf8() ?? "" } else { "" }
+        if two == "<=" or two == ">=" or two == "<>" or two == "!=" or two == "||" or two == "->" or two == "::" or two == "@@" or two == "&&" or two == "@>" or two == "<@" {
+            out.add(Tok.Sym(two))
+            i += 2
+            continue
+        }
+        out.add(Tok.Sym(b.slice(i, i + 1).decodeUtf8() ?? ""))
+        i += 1
+    }
+    while starts.count < out.count {
+        starts.add(last)
+    }
+    out.add(Tok.End)
+    starts.add(b.count)
+    return Ok((out, starts))
+}
+
+// Whether `b[j]` is the `_` of `1_000`, between two digits.
+fun parts(b: Bytes, j: Int): Bool = Int(b[j]) == 95 and j > 0 and j + 1 < b.count and Int(b[j - 1]) >= 48 and Int(b[j - 1]) <= 57 and Int(b[j + 1]) >= 48 and Int(b[j + 1]) <= 57
+
+// Whether byte `j` is the sign of an exponent, as in `1e-3`.
+fun signsExponent(b: Bytes, j: Int): Bool {
+    let c = Int(b[j])
+    let before = Int(b[j - 1])
+    return (c == 43 or c == 45) and (before == 101 or before == 69) and j + 1 < b.count and Int(b[j + 1]) >= 48 and Int(b[j + 1]) <= 57
+}
+
+// The arguments of a table function, when a name is followed by `(`.
+internal fun functionArgs(p: Parser): Result<List<Expr>?, SqlError> {
+    if not p.eatSym("(") {
+        return Ok(null)
+    }
+    var args = List<Expr>()
+    if not p.eatSym(")") {
+        args.add(expr(p)?)
+        while p.eatSym(",") {
+            args.add(expr(p)?)
+        }
+        p.expectSym(")")?
+    }
+    return Ok(args)
+}
+
+// An expression. Children are kept in lists, so the type has a size.
+pub enum Expr {
+    Lit(value: Datum)
+    Param(n: Int)
+    Col(table: String, name: String)
+    // `op` over `args`: binary operators, `not`, `neg`, `isnull`,
+    // `notnull`, `in`, `notin`, `between`, `like`.
+    Op(op: String, args: List<Expr>)
+    Call(name: String, args: List<Expr>, star: Bool)
+    // A function, an operator or a cast of an extension, found by the
+    // types of its arguments (extend.dovy); the parser makes none.
+    Ext(function: SqlFunction, args: List<Expr>)
+}
+
+pub value SelectItem(pub expr: Expr?, pub alias: String, pub star: String?)
+
+pub value Join(pub table: String, pub alias: String, pub on: Expr, pub left: Bool, pub args: List<Expr>? = null)
+
+pub value OrderBy(pub expr: Expr, pub descending: Bool)
+
+pub value Select(
+    pub items: List<SelectItem>,
+    pub distinct: Bool,
+    pub from: String?,
+    pub alias: String,
+    pub joins: List<Join>,
+    pub filter: Expr?,
+    pub groupBy: List<Expr>,
+    pub having: Expr?,
+    pub orderBy: List<OrderBy>,
+    pub limit: Expr?,
+    pub offset: Expr?,
+    pub lock: RowLock?,
+    pub wait: LockWait,
+    // The arguments when `from` names a table function.
+    pub fromArgs: List<Expr>? = null
+)
+
+// A `unique` or `primary key` constraint.
+pub value UniqueKey(pub name: String, pub columns: List<String>, pub primary: Bool)
+
+// `foreign key (columns) references table (refColumns)`, with its actions:
+// `restrict`, `cascade`, `set null` or `set default` (`no action` reads
+// as `restrict`).
+//
+// `deferrable` is 0 when the key is checked by each statement, 1 for
+// `deferrable initially immediate` and 2 for `deferrable initially
+// deferred`, checked at commit unless `set constraints` says otherwise.
+pub value ForeignKey(pub name: String, pub columns: List<String>, pub table: String, pub refColumns: List<String>, pub onDelete: String = "restrict", pub onUpdate: String = "restrict", pub deferrable: Int = 0)
+
+// A `check` or a `default`, kept as the SQL text it was written in.
+pub value Rule(pub name: String, pub text: String)
+
+// What a table declares beside its columns (products/db/docs/sql-reference.md).
+pub value TableMeta(
+    pub notNull: List<String> = [],
+    pub defaults: List<Rule> = [],
+    pub keys: List<UniqueKey> = [],
+    pub checks: List<Rule> = [],
+    pub foreignKeys: List<ForeignKey> = [],
+    // The sequences its serial and identity columns own.
+    pub sequences: List<String> = [],
+    // Identity columns `generated always`, which an insert may not set.
+    pub always: List<String> = [],
+    // The declared types of columns an extension's type was given to
+    // (`geometry(Point,4326)`), by column.
+    pub types: List<Rule> = [],
+    // Columns `generated always as (...) stored`, with their expression.
+    pub generated: List<Rule> = []
+)
+
+// `with (expire_after = '30 min')` or `with (expire_at = column)`: when a
+// table's rows expire. `after` is 0 when `column` names the time.
+pub value ExpiryRule(pub after: Int, pub column: String)
+
+// `on conflict (columns) do nothing` (no sets) or `do update set ...
+// [where ...]`.
+pub value OnConflict(pub columns: List<String>, pub sets: List<(String, Expr)>?, pub filter: Expr?)
+
+// `add column [if not exists]` of `alter table`: the column, and what it
+// declares beside its type.
+pub value NewColumn(pub column: Column, pub meta: TableMeta, pub ifNotExists: Bool)
+
+// `drop column [if exists] c` or `alter column c type t [using e]` of
+// `alter table`: `to` is null for a column that goes.
+pub value ColumnChange(pub name: String, pub to: ColumnType?, pub by: Expr? = null, pub ifExists: Bool = false)
+
+pub enum Statement {
+    CreateTable(name: String, columns: List<Column>, storage: Storage, encrypted: Bool, meta: TableMeta, expiry: ExpiryRule?, spread: Int)
+    CreateSequence(name: String, start: Int, step: Int)
+    DropSequence(name: String)
+    // `option` is `cascaded` or `local` for a view created `with check
+    // option`, "" for one without.
+    CreateView(name: String, query: Select, text: String, materialized: Bool, option: String)
+    DropView(name: String, materialized: Bool)
+    Refresh(name: String)
+    CreateIndex(name: String, table: String, column: String)
+    // `create index name on table using method (part, ...) [with (option =
+    // value, ...)]`, for an extension's method: the parts as their text.
+    CreateExtension(name: String)
+    CreateMethodIndex(name: String, table: String, method: String, parts: List<String>, options: List<(String, String)>)
+    DropTable(name: String)
+    DropIndex(name: String)
+    AlterStorage(name: String, storage: Storage)
+    // `alter table t set history = on | off`: keep every version of the
+    // table's rows, read with `for system_time` (products/db/docs/history.md).
+    AlterHistory(name: String, keep: Bool)
+    // `alter table t set (expire_after = ...)`; null for `reset`.
+    AlterExpiry(name: String, expiry: ExpiryRule?)
+    AlterReplicas(name: String, factor: Expr)
+    AlterNodeGroup(name: String, group: Expr)
+    // `alter table t add constraint ..., drop constraint c, alter column
+    // c set not null ...`: the constraints added, and the names dropped
+    // (a constraint's, or `notnull:<column>`, `default:<column>`).
+    AlterConstraints(name: String, add: TableMeta, drop: List<String>)
+    // The same with `add [column] c type ...` among the actions.
+    AddColumns(name: String, columns: List<NewColumn>, add: TableMeta, drop: List<String>)
+    // The columns dropped and retyped first, then the statement's other
+    // actions, as PostgreSQL orders them.
+    ChangeColumns(name: String, changes: List<ColumnChange>, rest: Statement?)
+    Insert(table: String, columns: List<String>, rows: List<List<Expr>>, conflict: OnConflict?, returning: List<SelectItem>)
+    Query(select: Select)
+    Update(table: String, sets: List<(String, Expr)>, filter: Expr?, returning: List<SelectItem>)
+    Delete(table: String, filter: Expr?, returning: List<SelectItem>)
+    Begin(isolation: Isolation?)
+    Commit
+    Rollback
+    Savepoint(name: String)
+    RollbackTo(name: String)
+    Release(name: String)
+    LockTable(name: String, mode: TableLock, wait: LockWait)
+    // `set constraints all | name, ... deferred | immediate`; no names
+    // means all.
+    SetConstraints(names: List<String>, deferred: Bool)
+    // `create ... if not exists name` (`create` true) or `drop ... if
+    // exists name`: the statement `text`, without the guard, runs only
+    // when `name` is missing, or there.
+    Guarded(name: String, create: Bool, text: String)
+    // `drop table [if exists] a, b, ...`: tables dropped in one statement,
+    // those missing skipped when `ifExists`.
+    DropTables(names: List<String>, ifExists: Bool)
+    // `truncate [table] a, b, ...`: every row of each table removed in the
+    // statement's transaction.
+    Truncate(names: List<String>)
+    // `vacuum` and `analyze`, which the engine does not need (compaction
+    // and statistics run by themselves): accepted, and answered with
+    // their tag, so tools that send them work.
+    Maintenance(tag: String)
+    // `copy t [(c, ...)] from stdin [with (...)]`: rows sent by the client
+    // after the statement, in PostgreSQL's text or CSV format.
+    CopyFrom(table: String, columns: List<String>, csv: Bool, delimiter: String, nullText: String, header: Bool)
+    // `set name = value`, `set transaction isolation level ...`, `set
+    // session characteristics as transaction ...`, `reset name` (value
+    // `default`): a run-time parameter of the session.
+    SetParameter(name: String, value: String)
+    // `show name`: a run-time parameter's value.
+    Show(name: String)
+    // `create replication name to 'url' | local db into table [(key c,
+    // ...)] [as select ...] [with (option = value, ...)]`
+    // (products/db/docs/cross-database-replication.md); `query` is the select's
+    // text, empty for the whole table.
+    CreateReplication(name: String, target: String, local: Bool, table: String, key: List<String>, query: String, options: List<(String, String)>)
+    // `alter replication name as select ... | set (...) | pause | resume`:
+    // the new query's text (empty when unchanged), the options set, and 1
+    // to pause, 2 to resume, 0 for neither.
+    AlterReplication(name: String, query: String, options: List<(String, String)>, pause: Int)
+    // `refresh replication name`: backfill the target again.
+    RefreshReplication(name: String)
+    // `drop replication name [keep slot]`.
+    DropReplication(name: String, keepSlot: Bool)
+    // `create [or replace] | alter | drop publication name version n
+    // [(key c, ...)] [to role, ...] [as select ...]` and `grant | revoke
+    // subscribe on publication name [version n] to | from role, ...`: `op`
+    // names which (`replace` for `create or replace`); `role` holds the
+    // roles, separated by commas (empty: `to` was not written).
+    Publication(op: String, name: String, version: Int, key: List<String>, query: String, role: String)
+    // `create subscription name from 'url' publication p version n into
+    // table [(key c, ...)] [as select ...] [with (...)]`, `alter
+    // subscription name pause | resume`, `refresh subscription name` and
+    // `drop subscription name`: `op` names which.
+    Subscription(op: String, name: String, url: String, publication: String, version: Int, table: String, key: List<String>, query: String, options: List<(String, String)>)
+    // Roles and rights (products/db/docs/user-rights.md): `create role`, `alter role`
+    // and `drop role [if exists] a, b`, also written with `user` and `group`.
+    CreateRole(name: String, options: RoleOptions)
+    AlterRole(name: String, options: RoleOptions)
+    DropRole(names: List<String>, ifExists: Bool)
+    // `grant` (true) or `revoke` the rights `rights` (`select`, ..., `all`)
+    // on `objects` of `kind` (`table`, `sequence`, `queue`, `counter`,
+    // `schema`, `database`; `all tables` and the like name no objects).
+    Grant(give: Bool, rights: List<String>, kind: String, objects: List<String>, roles: List<String>)
+    // `grant group, ... to role, ...` and `revoke ... from`.
+    GrantRole(give: Bool, groups: List<String>, roles: List<String>)
+    // `alter table | view | sequence name owner to role`.
+    AlterOwner(name: String, owner: String)
+}
+
+// How deep an expression may nest, and how tall its tree may be: `a + b + c`
+// is as tall as it is long. What reads one calls itself at each level, and a
+// statement must not take more stack than a connection has.
+internal const MAX_NESTING = 200
+internal const MAX_HEIGHT = 1000
+
+internal fun tooComplex(): SqlError = SqlError("the statement is too complex: an expression is nested or chained too deep", "54001")
+
+// `a and b and c`, or with `or`: a long one is split in the middle, which
+// gives the same answer from a tree that is not tall.
+internal fun joined(op: String, parts: List<Expr>, from: Int = 0, to: Int = parts.count): Expr {
+    if to - from > 100 {
+        let middle = from + (to - from) / 2
+        return Expr.Op(op, [joined(op, parts, from, middle), joined(op, parts, middle, to)])
+    }
+    var e = parts[from]
+    for i in from + 1..<to {
+        e = Expr.Op(op, [e, parts[i]])
+    }
+    return e
+}
+
+// Whether the tree of `e` is at most `height` tall.
+internal fun fits(e: Expr, height: Int): Bool = match e {
+    Expr.Op(_, args) | Expr.Ext(_, args) -> height > 0 and args.all({ fits(it, height - 1) })
+    Expr.Call(_, args, _)                -> height > 0 and args.all({ fits(it, height - 1) })
+    else                                 -> true
+}
+
+internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "", internal let kept: Bool = false) {
+    // How many expressions the one being read is in, and how tall the last
+    // one read is. There is no limit for a definition the database keeps
+    // (`kept`): it was within the limits when it was made, or was made by a
+    // version without any, and must be read to be used, changed or dropped.
+    internal var deep: Int = 0
+    internal var tall: Int = 0
+
+    // One more level around the last operand, and one `other` tall.
+    internal fun grown(other: Int): Result<Unit, SqlError> {
+        tall = (if other > tall { other } else { tall }) + 1
+        return if tall > MAX_HEIGHT and not kept { Err(tooComplex()) } else { Ok(Unit) }
+    }
+
+    internal fun entered(): Result<Unit, SqlError> {
+        deep += 1
+        return if deep > MAX_NESTING and not kept { Err(tooComplex()) } else { Ok(Unit) }
+    }
+
+    // The text of the tokens from `from` up to the current one.
+    internal fun textFrom(from: Int): String {
+        if starts.isEmpty {
+            return ""
+        }
+        let b = source.bytes()
+        return (b.slice(starts[from], starts[at]).decodeUtf8() ?? "").trim()
+    }
+
+    internal fun peek(): Tok = toks[at]
+
+    internal fun peekAt(n: Int): Tok = if at + n < toks.count { toks[at + n] } else { Tok.End }
+
+    internal fun next(): Tok {
+        let t = toks[at]
+        if at < toks.count - 1 {
+            at += 1
+        }
+        return t
+    }
+
+    // Whether the token `n` on ends an operand whatever comes before it.
+    internal fun closes(n: Int = 0): Bool = match peekAt(n) {
+        Tok.Sym(s) -> s == "," or s == ")"
+        Tok.End    -> true
+        else       -> false
+    }
+
+    // Whether one value alone comes next, as in long lists of them.
+    internal fun isLone(): Bool = match peek() {
+        Tok.Num(_) | Tok.Str(_) | Tok.Param(_) -> closes(1)
+        else                                   -> false
+    }
+
+    internal fun isWord(w: String): Bool = match peek() {
+        Tok.Word(t) -> t == w
+        else -> false
+    }
+
+    internal fun isSym(s: String): Bool = match peek() {
+        Tok.Sym(t) -> t == s
+        else -> false
+    }
+
+    internal fun eatWord(w: String): Bool {
+        if isWord(w) {
+            _ = next()
+            return true
+        }
+        return false
+    }
+
+    internal fun eatSym(s: String): Bool {
+        if isSym(s) {
+            _ = next()
+            return true
+        }
+        return false
+    }
+
+    internal fun expectWord(w: String): Result<Unit, SqlError> {
+        if eatWord(w) {
+            return Ok(Unit)
+        }
+        return Err(SqlError("syntax error: expected ${w.upper()} at ${describe(peek())}"))
+    }
+
+    internal fun expectSym(s: String): Result<Unit, SqlError> {
+        if eatSym(s) {
+            return Ok(Unit)
+        }
+        return Err(SqlError("syntax error: expected `$s` at ${describe(peek())}"))
+    }
+
+    internal fun name(): Result<String, SqlError> = match next() {
+        Tok.Word(t) -> Ok(t)
+        Tok.Quoted(t) -> Ok(t)
+        else -> Err(SqlError("syntax error: expected a name at ${describe(toks[at - 1])}"))
+    }
+
+    internal fun ended(): Bool {
+        _ = eatSym(";")
+        return match peek() {
+            Tok.End -> true
+            else -> false
+        }
+    }
+}
+
+internal fun describe(t: Tok): String = match t {
+    Tok.Word(w) -> "`$w`"
+    Tok.Quoted(w) -> "\"$w\""
+    Tok.Num(n) -> n
+    Tok.Str(s) -> "'$s'"
+    Tok.Param(n) -> "\$$n"
+    Tok.Sym(s) -> "`$s`"
+    Tok.End -> "the end"
+}
+
+// Parse one statement.
+pub fun parse(sql: String): Result<Statement, SqlError> {
+    let (toks, starts) = lexAt(sql)?
+    let guarded = guardOf(sql, toks, starts)
+    if guarded != null {
+        return Ok(guarded)
+    }
+    let p = Parser(toks, 0, starts, sql)
+    let s = statement(p)?
+    if not p.ended() {
+        return Err(SqlError("syntax error at ${describe(p.peek())}"))
+    }
+    return Ok(s)
+}
+
+internal fun statement(p: Parser): Result<Statement, SqlError> {
+    if p.eatWord("select") {
+        return Ok(Statement.Query(select(p)?))
+    }
+    if p.eatWord("insert") {
+        p.expectWord("into")?
+        let table = p.name()?
+        var columns = List<String>()
+        if p.eatSym("(") {
+            columns.add(p.name()?)
+            while p.eatSym(",") {
+                columns.add(p.name()?)
+            }
+            p.expectSym(")")?
+        }
+        p.expectWord("values")?
+        var rows = List<List<Expr>>()
+        while true {
+            p.expectSym("(")?
+            var row = List<Expr>()
+            row.add(given(p)?)
+            while p.eatSym(",") {
+                row.add(given(p)?)
+            }
+            p.expectSym(")")?
+            rows.add(row)
+            if not p.eatSym(",") {
+                break
+            }
+        }
+        var conflict: OnConflict? = null
+        if p.eatWord("on") {
+            p.expectWord("conflict")?
+            var target = List<String>()
+            if p.eatSym("(") {
+                target = nameList(p)?
+            }
+            p.expectWord("do")?
+            if p.eatWord("nothing") {
+                conflict = OnConflict(target, null, null)
+            } else {
+                p.expectWord("update")?
+                p.expectWord("set")?
+                let sets = assignments(p)?
+                let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+                conflict = OnConflict(target, sets, filter)
+            }
+        }
+        return Ok(Statement.Insert(table, columns, rows, conflict, returning(p)?))
+    }
+    if p.eatWord("update") {
+        let table = p.name()?
+        p.expectWord("set")?
+        let sets = assignments(p)?
+        let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+        return Ok(Statement.Update(table, sets, filter, returning(p)?))
+    }
+    if p.eatWord("delete") {
+        p.expectWord("from")?
+        let table = p.name()?
+        let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+        return Ok(Statement.Delete(table, filter, returning(p)?))
+    }
+    if p.isWord("refresh") and wordAt(p.toks, p.at + 1) == "subscription" {
+        _ = p.next()
+        _ = p.next()
+        return Ok(Statement.Subscription("refresh", p.name()?, "", "", 0, "", [], "", []))
+    }
+    if p.eatWord("grant") or p.isWord("revoke") {
+        let grant = not p.eatWord("revoke")
+        if not p.isWord("subscribe") or not (match p.peekAt(1) { Tok.Word(w) -> w == "on"
+            else -> false }) {
+            return grantRights(p, grant)
+        }
+        p.expectWord("subscribe")?
+        p.expectWord("on")?
+        p.expectWord("publication")?
+        let name = p.name()?
+        // `version n`: that version only; without it, every version.
+        var version = 0
+        if p.eatWord("version") {
+            version = match p.next() {
+                Tok.Num(v) -> v.toInt() ?? 0
+                other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+            }
+            if version < 1 {
+                return Err(SqlError("a publication's version is a whole number from 1", "22023"))
+            }
+        }
+        p.expectWord(if grant { "to" } else { "from" })?
+        return Ok(Statement.Publication(if grant { "grant" } else { "revoke" }, name, version, [], "", (roleList(p)?).join(",")))
+    }
+    if p.isWord("refresh") and wordAt(p.toks, p.at + 1) == "replication" {
+        _ = p.next()
+        _ = p.next()
+        return Ok(Statement.RefreshReplication(p.name()?))
+    }
+    if p.eatWord("refresh") {
+        p.expectWord("materialized")?
+        p.expectWord("view")?
+        return Ok(Statement.Refresh(p.name()?))
+    }
+    if p.eatWord("create") {
+        if p.isWord("role") or p.isWord("user") or p.isWord("group") {
+            let login = p.isWord("user")
+            _ = p.next()
+            let name = p.name()?
+            let given = roleOptions(p, true)?
+            return Ok(Statement.CreateRole(name, if login and given.login == null { given.copy(login = true) } else { given }))
+        }
+        if p.eatWord("replication") {
+            return createReplication(p)
+        }
+        if p.eatWord("publication") {
+            return publication(p, "create")
+        }
+        // PostgreSQL's way to add functions: here a program or a server
+        // links them, and the statement checks that it did.
+        if p.eatWord("extension") {
+            if p.eatWord("if") {
+                p.expectWord("not")?
+                p.expectWord("exists")?
+            }
+            let name = p.name()?
+            _ = p.eatWord("with")
+            if p.eatWord("schema") {
+                _ = p.name()?
+            }
+            _ = p.eatWord("cascade")
+            return Ok(Statement.CreateExtension(name))
+        }
+        if p.eatWord("subscription") {
+            return createSubscription(p, "create")
+        }
+        // `create or replace publication`: the same contract, its query
+        // and subscribers set as given; run at every start of the owner.
+        if p.isWord("or") and wordAt(p.toks, p.at + 1) == "replace" and wordAt(p.toks, p.at + 2) == "publication" {
+            p.expectWord("or")?
+            p.expectWord("replace")?
+            p.expectWord("publication")?
+            return publication(p, "replace")
+        }
+        // `create or replace subscription`: changed only when it differs.
+        if p.isWord("or") and wordAt(p.toks, p.at + 1) == "replace" and wordAt(p.toks, p.at + 2) == "subscription" {
+            p.expectWord("or")?
+            p.expectWord("replace")?
+            p.expectWord("subscription")?
+            return createSubscription(p, "replace")
+        }
+        if p.eatWord("unique") {
+            p.expectWord("index")?
+            let name = p.name()?
+            p.expectWord("on")?
+            let table = p.name()?
+            p.expectSym("(")?
+            let cols = nameList(p)?
+            return Ok(Statement.AlterConstraints(table, TableMeta(keys = [UniqueKey(name, cols, false)]), []))
+        }
+        if p.eatWord("index") {
+            _ = p.eatWord("concurrently")
+            // Without a name, PostgreSQL makes one of the table and column.
+            var name = if p.isWord("on") { "" } else { p.name()? }
+            p.expectWord("on")?
+            _ = p.eatWord("only")
+            let table = p.name()?
+            let method = if p.eatWord("using") { p.name()? } else { "btree" }
+            p.expectSym("(")?
+            if method != "btree" {
+                var parts = List<String>()
+                while true {
+                    let from = p.at
+                    _ = expr(p)?
+                    parts.add(p.textFrom(from))
+                    // An operator class (`gin_trgm_ops`) is the method's own.
+                    match p.peek() {
+                        Tok.Word(_) -> {
+                            _ = p.next()
+                        }
+                        else -> {}
+                    }
+                    if not p.eatSym(",") {
+                        break
+                    }
+                }
+                p.expectSym(")")?
+                var options = List<(String, String)>()
+                if p.eatWord("with") {
+                    p.expectSym("(")?
+                    options = replicationOptions(p)?
+                }
+                if name == "" {
+                    name = "${table}_idx"
+                }
+                return Ok(Statement.CreateMethodIndex(name, table, method, parts, options))
+            }
+            let column = p.name()?
+            p.expectSym(")")?
+            return Ok(Statement.CreateIndex(if name == "" { "${table}_${column}_idx" } else { name }, table, column))
+        }
+        if p.eatWord("sequence") {
+            let name = p.name()?
+            var start = 1
+            var step = 1
+            while true {
+                if p.eatWord("start") {
+                    _ = p.eatWord("with")
+                    start = signedInt(p)?
+                } else if p.eatWord("increment") {
+                    _ = p.eatWord("by")
+                    step = signedInt(p)?
+                } else {
+                    break
+                }
+            }
+            if step == 0 {
+                return Err(SqlError("INCREMENT must not be zero", "22023"))
+            }
+            return Ok(Statement.CreateSequence(name, start, step))
+        }
+        let materialized = p.eatWord("materialized")
+        if materialized or p.isWord("view") {
+            p.expectWord("view")?
+            let name = p.name()?
+            p.expectWord("as")?
+            let from = p.at
+            p.expectWord("select")?
+            let query = select(p)?
+            let text = p.textFrom(from)
+            var option = ""
+            if not materialized and p.eatWord("with") {
+                option = if p.eatWord("local") { "local" } else { "cascaded" }
+                if option == "cascaded" {
+                    _ = p.eatWord("cascaded")
+                }
+                p.expectWord("check")?
+                p.expectWord("option")?
+            }
+            return Ok(Statement.CreateView(name, query, text, materialized, option))
+        }
+        p.expectWord("table")?
+        let name = p.name()?
+        p.expectSym("(")?
+        var columns = List<Column>()
+        var meta = TableMeta()
+        while true {
+            if tableConstraint(p, name, &meta)? {
+                if not p.eatSym(",") {
+                    break
+                }
+                continue
+            }
+            columns.add(columnDefinition(p, name, &meta)?)
+            if not p.eatSym(",") {
+                break
+            }
+        }
+        p.expectSym(")")?
+        var storage = Storage.Rows
+        var encrypted = false
+        var expiry: ExpiryRule? = null
+        var spread = 1
+        if p.eatWord("with") {
+            p.expectSym("(")?
+            while true {
+                if p.eatWord("encrypted") {
+                    p.expectSym("=")?
+                    if p.eatWord("true") {
+                        encrypted = true
+                    } else {
+                        p.expectWord("false")?
+                    }
+                } else if p.eatWord("storage") {
+                    p.expectSym("=")?
+                    storage = storageKind(p)?
+                } else if p.eatWord("spread") {
+                    p.expectSym("=")?
+                    let parts = signedInt(p)?
+                    if parts < 1 or parts > MAX_SPREAD {
+                        return Err(SqlError("spread is in how many parts the rows are kept, from 1 to $MAX_SPREAD", "22023"))
+                    }
+                    spread = parts
+                } else if p.isWord("expire_after") or p.isWord("expire_at") {
+                    if expiry != null {
+                        return Err(SqlError("rows expire after a time or at a column's time, not both", "42601"))
+                    }
+                    expiry = expiryRule(p)?
+                } else {
+                    // PostgreSQL's storage parameters (`fillfactor`,
+                    // `autovacuum_enabled`, ...) tune its heap, which this
+                    // engine does not have: accepted and ignored.
+                    _ = p.name()?
+                    if p.eatSym("=") {
+                        _ = p.next()
+                    }
+                }
+                if not p.eatSym(",") {
+                    break
+                }
+            }
+            p.expectSym(")")?
+        }
+        return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta, expiry, spread))
+    }
+    if p.eatWord("drop") {
+        if p.eatWord("role") or p.eatWord("user") or p.eatWord("group") {
+            var ifExists = false
+            if p.eatWord("if") {
+                p.expectWord("exists")?
+                ifExists = true
+            }
+            return Ok(Statement.DropRole(roleList(p)?, ifExists))
+        }
+        if p.eatWord("publication") {
+            return publication(p, "drop")
+        }
+        if p.eatWord("subscription") {
+            return Ok(Statement.Subscription("drop", p.name()?, "", "", 0, "", [], "", []))
+        }
+        if p.eatWord("replication") {
+            let name = p.name()?
+            var keep = false
+            if p.eatWord("keep") {
+                p.expectWord("slot")?
+                keep = true
+            }
+            return Ok(Statement.DropReplication(name, keep))
+        }
+        if p.eatWord("index") {
+            return Ok(Statement.DropIndex(p.name()?))
+        }
+        if p.eatWord("sequence") {
+            return Ok(Statement.DropSequence(p.name()?))
+        }
+        let materialized = p.eatWord("materialized")
+        if materialized or p.isWord("view") {
+            p.expectWord("view")?
+            return Ok(Statement.DropView(p.name()?, materialized))
+        }
+        p.expectWord("table")?
+        var ifExists = false
+        if p.eatWord("if") {
+            p.expectWord("exists")?
+            ifExists = true
+        }
+        var names = List<String>()
+        names.add(p.name()?)
+        while p.eatSym(",") {
+            names.add(p.name()?)
+        }
+        _ = p.eatWord("cascade") or p.eatWord("restrict")
+        if names.count == 1 and not ifExists {
+            return Ok(Statement.DropTable(names[0]))
+        }
+        return Ok(Statement.DropTables(names, ifExists))
+    }
+    if p.eatWord("truncate") {
+        _ = p.eatWord("table")
+        _ = p.eatWord("only")
+        var names = List<String>()
+        names.add(p.name()?)
+        while p.eatSym(",") {
+            names.add(p.name()?)
+        }
+        while p.eatWord("restart") or p.eatWord("continue") or p.eatWord("identity") or p.eatWord("cascade") or p.eatWord("restrict") {
+        }
+        return Ok(Statement.Truncate(names))
+    }
+    if p.isWord("vacuum") or p.isWord("analyze") or p.isWord("analyse") or p.isWord("checkpoint") {
+        let verb = match p.next() {
+            Tok.Word(w) -> if w == "analyse" { "analyze" } else { w }
+            else -> ""
+        }
+        // The rest (options, tables) is read and ignored.
+        while not p.ended() {
+            _ = p.next()
+        }
+        return Ok(Statement.Maintenance(verb.upper()))
+    }
+    if p.eatWord("copy") {
+        let table = p.name()?
+        var columns = List<String>()
+        if p.eatSym("(") {
+            columns = nameList(p)?
+        }
+        p.expectWord("from")?
+        p.expectWord("stdin")?
+        var csv = false
+        var delimiter = "\t"
+        var nullText = "\\N"
+        var header = false
+        let parens = p.eatWord("with") and p.eatSym("(") or p.eatSym("(")
+        while not p.ended() {
+            if parens and p.eatSym(")") {
+                break
+            }
+            if p.eatSym(",") {
+                continue
+            }
+            let option = p.name()?
+            if option == "format" {
+                let f = p.name()?
+                csv = f == "csv"
+                if f != "csv" and f != "text" {
+                    return Err(SqlError("COPY format \"$f\" is not supported", "0A000"))
+                }
+                if csv {
+                    delimiter = ","
+                    nullText = ""
+                }
+            } else if option == "csv" {
+                csv = true
+                delimiter = ","
+                nullText = ""
+            } else if option == "delimiter" {
+                delimiter = match p.next() {
+                    Tok.Str(d) -> d
+                    else -> return Err(SqlError("COPY delimiter must be a string", "42601"))
+                }
+            } else if option == "null" {
+                nullText = match p.next() {
+                    Tok.Str(d) -> d
+                    else -> return Err(SqlError("COPY null must be a string", "42601"))
+                }
+            } else if option == "header" {
+                header = true
+                _ = p.eatWord("true") or p.eatWord("on")
+            } else if option == "freeze" {
+                // Rows frozen at load, a PostgreSQL vacuum concern.
+                _ = p.eatWord("true") or p.eatWord("on") or p.eatWord("false") or p.eatWord("off")
+            } else if option == "encoding" {
+                _ = p.next()
+            } else {
+                return Err(SqlError("COPY option \"$option\" is not supported", "0A000"))
+            }
+        }
+        return Ok(Statement.CopyFrom(table, columns, csv, delimiter, nullText, header))
+    }
+    if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w != "constraints"
+        else -> false }) {
+        _ = p.next()
+        if p.eatWord("transaction") {
+            p.expectWord("isolation")?
+            p.expectWord("level")?
+            return Ok(Statement.SetParameter("transaction_isolation", isolationName(isolationLevel(p)?)))
+        }
+        var local = false
+        if p.eatWord("session") {
+            if p.eatWord("characteristics") {
+                p.expectWord("as")?
+                p.expectWord("transaction")?
+                p.expectWord("isolation")?
+                p.expectWord("level")?
+                return Ok(Statement.SetParameter("default_transaction_isolation", isolationName(isolationLevel(p)?)))
+            }
+            // `set session authorization`, which `set role` stands for.
+            if p.eatWord("authorization") {
+                return Ok(Statement.SetParameter("session_authorization", parameterValue(p)))
+            }
+        } else {
+            local = p.eatWord("local")
+        }
+        if p.eatWord("time") {
+            p.expectWord("zone")?
+            return Ok(Statement.SetParameter("timezone", parameterValue(p)))
+        }
+        let name = parameterName(p)?
+        if name == "role" and not p.isSym("=") and not p.isWord("to") {
+            return Ok(Statement.SetParameter(if local { "local role" } else { "role" }, parameterValue(p)))
+        }
+        if not p.eatSym("=") {
+            p.expectWord("to")?
+        }
+        let mine = local and name == IDLE
+        return Ok(Statement.SetParameter(if mine { "local $name" } else { name }, parameterValue(p)))
+    }
+    if p.eatWord("reset") {
+        if p.eatWord("all") {
+            return Ok(Statement.SetParameter("all", "default"))
+        }
+        if p.eatWord("session") {
+            p.expectWord("authorization")?
+            return Ok(Statement.SetParameter("session_authorization", "default"))
+        }
+        return Ok(Statement.SetParameter(parameterName(p)?, "default"))
+    }
+    if p.eatWord("show") {
+        if p.eatWord("transaction") {
+            p.expectWord("isolation")?
+            p.expectWord("level")?
+            return Ok(Statement.Show("transaction_isolation"))
+        }
+        if p.eatWord("time") {
+            p.expectWord("zone")?
+            return Ok(Statement.Show("timezone"))
+        }
+        return Ok(Statement.Show(p.name()?))
+    }
+    if p.isWord("set") and (match p.peekAt(1) { Tok.Word(w) -> w == "constraints"
+        else -> false }) {
+        _ = p.next()
+        _ = p.next()
+        var names = List<String>()
+        if not p.eatWord("all") {
+            names.add(p.name()?)
+            while p.eatSym(",") {
+                names.add(p.name()?)
+            }
+        }
+        let deferred = p.eatWord("deferred")
+        if not deferred {
+            p.expectWord("immediate")?
+        }
+        return Ok(Statement.SetConstraints(names, deferred))
+    }
+    if p.eatWord("alter") {
+        if p.eatWord("replication") {
+            return alterReplication(p)
+        }
+        if p.eatWord("publication") {
+            return publication(p, "alter")
+        }
+        if p.eatWord("subscription") {
+            let name = p.name()?
+            if p.eatWord("as") {
+                return Ok(Statement.Subscription("alter", name, "", "", 0, "", [], replicationQuery(p)?, []))
+            }
+            let op = if p.eatWord("pause") { "pause" } else {
+                p.expectWord("resume")?
+                "resume"
+            }
+            return Ok(Statement.Subscription(op, name, "", "", 0, "", [], "", []))
+        }
+        if p.eatWord("role") or p.eatWord("user") or p.eatWord("group") {
+            return Ok(Statement.AlterRole(p.name()?, roleOptions(p, false)?))
+        }
+        if p.isWord("view") or p.isWord("materialized") or p.isWord("sequence") {
+            if p.eatWord("materialized") {
+                p.expectWord("view")?
+            } else {
+                _ = p.next()
+            }
+            return ownerTo(p, p.name()?)
+        }
+        p.expectWord("table")?
+        let name = p.name()?
+        if p.isWord("owner") {
+            return ownerTo(p, name)
+        }
+        if p.isWord("add") or p.isWord("drop") or p.isWord("alter") {
+            return alterConstraints(p, name)
+        }
+        let reset = p.eatWord("reset")
+        if not reset {
+            p.expectWord("set")?
+        }
+        if reset or p.isSym("(") {
+            return tableParameters(p, name, reset)
+        }
+        if p.eatWord("history") {
+            _ = p.eatSym("=")
+            let keep = if p.eatWord("on") or p.eatWord("true") { true } else {
+                if not (p.eatWord("off") or p.eatWord("false")) {
+                    return Err(SqlError("history is on or off, not ${describe(p.peek())}", "42601"))
+                }
+                false
+            }
+            return Ok(Statement.AlterHistory(name, keep))
+        }
+        if p.eatWord("node_group") {
+            _ = p.eatSym("=")
+            return Ok(Statement.AlterNodeGroup(name, expr(p)?))
+        }
+        if p.eatWord("replicas") {
+            _ = p.eatSym("=")
+            return Ok(Statement.AlterReplicas(name, expr(p)?))
+        }
+        p.expectWord("storage")?
+        _ = p.eatSym("=")
+        return Ok(Statement.AlterStorage(name, storageKind(p)?))
+    }
+    if p.eatWord("begin") or p.eatWord("start") {
+        _ = p.eatWord("transaction") or p.eatWord("work")
+        var isolation: Isolation? = null
+        if p.eatWord("isolation") {
+            p.expectWord("level")?
+            isolation = isolationLevel(p)?
+        }
+        return Ok(Statement.Begin(isolation))
+    }
+    if p.eatWord("commit") or p.eatWord("end") {
+        return Ok(Statement.Commit)
+    }
+    if p.eatWord("rollback") or p.eatWord("abort") {
+        if p.eatWord("to") {
+            _ = p.eatWord("savepoint")
+            return Ok(Statement.RollbackTo(p.name()?))
+        }
+        return Ok(Statement.Rollback)
+    }
+    if p.eatWord("savepoint") {
+        return Ok(Statement.Savepoint(p.name()?))
+    }
+    if p.eatWord("release") {
+        _ = p.eatWord("savepoint")
+        return Ok(Statement.Release(p.name()?))
+    }
+    if p.eatWord("lock") {
+        _ = p.eatWord("table")
+        let name = p.name()?
+        var mode = TableLock.AccessExclusive
+        if p.eatWord("in") {
+            mode = tableLockMode(p)?
+            p.expectWord("mode")?
+        }
+        let wait = if p.eatWord("nowait") { LockWait.NoWait } else { LockWait.Block }
+        return Ok(Statement.LockTable(name, mode, wait))
+    }
+    return Err(SqlError("syntax error at ${describe(p.peek())}"))
+}
+
+// A type name that is none of SQL's own, with its modifiers, for an
+// extension to know: `geometry(Point, 4326)`; null when it is one of ours.
+internal fun extendedType(p: Parser): Result<String?, SqlError> {
+    let at = p.at
+    let t = p.name()?
+    p.at = at
+    if columnType(p).ok() != null {
+        p.at = at
+        return Ok(null)
+    }
+    p.at = at
+    _ = p.next()
+    if p.eatSym(".") {
+        return Err(SqlError("type \"$t.${p.name()?}\" does not exist", "42704"))
+    }
+    return Ok(t + modifiers(p)?)
+}
+
+// `(a, b)` after a type's name, as `(a,b)`; "" without.
+internal fun modifiers(p: Parser): Result<String, SqlError> {
+    if not p.eatSym("(") {
+        return Ok("")
+    }
+    var parts = List<String>()
+    while true {
+        match p.next() {
+            Tok.Word(w) -> parts.add(w)
+            Tok.Num(n) -> parts.add(n)
+            else -> return Err(SqlError("syntax error in the modifiers of a type"))
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.expectSym(")")?
+    return Ok("(${parts.join(",")})")
+}
+
+internal fun columnType(p: Parser): Result<ColumnType, SqlError> {
+    let t = p.name()?
+    if t == "int" or t == "integer" or t == "bigint" or t == "smallint" or t == "int8" or t == "int4" {
+        return Ok(ColumnType.Integer)
+    }
+    if t == "float" or t == "real" or t == "float8" or t == "numeric" {
+        return Ok(ColumnType.Float)
+    }
+    if t == "double" {
+        _ = p.eatWord("precision")
+        return Ok(ColumnType.Float)
+    }
+    if t == "text" or t == "varchar" or t == "char" {
+        if p.eatSym("(") {
+            _ = p.next()
+            p.expectSym(")")?
+        }
+        return Ok(ColumnType.Text)
+    }
+    if t == "boolean" or t == "bool" {
+        return Ok(ColumnType.Boolean)
+    }
+    // Times and dates are kept as their ISO text, which sorts in time
+    // order; `timestamp (p) with time zone` and the like are read whole.
+    if t == "timestamp" or t == "timestamptz" or t == "date" or t == "time" or t == "timetz" or t == "interval" {
+        if p.eatSym("(") {
+            _ = p.next()
+            p.expectSym(")")?
+        }
+        if p.isWord("with") or p.isWord("without") {
+            _ = p.next()
+            p.expectWord("time")?
+            p.expectWord("zone")?
+        }
+        return Ok(ColumnType.Text)
+    }
+    return Err(SqlError("type \"$t\" does not exist", "42704"))
+}
+
+// `set (expire_after = ...)`, `reset (expire_after)`; PostgreSQL's own
+// storage parameters are accepted and ignored, as in `create table`.
+internal fun tableParameters(p: Parser, table: String, reset: Bool): Result<Statement, SqlError> {
+    p.expectSym("(")?
+    var rule: ExpiryRule? = null
+    var named = false
+    while true {
+        if p.isWord("expire_after") or p.isWord("expire_at") {
+            if named {
+                return Err(SqlError("rows expire after a time or at a column's time, not both", "42601"))
+            }
+            named = true
+            if reset {
+                _ = p.next()
+            } else {
+                rule = expiryRule(p)?
+            }
+        } else {
+            _ = p.name()?
+            if p.eatSym("=") {
+                _ = p.next()
+            }
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.expectSym(")")?
+    if not named {
+        return Err(SqlError("no parameter of \"$table\" named here can be changed: expire_after and expire_at can", "0A000"))
+    }
+    return Ok(Statement.AlterExpiry(table, rule))
+}
+
+internal fun expiryRule(p: Parser): Result<ExpiryRule, SqlError> {
+    let after = p.eatWord("expire_after")
+    if not after {
+        p.expectWord("expire_at")?
+    }
+    p.expectSym("=")?
+    let text = match p.next() {
+        Tok.Str(s) -> s
+        Tok.Num(n) -> n
+        Tok.Word(w) -> w
+        Tok.Quoted(w) -> w
+        else -> return Err(SqlError("expected a value for ${if after { "expire_after" } else { "expire_at" }}", "42601"))
+    }
+    if not after {
+        return Ok(ExpiryRule(0, text))
+    }
+    let nanos = nanosIn(text) ?? return Err(SqlError("invalid time \"$text\" for expire_after: write it as '30 min', '12 hours' or a number of seconds", "22007"))
+    if nanos <= 0 {
+        return Err(SqlError("expire_after must be more than nothing", "22023"))
+    }
+    return Ok(ExpiryRule(nanos, ""))
+}
+
+// A length of time as PostgreSQL's intervals write it, up to weeks (`90`,
+// `'30 min'`, `'1 day 12 hours'`); months differ, so they are not one.
+internal fun nanosIn(text: String): Int? {
+    let words = text.trim().lower().split(" ").filter { it != "" }
+    if words.count == 1 {
+        let n = words[0].toInt()
+        if n != null {
+            return if n > 9000000000 { null } else { n * 1000000000 }
+        }
+    }
+    if words.isEmpty or words.count % 2 != 0 {
+        return null
+    }
+    var total = 0
+    for i in 0..<words.count / 2 {
+        let n = words[2 * i].toInt() ?? return null
+        let unit = match words[2 * i + 1] {
+            "ms" | "millisecond" | "milliseconds" -> 1000000
+            "s" | "sec" | "secs" | "second" | "seconds" -> 1000000000
+            "min" | "mins" | "minute" | "minutes" -> 60000000000
+            "h" | "hr" | "hrs" | "hour" | "hours" -> 3600000000000
+            "day" | "days" -> 86400000000000
+            "week" | "weeks" -> 604800000000000
+            else -> return null
+        }
+        if n < 0 or n > 9000000000000000000 / unit - total / unit - 1 {
+            return null
+        }
+        total += n * unit
+    }
+    return total
+}
+
+internal fun storageKind(p: Parser): Result<Storage, SqlError> {
+    let s = p.name()?
+    if s == "rows" or s == "row" {
+        return Ok(Storage.Rows)
+    }
+    if s == "columns" or s == "column" or s == "columnar" {
+        return Ok(Storage.Columns)
+    }
+    return Err(SqlError("unknown storage \"$s\": use rows or columns", "22023"))
+}
+
+// A parameter's value as text: the rest of the statement, strings
+// without their quotes, words and numbers as written.
+internal fun parameterValue(p: Parser): String {
+    var parts = List<String>()
+    while not p.ended() {
+        match p.next() {
+            Tok.Word(w) -> parts.add(w)
+            Tok.Str(t) -> parts.add(t)
+            Tok.Num(n) -> parts.add(n)
+            Tok.Quoted(q) -> parts.add(q)
+            Tok.Sym(c) -> parts.add(c)
+            else -> {}
+        }
+    }
+    return parts.join(" ").replace(" , ", ", ")
+}
+
+// PostgreSQL's name of an isolation level, as `show` gives it.
+pub fun isolationName(level: Isolation): String = match level {
+    Isolation.Serializable -> "serializable"
+    Isolation.RepeatableRead -> "repeatable read"
+    Isolation.ReadCommitted -> "read committed"
+}
+
+// The isolation level PostgreSQL names `text`, or null.
+pub fun isolationNamed(text: String): Isolation? {
+    let t = text.lower().replace("-", " ").replace("_", " ").trim()
+    if t == "serializable" {
+        return Isolation.Serializable
+    }
+    if t == "repeatable read" {
+        return Isolation.RepeatableRead
+    }
+    if t == "read committed" or t == "read uncommitted" {
+        return Isolation.ReadCommitted
+    }
+    return null
+}
+
+internal fun isolationLevel(p: Parser): Result<Isolation, SqlError> {
+    if p.eatWord("serializable") {
+        return Ok(Isolation.Serializable)
+    }
+    if p.eatWord("repeatable") {
+        p.expectWord("read")?
+        return Ok(Isolation.RepeatableRead)
+    }
+    if p.eatWord("read") {
+        if p.eatWord("committed") or p.eatWord("uncommitted") {
+            return Ok(Isolation.ReadCommitted)
+        }
+    }
+    return Err(SqlError("syntax error: unknown isolation level"))
+}
+
+internal fun tableLockMode(p: Parser): Result<TableLock, SqlError> {
+    if p.eatWord("access") {
+        if p.eatWord("share") {
+            return Ok(TableLock.AccessShare)
+        }
+        p.expectWord("exclusive")?
+        return Ok(TableLock.AccessExclusive)
+    }
+    if p.eatWord("row") {
+        if p.eatWord("share") {
+            return Ok(TableLock.RowShare)
+        }
+        p.expectWord("exclusive")?
+        return Ok(TableLock.RowExclusive)
+    }
+    if p.eatWord("share") {
+        if p.eatWord("update") {
+            p.expectWord("exclusive")?
+            return Ok(TableLock.ShareUpdateExclusive)
+        }
+        if p.eatWord("row") {
+            p.expectWord("exclusive")?
+            return Ok(TableLock.ShareRowExclusive)
+        }
+        return Ok(TableLock.Share)
+    }
+    p.expectWord("exclusive")?
+    return Ok(TableLock.Exclusive)
+}
+
+internal fun select(p: Parser): Result<Select, SqlError> {
+    let distinct = p.eatWord("distinct")
+    var items = List<SelectItem>()
+    while true {
+        if p.eatSym("*") {
+            items.add(SelectItem(null, "*", ""))
+        } else {
+            // t.* or an expression with an optional alias.
+            var star = ""
+            match p.peek() {
+                Tok.Word(w) -> {
+                    let dot = match p.peekAt(1) {
+                        Tok.Sym(s) -> s == "."
+                        else -> false
+                    }
+                    let all = match p.peekAt(2) {
+                        Tok.Sym(s) -> s == "*"
+                        else -> false
+                    }
+                    if dot and all {
+                        star = w
+                    }
+                }
+                else -> {}
+            }
+            if star != "" {
+                _ = p.next()
+                _ = p.next()
+                _ = p.next()
+                items.add(SelectItem(null, "*", star))
+            } else {
+                let e = expr(p)?
+                var alias = ""
+                if p.eatWord("as") {
+                    alias = p.name()?
+                } else {
+                    match p.peek() {
+                        Tok.Word(w) -> {
+                            if not RESERVED.contains(w) {
+                                alias = w
+                                _ = p.next()
+                            }
+                        }
+                        Tok.Quoted(w) -> {
+                            alias = w
+                            _ = p.next()
+                        }
+                        else -> {}
+                    }
+                }
+                items.add(SelectItem(e, alias, null))
+            }
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    var from: String? = null
+    var alias = ""
+    var joins = List<Join>()
+    var fromArgs: List<Expr>? = null
+    if p.eatWord("from") {
+        let table = relationName(p)?
+        from = table
+        fromArgs = functionArgs(p)?
+        let versions = systemTime(p, table)?
+        if versions != null {
+            from = versions.0
+            fromArgs = versions.1
+        }
+        alias = tableAlias(p, table)
+        while true {
+            var left = false
+            var cross = false
+            if p.eatSym(",") {
+                cross = true
+            } else if p.eatWord("cross") {
+                p.expectWord("join")?
+                cross = true
+            } else if p.eatWord("left") {
+                _ = p.eatWord("outer")
+                left = true
+                p.expectWord("join")?
+            } else if p.eatWord("inner") {
+                p.expectWord("join")?
+            } else if not p.eatWord("join") {
+                break
+            }
+            let t = relationName(p)?
+            // A view of `information_schema` is read as the function it is.
+            var jargs = functionArgs(p)?
+            if jargs == null and t.startsWith("information_schema.") {
+                jargs = List<Expr>()
+            }
+            let a = tableAlias(p, t)
+            if cross {
+                joins.add(Join(t, a, Expr.Lit(Datum.B(true)), false, jargs))
+                continue
+            }
+            p.expectWord("on")?
+            joins.add(Join(t, a, expr(p)?, left, jargs))
+        }
+    }
+    let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
+    var groupBy = List<Expr>()
+    if p.eatWord("group") {
+        p.expectWord("by")?
+        groupBy.add(expr(p)?)
+        while p.eatSym(",") {
+            groupBy.add(expr(p)?)
+        }
+    }
+    let having: Expr? = if p.eatWord("having") { expr(p)? } else { null }
+    var orderBy = List<OrderBy>()
+    if p.eatWord("order") {
+        p.expectWord("by")?
+        while true {
+            let e = expr(p)?
+            var desc = false
+            if p.eatWord("desc") {
+                desc = true
+            } else {
+                _ = p.eatWord("asc")
+            }
+            if p.eatWord("nulls") {
+                // Where nulls go already, or an error rather than a wrong order.
+                p.expectWord(if desc { "first" } else { "last" })?
+            }
+            orderBy.add(OrderBy(e, desc))
+            if not p.eatSym(",") {
+                break
+            }
+        }
+    }
+    var limit: Expr? = null
+    var offset: Expr? = null
+    for _ in 0..<2 {
+        if p.eatWord("limit") {
+            limit = expr(p)?
+        }
+        if p.eatWord("offset") {
+            offset = expr(p)?
+        }
+    }
+    var lock: RowLock? = null
+    var wait = LockWait.Block
+    if p.eatWord("for") {
+        if p.eatWord("update") {
+            lock = RowLock.Update
+        } else if p.eatWord("no") {
+            p.expectWord("key")?
+            p.expectWord("update")?
+            lock = RowLock.NoKeyUpdate
+        } else if p.eatWord("share") {
+            lock = RowLock.Share
+        } else {
+            p.expectWord("key")?
+            p.expectWord("share")?
+            lock = RowLock.KeyShare
+        }
+        if p.eatWord("nowait") {
+            wait = LockWait.NoWait
+        } else if p.eatWord("skip") {
+            p.expectWord("locked")?
+            wait = LockWait.SkipLocked
+        }
+    }
+    return Ok(Select(items, distinct, from, alias, joins, filter, groupBy, having, orderBy, limit, offset, lock, wait, fromArgs))
+}
+
+const RESERVED: List<String> = [
+    "from", "where", "group", "having", "order", "limit", "offset", "for", "join", "left", "inner",
+    "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values", "with", "cross"
+]
+
+// `for system_time as of <time>` or `for system_time all` after a table
+// name: the table function that reads its kept versions, with its
+// arguments; null when neither follows.
+internal fun systemTime(p: Parser, table: String): Result<(String, List<Expr>)?, SqlError> {
+    let next = match p.peekAt(1) {
+        Tok.Word(w) -> w
+        else -> ""
+    }
+    if not p.isWord("for") or next != "system_time" {
+        return Ok(null)
+    }
+    _ = p.next()
+    _ = p.next()
+    if p.eatWord("all") {
+        return Ok(("dovy_history", [Expr.Lit(Datum.S(table))]))
+    }
+    p.expectWord("as")?
+    p.expectWord("of")?
+    return Ok(("dovy_as_of", [Expr.Lit(Datum.S(table)), expr(p)?]))
+}
+
+// A run-time parameter's name, which may be qualified as PostgreSQL's
+// custom ones are (`dovy.changed_by`).
+internal fun parameterName(p: Parser): Result<String, SqlError> {
+    var name = p.name()?
+    while p.eatSym(".") {
+        name = "$name.${p.name()?}"
+    }
+    return Ok(name)
+}
+
+// The relation `from` or `join` names. One schema holds every table:
+// `public.t` is `t`, and `information_schema.columns` is the view of that
+// name (rights.dovy).
+internal fun relationName(p: Parser): Result<String, SqlError> {
+    let name = p.name()?
+    if not p.isSym(".") {
+        return Ok(name)
+    }
+    _ = p.next()
+    let inner = p.name()?
+    if name == "public" {
+        return Ok(inner)
+    }
+    if name == "information_schema" {
+        return Ok("$name.$inner")
+    }
+    return Err(SqlError("schema \"$name\" does not exist", "3F000"))
+}
+
+internal fun tableAlias(p: Parser, table: String): String {
+    if p.eatWord("as") {
+        return p.name().ok() ?? table
+    }
+    match p.peek() {
+        Tok.Word(w) -> {
+            if not RESERVED.contains(w) {
+                _ = p.next()
+                return w
+            }
+        }
+        else -> {}
+    }
+    return table
+}
+
+// A value of a row of `insert`, most often a constant alone.
+fun given(p: Parser): Result<Expr, SqlError> {
+    match p.peekAt(1) {
+        Tok.Sym(s) if s == "," or s == ")" -> match p.peek() {
+            Tok.Str(s) -> {
+                _ = p.next()
+                p.tall = 0
+                return Ok(Expr.Lit(Datum.S(s)))
+            }
+            Tok.Num(n) -> {
+                let whole = n.toInt()
+                if whole != null {
+                    _ = p.next()
+                    p.tall = 0
+                    return Ok(Expr.Lit(Datum.I(whole)))
+                }
+            }
+            else       -> {}
+        }
+        else -> {}
+    }
+    return expr(p)
+}
+
+internal fun expr(p: Parser): Result<Expr, SqlError> {
+    p.entered()?
+    let e = if p.isLone() { primary(p)? } else { orExpr(p)? }
+    p.deep -= 1
+    return Ok(e)
+}
+
+// Expressions separated by commas, the first of which follows `first`.
+internal fun exprs(p: Parser, first: List<Expr>): Result<List<Expr>, SqlError> {
+    var out = first
+    var tallest = p.tall
+    while true {
+        out.add(expr(p)?)
+        tallest = max(tallest, p.tall)
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.tall = tallest
+    return Ok(out)
+}
+
+internal fun orExpr(p: Parser): Result<Expr, SqlError> {
+    let first = andExpr(p)?
+    return if p.isWord("or") { chain(p, "or", first, { andExpr(p) }) } else { Ok(first) }
+}
+
+internal fun andExpr(p: Parser): Result<Expr, SqlError> {
+    let first = notExpr(p)?
+    return if p.isWord("and") { chain(p, "and", first, { notExpr(p) }) } else { Ok(first) }
+}
+
+internal fun chain(p: Parser, op: String, first: Expr, more: () -> Result<Expr, SqlError>): Result<Expr, SqlError> {
+    var parts = [first]
+    var tallest = p.tall
+    while p.eatWord(op) {
+        parts.add(more()?)
+        tallest = max(tallest, p.tall)
+    }
+    // Up to a hundred one after the other, under the halves (`joined`).
+    p.grown(tallest + min(parts.count, 160))?
+    return Ok(joined(op, parts))
+}
+
+internal fun notExpr(p: Parser): Result<Expr, SqlError> {
+    if p.eatWord("not") {
+        p.entered()?
+        let e = Expr.Op("not", [notExpr(p)?])
+        p.deep -= 1
+        p.grown(0)?
+        return Ok(e)
+    }
+    return comparison(p)
+}
+
+// The operators of extensions, which bind as PostgreSQL's "other"
+// operators do: looser than arithmetic, tighter than comparisons.
+internal const EXTENSION_OPERATORS: List<String> = ["@@", "&&", "@>", "<@", "<->"]
+
+internal fun operand(p: Parser): Result<Expr, SqlError> {
+    var left = additive(p)?
+    while true {
+        if p.closes() {
+            return Ok(left)
+        }
+        let op = match p.peek() {
+            Tok.Sym(s) -> if EXTENSION_OPERATORS.contains(s) { s } else { "" }
+            else -> ""
+        }
+        if op == "" {
+            return Ok(left)
+        }
+        _ = p.next()
+        let before = p.tall
+        left = Expr.Op(op, [left, additive(p)?])
+        p.grown(before)?
+    }
+    return Ok(left)
+}
+
+internal fun comparison(p: Parser): Result<Expr, SqlError> {
+    let left = operand(p)?
+    if p.closes() {
+        return Ok(left)
+    }
+    for op in ["=", "<>", "!=", "<=", ">=", "<", ">"] {
+        if p.eatSym(op) {
+            let before = p.tall
+            let e = Expr.Op(if op == "!=" { "<>" } else { op }, [left, operand(p)?])
+            p.grown(before)?
+            return Ok(e)
+        }
+    }
+    if p.eatWord("is") {
+        let negated = p.eatWord("not")
+        p.expectWord("null")?
+        p.grown(0)?
+        return Ok(Expr.Op(if negated { "notnull" } else { "isnull" }, [left]))
+    }
+    let negated = p.eatWord("not")
+    if p.eatWord("in") {
+        p.expectSym("(")?
+        let args = exprs(p, [left])?
+        p.expectSym(")")?
+        p.grown(0)?
+        return Ok(Expr.Op(if negated { "notin" } else { "in" }, args))
+    }
+    if p.eatWord("between") {
+        var before = p.tall
+        let low = operand(p)?
+        before = max(before, p.tall)
+        p.expectWord("and")?
+        let e = Expr.Op("between", [left, low, operand(p)?])
+        p.grown(before + 1)?
+        return Ok(if negated { Expr.Op("not", [e]) } else { e })
+    }
+    if p.eatWord("like") {
+        var before = p.tall
+        let pattern = operand(p)?
+        before = max(before, p.tall)
+        let e = if p.eatWord("escape") { Expr.Op("like", [left, pattern, operand(p)?]) } else { Expr.Op("like", [left, pattern]) }
+        p.grown(before + 1)?
+        return Ok(if negated { Expr.Op("not", [e]) } else { e })
+    }
+    if negated {
+        return Err(SqlError("syntax error: expected IN, BETWEEN or LIKE after NOT"))
+    }
+    return Ok(left)
+}
+
+internal fun additive(p: Parser): Result<Expr, SqlError> {
+    var left = multiplicative(p)?
+    while true {
+        if p.closes() {
+            return Ok(left)
+        }
+        if p.eatSym("+") {
+            let before = p.tall
+            left = Expr.Op("+", [left, multiplicative(p)?])
+            p.grown(before)?
+        } else if p.eatSym("-") {
+            let before = p.tall
+            left = Expr.Op("-", [left, multiplicative(p)?])
+            p.grown(before)?
+        } else if p.eatSym("||") {
+            let before = p.tall
+            left = Expr.Op("||", [left, multiplicative(p)?])
+            p.grown(before)?
+        } else {
+            return Ok(left)
+        }
+    }
+    return Ok(left)
+}
+
+internal fun multiplicative(p: Parser): Result<Expr, SqlError> {
+    var left = unary(p)?
+    while true {
+        if p.closes() {
+            return Ok(left)
+        }
+        if p.eatSym("*") {
+            let before = p.tall
+            left = Expr.Op("*", [left, unary(p)?])
+            p.grown(before)?
+        } else if p.eatSym("/") {
+            let before = p.tall
+            left = Expr.Op("/", [left, unary(p)?])
+            p.grown(before)?
+        } else if p.eatSym("%") {
+            let before = p.tall
+            left = Expr.Op("%", [left, unary(p)?])
+            p.grown(before)?
+        } else {
+            return Ok(left)
+        }
+    }
+    return Ok(left)
+}
+
+internal fun unary(p: Parser): Result<Expr, SqlError> {
+    if p.eatSym("-") {
+        p.entered()?
+        // The smallest whole number, whose digits alone are too large for one.
+        let least = p.peek() == Tok.Num("9223372036854775808")
+        let of = unary(p)?
+        let e = if least and of is Expr.Lit { Expr.Lit(Datum.I(-9223372036854775807 - 1)) } else { Expr.Op("neg", [of]) }
+        p.deep -= 1
+        p.grown(0)?
+        return Ok(e)
+    }
+    _ = p.eatSym("+")
+    return postfix(p)
+}
+
+// JSON access, PostgreSQL's: `doc -> 'key'` is the member as JSON text,
+// `doc ->> 'key'` the member as text (a string without its quotes), and
+// an integer key indexes an array. `e::type` converts.
+internal fun postfix(p: Parser): Result<Expr, SqlError> {
+    var e = primary(p)?
+    while true {
+        if p.closes() {
+            return Ok(e)
+        }
+        if p.eatSym("->>") {
+            let before = p.tall
+            e = Expr.Op("->>", [e, primary(p)?])
+            p.grown(before)?
+        } else if p.eatSym("->") {
+            let before = p.tall
+            e = Expr.Op("->", [e, primary(p)?])
+            p.grown(before)?
+        } else if p.eatSym("::") {
+            var type = p.name()?
+            if type == "double" {
+                _ = p.name()?
+                type = "float"
+            }
+            if type == "pg_catalog" and p.eatSym(".") {
+                type = p.name()?
+            }
+            // A type of none of ours is an extension's, or an error when
+            // the statement runs.
+            p.grown(0)?
+            e = Expr.Op("cast", [e, Expr.Lit(Datum.S(castName(type) ?? type + modifiers(p)?))])
+        } else {
+            return Ok(e)
+        }
+    }
+    return Ok(e)
+}
+
+internal fun castName(type: String): String? {
+    if type == "int" or type == "integer" or type == "bigint" or type == "int8" or type == "int4" or type == "smallint" {
+        return "integer"
+    }
+    if type == "float" or type == "real" or type == "float8" or type == "float4" or type == "numeric" {
+        return "float"
+    }
+    if type == "text" or type == "varchar" or type == "json" or type == "jsonb" {
+        return "text"
+    }
+    if type == "bool" or type == "boolean" {
+        return "boolean"
+    }
+    return null
+}
+
+internal fun primary(p: Parser): Result<Expr, SqlError> {
+    let t = p.next()
+    p.tall = 1
+    match t {
+        Tok.Num(n) -> {
+            let i = n.toInt()
+            if i != null {
+                return Ok(Expr.Lit(Datum.I(i)))
+            }
+            let f = floatOf(n) ?? return Err(notFloat(n))
+            return Ok(Expr.Lit(Datum.F(f)))
+        }
+        Tok.Str(s) -> return Ok(Expr.Lit(Datum.S(s)))
+        Tok.Param(n) -> return Ok(Expr.Param(n))
+        Tok.Sym(s) -> {
+            if s == "(" {
+                let e = expr(p)?
+                p.expectSym(")")?
+                return Ok(e)
+            }
+            return Err(SqlError("syntax error at `$s`"))
+        }
+        Tok.Quoted(name) -> return column(p, name)
+        Tok.Word(w) -> {
+            if w == "null" {
+                return Ok(Expr.Lit(Datum.Null))
+            }
+            if w == "true" or w == "false" {
+                return Ok(Expr.Lit(Datum.B(w == "true")))
+            }
+            if w == "case" {
+                return caseExpr(p)
+            }
+            // A function named with PostgreSQL's schema.
+            if (w == "pg_catalog" or w == "public") and p.isSym(".") {
+                let call = match p.peekAt(2) {
+                    Tok.Sym(s) -> s == "("
+                    else -> false
+                }
+                if call {
+                    p.expectSym(".")?
+                    return primary(p)
+                }
+            }
+            if w == "cast" and p.eatSym("(") {
+                let e = expr(p)?
+                p.expectWord("as")?
+                var type = p.name()?
+                if type == "double" {
+                    _ = p.name()?
+                    type = "float"
+                }
+                let to = castName(type) ?? type + modifiers(p)?
+                p.expectSym(")")?
+                p.grown(0)?
+                return Ok(Expr.Op("cast", [e, Expr.Lit(Datum.S(to))]))
+            }
+            if (w == "current_timestamp" or w == "localtimestamp" or w == "current_date" or w == "current_time" or w == "localtime" or w == "current_user" or w == "session_user" or w == "current_role" or w == "current_catalog" or w == "current_schema") and not p.isSym("(") {
+                return Ok(Expr.Call(w, [], false))
+            }
+            if p.eatSym("(") {
+                if p.eatSym("*") {
+                    p.expectSym(")")?
+                    return Ok(Expr.Call(w, [], true))
+                }
+                var args = List<Expr>()
+                if not p.eatSym(")") {
+                    args = exprs(p, args)?
+                    p.expectSym(")")?
+                    p.grown(0)?
+                }
+                return Ok(Expr.Call(w, args, false))
+            }
+            return column(p, w)
+        }
+        Tok.End -> return Err(SqlError("syntax error at the end of input"))
+    }
+}
+
+internal fun column(p: Parser, first: String): Result<Expr, SqlError> {
+    if p.eatSym(".") {
+        return Ok(Expr.Col(first, p.name()?))
+    }
+    return Ok(Expr.Col("", first))
+}
+
+// ---------------------------------------------------------------- definitions
+
+internal fun signedInt(p: Parser): Result<Int, SqlError> {
+    let negative = p.eatSym("-")
+    return match p.next() {
+        Tok.Num(n) -> {
+            let v = (if negative { "-$n" } else { n }).toInt() ?? return Err(SqlError("syntax error: expected an integer at $n"))
+            Ok(v)
+        }
+        else -> Err(SqlError("syntax error: expected an integer"))
+    }
+}
+
+// `a, b, c)`: names up to the closing parenthesis.
+internal fun nameList(p: Parser): Result<List<String>, SqlError> {
+    var out = List<String>()
+    out.add(p.name()?)
+    while p.eatSym(",") {
+        out.add(p.name()?)
+    }
+    p.expectSym(")")?
+    return Ok(out)
+}
+
+// `a, b, c`: names without parentheses (the roles of a grant).
+internal fun roleList(p: Parser): Result<List<String>, SqlError> {
+    var out = List<String>()
+    out.add(p.name()?)
+    while p.eatSym(",") {
+        out.add(p.name()?)
+    }
+    return Ok(out)
+}
+
+// `c = e, d = f`.
+internal fun assignments(p: Parser): Result<List<(String, Expr)>, SqlError> {
+    var sets = List<(String, Expr)>()
+    while true {
+        let c = p.name()?
+        p.expectSym("=")?
+        sets.add((c, expr(p)?))
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    return Ok(sets)
+}
+
+// `returning *` or `returning e [as alias], ...`.
+internal fun returning(p: Parser): Result<List<SelectItem>, SqlError> {
+    var items = List<SelectItem>()
+    if not p.eatWord("returning") {
+        return Ok(items)
+    }
+    while true {
+        if p.eatSym("*") {
+            items.add(SelectItem(null, "*", ""))
+        } else {
+            let e = expr(p)?
+            var alias = ""
+            if p.eatWord("as") {
+                alias = p.name()?
+            }
+            items.add(SelectItem(e, alias, null))
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    return Ok(items)
+}
+
+// One column of `create table` or `alter table ... add column`: its name,
+// its type and its constraints, which go to `meta`.
+internal fun columnDefinition(p: Parser, table: String, meta: inout TableMeta): Result<Column, SqlError> {
+    let c = p.name()?
+    var serial = false
+    let type = match p.peek() {
+        Tok.Word(w) -> {
+            if w == "serial" or w == "bigserial" or w == "smallserial" {
+                _ = p.next()
+                serial = true
+                ColumnType.Integer
+            } else {
+                let own = extendedType(p)?
+                if own != null {
+                    meta = meta.copy(types = withRule(meta.types, Rule(c, own)))
+                    ColumnType.Text
+                } else {
+                    columnType(p)?
+                }
+            }
+        }
+        else -> columnType(p)?
+    }
+    var sealing = Sealing.Plain
+    if p.eatWord("encrypted") {
+        sealing = if p.eatWord("deterministic") { Sealing.Deterministic } else {
+            _ = p.eatWord("randomized")
+            Sealing.Randomized
+        }
+    }
+    if serial {
+        identity(table, c, false, &meta)
+    }
+    columnConstraints(p, table, c, &meta)?
+    return Ok(Column(c, type, sealing))
+}
+
+// A serial or identity column: its own sequence, and its default.
+internal fun identity(table: String, column: String, always: Bool, meta: inout TableMeta) {
+    let seq = "${table}_${column}_seq"
+    var sequences = meta.sequences
+    sequences.add(seq)
+    var defaults = meta.defaults
+    defaults.add(Rule(column, "nextval('$seq')"))
+    var notNull = meta.notNull
+    notNull.add(column)
+    var alwaysCols = meta.always
+    if always {
+        alwaysCols.add(column)
+    }
+    meta = meta.copy(notNull = notNull, defaults = defaults, sequences = sequences, always = alwaysCols)
+}
+
+internal fun withRule(rules: List<Rule>, one: Rule): List<Rule> {
+    var out = rules
+    out.add(one)
+    return out
+}
+
+internal fun withKey(meta: TableMeta, key: UniqueKey): TableMeta {
+    var keys = meta.keys
+    keys.add(key)
+    return meta.copy(keys = keys)
+}
+
+internal fun withCheck(meta: TableMeta, check: Rule): TableMeta {
+    var checks = meta.checks
+    checks.add(check)
+    return meta.copy(checks = checks)
+}
+
+internal fun withForeignKey(meta: TableMeta, fk: ForeignKey): TableMeta {
+    var fks = meta.foreignKeys
+    fks.add(fk)
+    return meta.copy(foreignKeys = fks)
+}
+
+// `( expression )`, kept as text.
+internal fun parenText(p: Parser): Result<String, SqlError> {
+    p.expectSym("(")?
+    let from = p.at
+    _ = expr(p)?
+    let text = p.textFrom(from)
+    p.expectSym(")")?
+    return Ok(text)
+}
+
+// `on delete cascade on update set null`.
+internal fun referenceActions(p: Parser, fk: ForeignKey): Result<ForeignKey, SqlError> {
+    var out = fk
+    while true {
+        if p.eatWord("not") {
+            p.expectWord("deferrable")?
+            out = ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, out.onUpdate, 0)
+            continue
+        }
+        if p.eatWord("deferrable") {
+            out = ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, out.onUpdate, if out.deferrable == 2 { 2 } else { 1 })
+            continue
+        }
+        if p.eatWord("initially") {
+            let deferred = p.eatWord("deferred")
+            if not deferred {
+                p.expectWord("immediate")?
+            }
+            out = ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, out.onUpdate, if deferred { 2 } else { 1 })
+            continue
+        }
+        if not p.isWord("on") {
+            break
+        }
+        _ = p.next()
+        let delete = p.eatWord("delete")
+        if not delete {
+            p.expectWord("update")?
+        }
+        var action = "restrict"
+        if p.eatWord("cascade") {
+            action = "cascade"
+        } else if p.eatWord("restrict") {
+            action = "restrict"
+        } else if p.eatWord("no") {
+            p.expectWord("action")?
+        } else {
+            p.expectWord("set")?
+            if p.eatWord("null") {
+                action = "set null"
+            } else {
+                p.expectWord("default")?
+                action = "set default"
+            }
+        }
+        out = if delete { ForeignKey(out.name, out.columns, out.table, out.refColumns, action, out.onUpdate, out.deferrable) } else { ForeignKey(out.name, out.columns, out.table, out.refColumns, out.onDelete, action, out.deferrable) }
+    }
+    return Ok(out)
+}
+
+// `references t [(c, ...)] [actions]`; without columns, the primary key
+// of `t`, found when the table is created.
+internal fun references(p: Parser, name: String, columns: List<String>): Result<ForeignKey, SqlError> {
+    let table = p.name()?
+    var refs = List<String>()
+    if p.eatSym("(") {
+        refs = nameList(p)?
+    }
+    return referenceActions(p, ForeignKey(name, columns, table, refs))
+}
+
+// The constraints after a column's type.
+internal fun columnConstraints(p: Parser, table: String, column: String, meta: inout TableMeta): Result<Unit, SqlError> {
+    while true {
+        var name = ""
+        if p.eatWord("constraint") {
+            name = p.name()?
+        }
+        if p.eatWord("not") {
+            p.expectWord("null")?
+            var nn = meta.notNull
+            nn.add(column)
+            meta = meta.copy(notNull = nn)
+        } else if p.eatWord("null") {
+        } else if p.eatWord("primary") {
+            p.expectWord("key")?
+            meta = withKey(meta, UniqueKey(if name == "" { "${table}_pkey" } else { name }, [column], true))
+        } else if p.eatWord("unique") {
+            meta = withKey(meta, UniqueKey(if name == "" { "${table}_${column}_key" } else { name }, [column], false))
+        } else if p.eatWord("default") {
+            let from = p.at
+            _ = expr(p)?
+            var defaults = meta.defaults
+            defaults.add(Rule(column, p.textFrom(from)))
+            meta = meta.copy(defaults = defaults)
+        } else if p.eatWord("check") {
+            meta = withCheck(meta, Rule(if name == "" { "${table}_${column}_check" } else { name }, parenText(p)?))
+        } else if p.eatWord("references") {
+            meta = withForeignKey(meta, references(p, if name == "" { "${table}_${column}_fkey" } else { name }, [column])?)
+        } else if p.eatWord("generated") {
+            let always = p.eatWord("always")
+            if not always {
+                p.expectWord("by")?
+                p.expectWord("default")?
+            }
+            p.expectWord("as")?
+            if always and p.isSym("(") {
+                let text = parenText(p)?
+                p.expectWord("stored")?
+                meta = meta.copy(generated = withRule(meta.generated, Rule(column, text)))
+                continue
+            }
+            p.expectWord("identity")?
+            identity(table, column, always, &meta)
+        } else {
+            if name != "" {
+                return Err(SqlError("syntax error: expected a constraint after CONSTRAINT $name"))
+            }
+            return Ok(Unit)
+        }
+    }
+    return Ok(Unit)
+}
+
+// A table constraint in the column list; false when the next item is a
+// column.
+internal fun tableConstraint(p: Parser, table: String, meta: inout TableMeta): Result<Bool, SqlError> {
+    var name = ""
+    if p.eatWord("constraint") {
+        name = p.name()?
+    } else if not (p.isWord("primary") or p.isWord("unique") or p.isWord("check") or p.isWord("foreign")) {
+        return Ok(false)
+    }
+    if p.eatWord("primary") {
+        p.expectWord("key")?
+        p.expectSym("(")?
+        meta = withKey(meta, UniqueKey(if name == "" { "${table}_pkey" } else { name }, nameList(p)?, true))
+    } else if p.eatWord("unique") {
+        p.expectSym("(")?
+        let cols = nameList(p)?
+        meta = withKey(meta, UniqueKey(if name == "" { "${table}_${cols.join("_")}_key" } else { name }, cols, false))
+    } else if p.eatWord("check") {
+        meta = withCheck(meta, Rule(if name == "" { "${table}_check${meta.checks.count + 1}" } else { name }, parenText(p)?))
+    } else {
+        p.expectWord("foreign")?
+        p.expectWord("key")?
+        p.expectSym("(")?
+        let cols = nameList(p)?
+        p.expectWord("references")?
+        meta = withForeignKey(meta, references(p, if name == "" { "${table}_${cols.join("_")}_fkey" } else { name }, cols)?)
+    }
+    return Ok(true)
+}
+
+// One expression from its text, as a definition keeps it: read before as
+// part of the statement that made the definition.
+pub fun parseExpr(text: String): Result<Expr, SqlError> {
+    let (toks, starts) = lexAt(text)?
+    let p = Parser(toks, 0, starts, text, true)
+    let e = expr(p)?
+    if not p.ended() {
+        return Err(SqlError("syntax error at ${describe(p.peek())}"))
+    }
+    return Ok(e)
+}
+
+// A query from its text: `kept` for the one of a view, or of another
+// definition of the database.
+pub fun parseSelect(text: String, kept: Bool = false): Result<Select, SqlError> {
+    let (toks, starts) = lexAt(text)?
+    let p = Parser(toks, 0, starts, text, kept)
+    p.expectWord("select")?
+    let s = select(p)?
+    if not p.ended() {
+        return Err(SqlError("syntax error at ${describe(p.peek())}"))
+    }
+    return Ok(s)
+}
+
+// The actions of `alter table t ...` on columns and constraints,
+// comma-separated.
+internal fun alterConstraints(p: Parser, table: String): Result<Statement, SqlError> {
+    var add = TableMeta()
+    var drop = List<String>()
+    var columns = List<NewColumn>()
+    var changes = List<ColumnChange>()
+    while true {
+        if p.eatWord("add") {
+            let column = p.eatWord("column")
+            if column or not tableConstraint(p, table, &add)? {
+                var ifNotExists = false
+                if p.eatWord("if") {
+                    p.expectWord("not")?
+                    p.expectWord("exists")?
+                    ifNotExists = true
+                }
+                var meta = TableMeta()
+                let c = columnDefinition(p, table, &meta)?
+                columns.add(NewColumn(c, meta, ifNotExists))
+            }
+        } else if p.eatWord("drop") {
+            if p.eatWord("constraint") {
+                drop.add(p.name()?)
+            } else {
+                _ = p.eatWord("column")
+                let ifExists = p.eatWord("if")
+                if ifExists {
+                    p.expectWord("exists")?
+                }
+                changes.add(ColumnChange(p.name()?, null, ifExists = ifExists))
+                if p.eatWord("cascade") {
+                    return Err(SqlError("DROP COLUMN ... CASCADE is not supported: drop what depends on the column first", "0A000"))
+                }
+                _ = p.eatWord("restrict")
+            }
+        } else {
+            p.expectWord("alter")?
+            _ = p.eatWord("column")
+            let c = p.name()?
+            let data = p.isWord("set") and wordAt(p.toks, p.at + 1) == "data"
+            if data {
+                p.expectWord("set")?
+                p.expectWord("data")?
+            }
+            if data or p.isWord("type") {
+                p.expectWord("type")?
+                let own = extendedType(p)?
+                if own != null {
+                    return Err(SqlError("changing a column's type to \"$own\" is not supported: add a column of that type and fill it", "0A000"))
+                }
+                let type = columnType(p)?
+                changes.add(ColumnChange(c, type, if p.eatWord("using") { expr(p)? } else { null }))
+            } else if p.eatWord("set") {
+                if p.eatWord("not") {
+                    p.expectWord("null")?
+                    var nn = add.notNull
+                    nn.add(c)
+                    add = add.copy(notNull = nn)
+                } else {
+                    p.expectWord("default")?
+                    let from = p.at
+                    _ = expr(p)?
+                    var defaults = add.defaults
+                    defaults.add(Rule(c, p.textFrom(from)))
+                    add = add.copy(defaults = defaults)
+                    drop.add("default:$c")
+                }
+            } else {
+                p.expectWord("drop")?
+                if p.eatWord("not") {
+                    p.expectWord("null")?
+                    drop.add("notnull:$c")
+                } else {
+                    p.expectWord("default")?
+                    drop.add("default:$c")
+                }
+            }
+        }
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    let rest = if not columns.isEmpty { Statement.AddColumns(table, columns, add, drop) } else { Statement.AlterConstraints(table, add, drop) }
+    if changes.isEmpty {
+        return Ok(rest)
+    }
+    let more = not columns.isEmpty or not drop.isEmpty or not isEmptyMeta(add)
+    return Ok(Statement.ChangeColumns(table, changes, if more { rest } else { null }))
+}
+
+internal fun wordAt(toks: List<Tok>, i: Int): String = if i < toks.count { match toks[i] {
+    Tok.Word(w) -> w
+    else -> ""
+} } else { "" }
+
+// `create [unique | materialized] kind if not exists name ...` and `drop
+// [materialized] kind if exists name`, with the guard taken out.
+internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement? {
+    let first = wordAt(toks, 0)
+    if first != "create" and first != "drop" {
+        return null
+    }
+    let create = first == "create"
+    for i in 1..<4 {
+        if wordAt(toks, i) != "if" {
+            continue
+        }
+        let words = if create { 3 } else { 2 }
+        if create and (wordAt(toks, i + 1) != "not" or wordAt(toks, i + 2) != "exists") {
+            return null
+        }
+        if not create and wordAt(toks, i + 1) != "exists" {
+            return null
+        }
+        let nameAt = i + words
+        if nameAt >= toks.count {
+            return null
+        }
+        let name = match toks[nameAt] {
+            Tok.Word(w) -> w
+            Tok.Quoted(w) -> w
+            else -> return null
+        }
+        if not create and nameAt + 1 < toks.count and (match toks[nameAt + 1] { Tok.Sym(c) -> c == ","
+            else -> false }) {
+            return null
+        }
+        let b = sql.bytes()
+        let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
+        let kind = wordAt(toks, 1)
+        return Statement.Guarded(if kind == "replication" or kind == "subscription" { "$kind:$name" } else if kind == "role" or kind == "user" or kind == "group" { "$ROLE_ENTRY$name" } else { name }, create, text)
+    }
+    return null
+}
+
+// `option = value, ...)` after `(`: names lowercased, values as written
+// (a string's text, a number, a word).
+internal fun replicationOptions(p: Parser): Result<List<(String, String)>, SqlError> {
+    var out = List<(String, String)>()
+    while true {
+        let name = p.name()?
+        _ = p.eatSym("=")
+        let value = match p.next() {
+            Tok.Str(v) -> v
+            Tok.Num(v) -> v
+            Tok.Word(v) -> v
+            Tok.Quoted(v) -> v
+            other -> return Err(SqlError("syntax error: expected a value for `$name` at ${describe(other)}"))
+        }
+        out.add((name, value))
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.expectSym(")")?
+    return Ok(out)
+}
+
+// The text of `select ...` from the current token, checked to parse.
+internal fun replicationQuery(p: Parser): Result<String, SqlError> {
+    let from = p.at
+    p.expectWord("select")?
+    _ = select(p)?
+    return Ok(p.textFrom(from))
+}
+
+internal fun createReplication(p: Parser): Result<Statement, SqlError> {
+    let name = p.name()?
+    p.expectWord("to")?
+    var target = ""
+    var local = false
+    if p.eatWord("local") {
+        target = p.name()?
+        local = true
+    } else {
+        target = match p.next() {
+            Tok.Str(v) -> v
+            other -> return Err(SqlError("syntax error: expected the target's URL or LOCAL at ${describe(other)}"))
+        }
+    }
+    p.expectWord("into")?
+    // A topic of Dovy-Broker (or any Kafka cluster): `into topic name`.
+    // `dovy-stream://` is its name before 0.6, which catalogs still hold.
+    if not local and ["dovy-broker://", "dovy-stream://", "kafka://"].any({ target.startsWith(it) }) {
+        p.expectWord("topic")?
+    }
+    let table = p.name()?
+    var key = List<String>()
+    if p.eatSym("(") {
+        p.expectWord("key")?
+        key = nameList(p)?
+    }
+    var query = ""
+    if p.eatWord("as") {
+        query = replicationQuery(p)?
+    }
+    var options = List<(String, String)>()
+    if p.eatWord("with") {
+        p.expectSym("(")?
+        options = replicationOptions(p)?
+    }
+    return Ok(Statement.CreateReplication(name, target, local, table, key, query, options))
+}
+
+// `publication name version n [(key c, ...)] [as select ...]`, after
+// `create`, `alter` or `drop`.
+internal fun publication(p: Parser, op: String): Result<Statement, SqlError> {
+    let name = p.name()?
+    p.expectWord("version")?
+    let version = match p.next() {
+        Tok.Num(v) -> v.toInt() ?? 0
+        other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+    }
+    if version < 1 {
+        return Err(SqlError("a publication's version is a whole number from 1", "22023"))
+    }
+    var key = List<String>()
+    if (op == "create" or op == "replace") and p.eatSym("(") {
+        p.expectWord("key")?
+        key = nameList(p)?
+    }
+    // `to billing, shipping`: the databases (roles) that may subscribe to
+    // this version, replacing those it had.
+    var to = ""
+    if op != "drop" and p.eatWord("to") {
+        to = (roleList(p)?).join(",")
+    }
+    var query = ""
+    if op != "drop" {
+        p.expectWord("as")?
+        query = replicationQuery(p)?
+    }
+    return Ok(Statement.Publication(op, name, version, key, query, to))
+}
+
+internal fun createSubscription(p: Parser, op: String): Result<Statement, SqlError> {
+    let name = p.name()?
+    p.expectWord("from")?
+    let url = match p.next() {
+        Tok.Str(v) -> v
+        other -> return Err(SqlError("syntax error: expected the source's URL at ${describe(other)}"))
+    }
+    p.expectWord("publication")?
+    var publication = p.name()?
+    p.expectWord("version")?
+    var version = match p.next() {
+        Tok.Num(v) -> v.toInt() ?? 0
+        other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+    }
+    // Several publications of the same source, joined by the query: kept
+    // as `name_vN,...` with version 0.
+    if p.isSym(",") {
+        var all = ["${publication}_v$version"]
+        while p.eatSym(",") {
+            let more = p.name()?
+            p.expectWord("version")?
+            let v = match p.next() {
+                Tok.Num(n) -> n.toInt() ?? 0
+                other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+            }
+            all.add("${more}_v$v")
+        }
+        publication = all.join(",")
+        version = 0
+    }
+    p.expectWord("into")?
+    let table = p.name()?
+    var key = List<String>()
+    if p.eatSym("(") {
+        p.expectWord("key")?
+        key = nameList(p)?
+    }
+    var query = ""
+    if p.eatWord("as") {
+        query = replicationQuery(p)?
+    }
+    var options = List<(String, String)>()
+    if p.eatWord("with") {
+        p.expectSym("(")?
+        options = replicationOptions(p)?
+    }
+    return Ok(Statement.Subscription(op, name, url, publication, version, table, key, query, options))
+}
+
+internal fun alterReplication(p: Parser): Result<Statement, SqlError> {
+    let name = p.name()?
+    if p.eatWord("as") {
+        return Ok(Statement.AlterReplication(name, replicationQuery(p)?, [], 0))
+    }
+    if p.eatWord("set") {
+        p.expectSym("(")?
+        return Ok(Statement.AlterReplication(name, "", replicationOptions(p)?, 0))
+    }
+    if p.eatWord("pause") {
+        return Ok(Statement.AlterReplication(name, "", [], 1))
+    }
+    if p.eatWord("retry") {
+        p.expectWord("rejects")?
+        return Ok(Statement.AlterReplication(name, "", [], 3))
+    }
+    p.expectWord("resume")?
+    return Ok(Statement.AlterReplication(name, "", [], 2))
+}
+
+// `case [subject] when e then r ... [else r] end`, after `case`: the
+// `when` conditions and their results in pairs, then the `else` (null
+// when there is none). A subject is compared with each `when` value.
+internal fun caseExpr(p: Parser): Result<Expr, SqlError> {
+    let subject: Expr? = if p.isWord("when") { null } else { expr(p)? }
+    // Its subject is in each comparison, one level further down.
+    var tallest = p.tall + 1
+    var args = List<Expr>()
+    while p.eatWord("when") {
+        let w = expr(p)?
+        tallest = max(tallest, p.tall + 1)
+        args.add(if subject != null { Expr.Op("=", [subject, w]) } else { w })
+        p.expectWord("then")?
+        args.add(expr(p)?)
+        tallest = max(tallest, p.tall)
+    }
+    if args.isEmpty {
+        return Err(SqlError("syntax error: CASE needs at least one WHEN"))
+    }
+    args.add(if p.eatWord("else") { expr(p)? } else { Expr.Lit(Datum.Null) })
+    p.expectWord("end")?
+    p.grown(tallest)?
+    return Ok(Expr.Op("case", args))
+}
+
+// `sql` with the tables of `names` (by lowercase name) read under other
+// names: after `from` or `join`, and where a column is qualified with them
+// (`customers.id`).
+pub fun renameTables(sql: String, names: Map<String, String>): Result<String, SqlError> {
+    let (toks, starts) = lexAt(sql)?
+    let b = sql.bytes()
+    var out = StringBuilder()
+    var at = 0
+    for (i, t) in toks.indexed() {
+        let w = match t {
+            Tok.Word(v) -> v
+            else -> continue
+        }
+        let renamed = names[w] ?? continue
+        let before = if i > 0 { wordAt(toks, i - 1) } else { "" }
+        let qualifies = i + 1 < toks.count and (match toks[i + 1] {
+            Tok.Sym(s) -> s == "."
+            else -> false
+        })
+        if before != "from" and before != "join" and not qualifies {
+            continue
+        }
+        let start = starts[i]
+        out.append(b.slice(at, start).decodeUtf8() ?? "")
+        out.append(renamed)
+        at = start + w.byteCount
+    }
+    out.append(b.slice(at, b.count).decodeUtf8() ?? "")
+    return Ok(out.build())
+}

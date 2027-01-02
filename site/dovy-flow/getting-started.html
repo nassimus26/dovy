@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -109,11 +109,15 @@
 <h1>Getting started</h1>
 <p class="hero-lead">A program that saves an order and sends its email a moment later, whatever crashes in between. For work in several steps, start with <a href="flows.html">flows</a>.</p>
 </header>
-<p>The packages come from the Dovy repository. Clone it beside your project, and name them in its <code>dovy.toml</code>:</p>
+<p>Add the packages to your project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add dovydb
+dovy add dovydb_flow
+dovy add dovyflow</code></pre></div>
+<p>They are then in its <code>dovy.toml</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-dovydb = { path = "../dovy/db/core" }
-dovydb_flow = { path = "../dovy/db/flow" }
-dovyflow = { path = "../dovy/packages/flow" }</code></pre></div>
+dovydb = "0.5"
+dovydb_flow = "0.5"
+dovyflow = "0.5"</code></pre></div>
 <p>A job is a function with <code>@Job</code>. Add a call of it in the transaction that saves the order, then let workers run it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.{Database}
 import dovydb_flow

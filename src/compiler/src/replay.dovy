@@ -1,0 +1,538 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Recorded runs (chapter 33.4): `dovyc run --record` and `dovyc replay`,
+// as src/compiler-rs/dovy_cli/src/replay.rs of the compiler written in Rust.
+//
+// The runtime does the recording and the replay
+// (src/compiler-rs/dovy_runtime/src/record.rs, where the file's format is
+// described): this starts the program with `DOVY_RECORD` or `DOVY_REPLAY`
+// in its environment, names the build in the recording, refuses to replay
+// on another build, and says how a recording ended.
+
+import crypto
+import driver.{removeAll}
+import fs
+
+const MAGIC = "DOVYTRACE\n"
+// The format and the stage this compiler reads, as the runtime writes them.
+const FORMAT = 2
+const STAGE = 5
+
+// An encrypted recording (`--record-key`): what it starts with, its
+// format, the size of what comes before its parts, and the largest part.
+const SEALED_MAGIC = "DOVYCRYPT\n"
+const SEALED_FORMAT = 1
+const SEALED_HEAD = 22
+const SEALED_PART = 16384
+
+// The ordered operations, from this kind up to `RECORD_ENDED`: a fiber, an object
+// and a value. The other operations, the inputs and the one that ends a
+// recording, hold a digest and a payload.
+const RECORD_ORDERED = 0x40
+const RECORD_ENDED = 0xF0
+const RECORD_MARK = 0xF1
+const RECORD_LIMIT = 0xF2
+
+// The exit status of a replayed program that stopped at the operation
+// `--until` names, as the runtime gives it.
+const REACHED = 73
+
+// How a recording ended.
+enum RecordingEnd {
+    // The program ended, with this status.
+    Ended(status: Int)
+    // The program reached an operation outside the stage: what it was,
+    // then where, as lines of a trace.
+    Mark(what: String)
+    // `--record-limit` was reached.
+    Limit
+    // The program was stopped before it could say.
+    Cut
+}
+
+// What a recording says about itself: what `dovy run --record` wrote about
+// the build (its identity, then `key value` lines), the operations before
+// the one that ends it, and how it ended.
+class Recording(build: String, internal operations: Int, internal end: RecordingEnd) {
+    internal get identity: String = build.split("\n")[0]
+
+    internal fun value(key: String): String? {
+        for l in build.split("\n").drop(1) {
+            if l.startsWith("$key ") {
+                return l.drop(key.byteCount + 1)
+            }
+        }
+        return null
+    }
+}
+
+// Reads the bytes of a recording from its start; `whole` turns false when
+// they end too early.
+class RecordingReader(bytes: Bytes) {
+    internal var at = 0
+    internal var whole = true
+
+    internal fun byte(): Int {
+        if at >= bytes.count {
+            whole = false
+            return 0
+        }
+        at += 1
+        return Int(bytes[at - 1])
+    }
+
+    internal fun skip(n: Int) {
+        if n > bytes.count - at {
+            whole = false
+            at = bytes.count
+        } else {
+            at += n
+        }
+    }
+
+    // Four bytes, the lowest first.
+    internal fun word(): Int {
+        var v = 0
+        for i in 0..<4 {
+            v = v | byte() << (8 * i)
+        }
+        return v
+    }
+
+    // Past a number of up to 64 bits, seven in a byte.
+    internal fun skipNumber() {
+        while byte() >= 128 {
+        }
+    }
+
+    // A count, of which no recording holds one over 56 bits.
+    internal fun number(): Int {
+        var v = 0
+        var shift = 0
+        while true {
+            let b = byte()
+            if shift < 56 {
+                v = v | (b & 127) << shift
+            } else if b != 0 {
+                whole = false
+            }
+            if b < 128 {
+                return v
+            }
+            shift += 7
+        }
+        return v
+    }
+
+    internal fun text(): Bytes {
+        let n = number()
+        let from = at
+        skip(n)
+        return if whole then bytes.slice(from, at) else Bytes.empty()
+    }
+}
+
+// The recording in `bytes`, or what is wrong with it.
+fun parseRecording(bytes: Bytes): Result<Recording, String> {
+    if not bytes.startsWith(MAGIC.bytes()) {
+        return Err("is not a recording of `dovy run --record`")
+    }
+    let r = RecordingReader(bytes)
+    r.skip(MAGIC.byteCount)
+    let cut = "is cut in its header"
+    let format = r.word()
+    let stage = r.word()
+    if not r.whole {
+        return Err(cut)
+    }
+    if format < FORMAT {
+        return Err("was written by an older dovy")
+    }
+    if format > FORMAT or stage > STAGE {
+        return Err("was written by a newer dovy")
+    }
+    // The hash keys, and the digest that says whether a key is the
+    // recording's.
+    r.skip(40)
+    let build = r.text().decodeUtf8() ?? ""
+    // The target, then the arguments, which the runtime gives the replayed
+    // program.
+    _ = r.text()
+    var left = r.number()
+    while left > 0 and r.whole {
+        _ = r.text()
+        left -= 1
+    }
+    if not r.whole {
+        return Err(cut)
+    }
+    var operations = 0
+    // Each operation: its kind, its fiber, its object, then a value for an
+    // ordered operation, else the digest of its arguments and its payload.
+    // One that is cut ends the recording.
+    while r.at < bytes.count {
+        let kind = r.byte()
+        r.skipNumber()
+        r.skipNumber()
+        if kind >= RECORD_ORDERED and kind < RECORD_ENDED {
+            r.skipNumber()
+            if not r.whole {
+                break
+            }
+            operations += 1
+            continue
+        }
+        r.skip(8)
+        let size = r.number()
+        let from = r.at
+        r.skip(size)
+        if not r.whole {
+            break
+        }
+        if kind == RECORD_ENDED {
+            var status = 0
+            if size == 8 {
+                r.at = from
+                // Programs end with a status of 32 bits.
+                let low = r.word()
+                status = if low >= 2147483648 then low - 4294967296 else low
+            }
+            return Ok(Recording(build, operations, RecordingEnd.Ended(status)))
+        }
+        if kind == RECORD_MARK {
+            return Ok(Recording(build, operations, RecordingEnd.Mark(bytes.slice(from, from + size).decodeUtf8() ?? "")))
+        }
+        if kind == RECORD_LIMIT {
+            return Ok(Recording(build, operations, RecordingEnd.Limit))
+        }
+        operations += 1
+    }
+    return Ok(Recording(build, operations, RecordingEnd.Cut))
+}
+
+// The recording inside an encrypted one, as
+// src/compiler-rs/dovy_runtime/src/record.rs seals it. A part cut short ends it, as
+// an operation cut short does.
+fun unsealed(key: crypto.AeadKey, bytes: Bytes): Result<Bytes, String> {
+    let r = RecordingReader(bytes)
+    r.skip(SEALED_MAGIC.byteCount)
+    let format = r.word()
+    r.skip(8)
+    if not r.whole {
+        return Err("is cut in its header")
+    }
+    if format != SEALED_FORMAT {
+        return Err("was written by a newer dovy")
+    }
+    let head = bytes.take(SEALED_HEAD)
+    let start = head.drop(SEALED_HEAD - 8)
+    let out = ByteBuffer(bytes.count)
+    var n = 0
+    while true {
+        let size = r.word()
+        if not r.whole {
+            break
+        }
+        let wrong = if n == 0 then "is encrypted with another key than the one `--record-key` names" else "was changed after it was written"
+        if size > SEALED_PART {
+            return Err(wrong)
+        }
+        let from = r.at
+        r.skip(size + 16)
+        if not r.whole {
+            break
+        }
+        let nonce = ByteBuffer(12)
+        nonce.addBytes(start)
+        nonce.addU32(n)
+        match key.open(nonce.toBytes(), bytes.slice(from, r.at), head) {
+            Ok(part) -> out.addBytes(part)
+            Err(_)   -> return Err(wrong)
+        }
+        n += 1
+    }
+    return Ok(out.toBytes())
+}
+
+// The key `--record-key` names: the 32 bytes of the file. With `make`, a
+// file that is not there is made, with a new key that its owner only can
+// read; one that is there is never written.
+fun sealingKey(path: String, make: Bool): Result<crypto.AeadKey, String> {
+    if make and not fs.exists(path) {
+        // Its owner's before it holds the key.
+        match fs.writeBytes(path, Bytes.empty()) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write the key $path: ${e.message}")
+        }
+        match fs.setMode(path, 0o600) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write the key $path: ${e.message}")
+        }
+        match fs.writeBytes(path, crypto.random(32)) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot write the key $path: ${e.message}")
+        }
+        printError("Wrote a new key to $path: keep it, and apart from the recording")
+    }
+    let bytes = match fs.readBytes(path) {
+        Ok(b)  -> b
+        Err(e) -> return Err("cannot read the key $path: ${e.message}")
+    }
+    return match crypto.AeadKey.from(crypto.Aead.ChaCha20Poly1305, bytes) {
+        Ok(k)  -> Ok(k)
+        Err(_) -> Err("$path is not a key of `--record-key`, which is a file of 32 bytes")
+    }
+}
+
+fun readRecording(path: String, key: crypto.AeadKey?): Result<Recording, String> {
+    var bytes = match fs.readBytes(path) {
+        Ok(b)  -> b
+        Err(e) -> return Err("cannot read $path: ${e.message}")
+    }
+    if bytes.startsWith(SEALED_MAGIC.bytes()) {
+        if key == null {
+            return Err("$path is encrypted: `--record-key FILE` names its key")
+        }
+        match unsealed(key, bytes) {
+            Ok(plain) -> { bytes = plain }
+            Err(e)    -> return Err("$path $e")
+        }
+    } else if key != null {
+        return Err("$path is not encrypted, and `--record-key` is for one that is")
+    }
+    return match parseRecording(bytes) {
+        Ok(r)  -> Ok(r)
+        Err(e) -> Err("$path $e")
+    }
+}
+
+// The bytes `--record-limit` names: a number, or one followed by K, M or G
+// (powers of 1024).
+fun recordLimit(text: String): Result<Int, String> {
+    let t = text.trim()
+    let unit = match t.takeLast(1).upper() {
+        "K"  -> 1024
+        "M"  -> 1048576
+        "G"  -> 1073741824
+        else -> 1
+    }
+    let n = (if unit == 1 then t else t.dropLast(1)).trim().toInt() ?? 0
+    if n <= 0 or n > 0x7FFFFFFFFFFFFFFF / unit {
+        return Err("`--record-limit $text`: a size is a number of bytes, or one followed by K, M or G")
+    }
+    return Ok(n * unit)
+}
+
+// Build `request` for a recorded run: the program, or null when it does not
+// build, which is printed.
+fun builtRecorded(request: BuildRequest, scratch: String): String? {
+    // The runtime sees the atomic operations.
+    request.recorded = true
+    match buildProgram(request, scratch) {
+        Ok(exe) -> {
+            if request.identity == "" {
+                printError("error: this build cannot be named in a recording")
+                return null
+            }
+            return exe
+        }
+        Err(e)  -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return null
+        }
+    }
+}
+
+// `dovyc run --record [FILE]`: build, run with the recording on, and say
+// how the recording ended.
+internal fun recordedRun(request: BuildRequest, scratch: String, to: String, size: String?, sealedWith: String?, program: List<String>): Int {
+    var env: Map<String, String?> = [:]
+    if size != null {
+        match recordLimit(size) {
+            Ok(n)  -> { env["DOVY_RECORD_LIMIT"] = "$n" }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    let exe = builtRecorded(request, scratch) ?? return 1
+    let file = absolutePath(if to != "" then to else "${programName(exe)}.dovytrace")
+    env["DOVY_RECORD"] = file
+    env["DOVY_RECORD_BUILD"] = "${request.identity}\npath ${absolutePath(request.path)}\nrelease ${if request.release then 1 else 0}\n"
+    var key: crypto.AeadKey? = null
+    if sealedWith != null {
+        match sealingKey(sealedWith, true) {
+            Ok(k)  -> { key = k }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+        env["DOVY_RECORD_KEY"] = absolutePath(sealedWith)
+    }
+    let status = started(exe, program, env) ?? return 1
+    match readRecording(file, key) {
+        Ok(r)  -> {
+            let said = "Recorded ${r.operations} operations to $file"
+            printError(match r.end {
+                RecordingEnd.Ended(_)   -> said
+                RecordingEnd.Mark(what) -> "$said, which stops at operation ${r.operations + 1}: $what\n`dovy replay` is exact up to there"
+                RecordingEnd.Limit      -> "$said, which stops there: it reached `--record-limit`\n`dovy replay` is exact up to there"
+                RecordingEnd.Cut        -> "$said; the program was stopped before the recording was whole"
+            })
+        }
+        Err(e) -> printError("error: the run left no recording: $e")
+    }
+    return status
+}
+
+// The name of the program at `exe`, without where it is.
+fun programName(exe: String): String {
+    let dir = parentOf(exe)
+    let name = if dir == "" then exe else exe.__slice(dir.byteCount + 1, exe.byteCount)
+    return if name.endsWith(".exe") then name.dropLast(4) else name
+}
+
+// `dovyc replay FILE [--until N] [--secrets FILE] [--record-key FILE]
+// [OPTIONS]`: build what the recording
+// names, refuse another build, and run it on the recording.
+internal fun replayCommand(args: List<String>): Int {
+    var build = ["build"]
+    var file = ""
+    var named = false
+    var until: Int? = null
+    var sealedWith: String? = null
+    var secrets = ""
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        let value = if i + 1 < args.count then args[i + 1] else ""
+        if a == "--until" or a.startsWith("--until=") {
+            let n = (if a == "--until" then value else a.drop(8)).toInt() ?? -1
+            if n < 0 {
+                printError("error: `--until` takes the number of an operation, counted from 1")
+                return 2
+            }
+            until = n
+            i += if a == "--until" then 2 else 1
+            continue
+        }
+        if a == "--record-key" or a.startsWith("--record-key=") {
+            sealedWith = if a == "--record-key" then value else a.drop(13)
+            i += if a == "--record-key" then 2 else 1
+            continue
+        }
+        if a == "--secrets" or a.startsWith("--secrets=") {
+            secrets = if a == "--secrets" then value else a.drop(10)
+            if not fs.exists(secrets) or fs.isDirectory(secrets) {
+                printError("error: `--secrets $secrets`: no such file")
+                return 1
+            }
+            i += if a == "--secrets" then 2 else 1
+            continue
+        }
+        if not a.startsWith("-") and file == "" {
+            file = a
+            i += 1
+            continue
+        }
+        build.add(a)
+        if VALUED.contains(a) and i + 1 < args.count {
+            i += 1
+            build.add(value)
+        } else if not a.startsWith("-") {
+            named = true
+        }
+        i += 1
+    }
+    if file == "" {
+        printError("usage: dovyc replay FILE [--until N] [--secrets FILE] [--record-key FILE] [PATH] [--release]")
+        return 2
+    }
+    if until == 0 {
+        printError("error: `--until 0`: operations are numbered from 1")
+        return 1
+    }
+    var key: crypto.AeadKey? = null
+    let keyFile = sealedWith
+    if keyFile != null {
+        match sealingKey(keyFile, false) {
+            Ok(k)  -> { key = k }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    let recording = match readRecording(file, key) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    // The digests' key is beside the recording, never in it.
+    if not fs.exists("$file.key") {
+        printError("error: the recording's key $file.key is missing: a recording is replayed with the key written beside it")
+        return 1
+    }
+    if not named {
+        build.insert(1, recording.value("path") ?? ".")
+    }
+    if recording.value("release") == "1" and not build.contains("--release") {
+        build.add("--release")
+    }
+    let request = match buildRequest(build) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    let wrong = oneProgram(request)
+    if wrong != null {
+        return wrong
+    }
+    let scratch = runScratch()
+    let status = replayed(request, scratch, file, recording, until, sealedWith, secrets)
+    removeAll(scratch)
+    return status
+}
+
+fun replayed(request: BuildRequest, scratch: String, file: String, recording: Recording, until: Int?, sealedWith: String?, secrets: String): Int {
+    // Built as the recorded program was.
+    let exe = builtRecorded(request, scratch) ?? return 1
+    if request.identity != recording.identity {
+        printError("error: $file was recorded by another build of this program (build ${recording.identity.take(12)}, this one is ${request.identity.take(12)}): `dovy replay` runs the build that was recorded, from the same sources, with the same options and the same `dovy`")
+        return 1
+    }
+    var env: Map<String, String?> = ["DOVY_REPLAY": absolutePath(file)]
+    if until != null {
+        env["DOVY_REPLAY_UNTIL"] = "$until"
+    }
+    if sealedWith != null {
+        env["DOVY_RECORD_KEY"] = absolutePath(sealedWith)
+    }
+    if secrets != "" {
+        env["DOVY_REPLAY_SECRETS"] = absolutePath(secrets)
+    }
+    let status = started(exe, [], env) ?? return 1
+    if until != null and status == REACHED {
+        // The replay stopped where it was asked to, and said where.
+        return 0
+    }
+    match recording.end {
+        RecordingEnd.Ended(was) -> {
+            if status == was {
+                printError("Replayed ${recording.operations} operations of $file")
+            }
+        }
+        else                    -> {}
+    }
+    return status
+}

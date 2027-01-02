@@ -6,7 +6,7 @@
 // Two models whose steps alternate on two devices, on one device, and in
 // fibers that each open a device, end with the bits each has alone; one
 // device's work and failures are not another's.
-// crates/dovy_cli/tests/gpu.rs runs the same program on every device,
+// src/compiler-rs/dovy_cli/tests/gpu.rs runs the same program on every device,
 // named by `DOVY_TEST_DEVICE`.
 
 import gpu.tensor as dt

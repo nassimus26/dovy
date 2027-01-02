@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -165,7 +165,7 @@ B</div></div>
 <li>Integers are <code>Int</code> (64 bits), <code>i8</code> to <code>i64</code>, <code>u8</code> to <code>u64</code>; floats are <code>f64</code>, <code>f32</code>, <code>f16</code> and <code>bf16</code>.</li>
 <li>Floats have the usual functions as methods, with no import: <code>x.sqrt()</code>, <code>x.exp()</code>, <code>x.log()</code>, <code>x.sin()</code>, <code>y.atan2(x)</code>, <code>x.floor()</code>, <code>x.round()</code>, <code>x.gamma()</code>, <code>x.erf()</code>, <code>x ** y</code> and the others of the C math library; <code>math</code> gives <code>PI</code>, <code>TAU</code>, <code>E</code> and the aliases <code>π</code> and <code>τ</code>.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{PI}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.{PI}
 
 fun main() {
     let r = 2.0
@@ -481,7 +481,7 @@ Ada
 <p><code>team[0]</code> needs no check, because a <code>Team</code> is never empty. A class cannot have a condition, but its fields can.</p>
 <h3 id="on-data-you-read">On data you read</h3>
 <p>A decoder checks the conditions of the fields, and reports every one that is broken. A <code>Server</code> with port 0 is never built:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
 
 type Port = Int where it in 1..65535
 type Name = String where it.byteCount in 1..20

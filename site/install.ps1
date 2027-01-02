@@ -10,7 +10,7 @@
 # the release's SHA256SUMS, puts dovy.exe in %USERPROFILE%\.dovy\bin and
 # adds that folder to the user's Path. Running it again updates dovy.
 #
-# Environment: DOVY_VERSION (a tag such as v0.1.1, default: the latest
+# Environment: DOVY_VERSION (a tag such as v0.5.7, default: the latest
 # release), DOVY_INSTALL_DIR (default: %USERPROFILE%\.dovy\bin),
 # DOVY_NO_MODIFY_PATH=1 to leave the Path alone.
 

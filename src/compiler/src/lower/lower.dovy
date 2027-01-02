@@ -1,0 +1,1377 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lowering: the checked program to MIR, as src/compiler-rs/dovy_mir/src/lower.rs
+// does it. `lowerProgram` gives the program the compiler written in Rust
+// makes before its passes run (`DOVY_MIR_RAW=1 dovy mir-text`); the two
+// are compared function by function (src/compiler-rs/dovy_cli/tests/selfhost_lower.rs).
+//
+// What is not ported yet is named, not guessed: a function whose body
+// needs it is written as a function without blocks whose name starts
+// with `!unported`, followed by what it met.
+//
+// This file is the program's side (`Lower` in lower.rs): the functions
+// to make and their numbers, the layouts of types, what a type holds.
+// A function's side is in function.dovy.
+
+import check.{Checker, Body, markedBy, noCopyFuncs}
+import hir.{Collected, AdtKind, FuncKind, AdtDef, FuncDef}
+import hir.Program as Hir
+import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY, SOURCE_SCRIPT, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_FIELD_SETTER, SOURCE_TRAIT_INIT}
+import syntax.Kind
+import types.{Type, TypeKind, TypeTable, TypeNames, Bind, UNIT, STR, BOOL, adtType, intBits, intSigned, F32, F64, F16, BF16}
+import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
+import mir.{STRING_LAYOUT}
+
+// A type as the key of a map.
+internal fun tkey(t: Type): String = "${t.kind.raw}.${t.id}"
+
+// A function with its type arguments as the key of a map.
+internal fun fkey(f: Int, targs: List<Type>): String {
+    var out = StringBuilder()
+    out.append("$f")
+    for t in targs {
+        out.append(":")
+        out.append(tkey(t))
+    }
+    return out.build()
+}
+
+internal fun isAgg(t: MTy): Bool = match t {
+    MTy.Agg(_) -> true
+    else       -> false
+}
+
+internal fun nextMultiple(n: Int, of: Int): Int = if of <= 1 then n else (n + of - 1) / of * of
+
+// The lock of a `shared class` with `var` fields, in bytes.
+const MONITOR: Int = 32
+
+// What puts an entry in a `Map` or a `Set`.
+lazy let ENTRY_STORES: Set<String> = Set.of([
+    "Map.set",
+    "Map.put",
+    "Map.putOrdered",
+    "Map.insert",
+    "Map.insertGrown",
+    "Map.append",
+    "Set.add",
+])
+
+// Where the fields of a `value`, `class` or `enum` type are; -1 for a
+// field that takes no space.
+internal class AdtLayout(pub layout: Int) {
+    pub var offsets: List<Int> = []
+    pub var variants: List<List<Int>> = []
+    // For a `Closeable` class: the byte saying `close()` has run, or -1.
+    pub var closed: Int = -1
+}
+
+// A field's place: its offset and machine type.
+internal value FieldAt(pub offset: Int, pub ty: MTy)
+
+// A nullable's layout and where its value starts.
+internal value NullableLayout(pub layout: Int, pub offset: Int)
+
+// What is left to make. `kind` is one of the constants below.
+internal const WORK_HIR: Int = 0
+internal const WORK_OTHER: Int = 1
+
+// A C function (or the wrapper of a call from C), the function made for
+// it and the layout of its slots.
+internal value Ffi(pub id: Int, pub thunk: Int, pub layout: Int)
+
+// How deep the type arguments of a generic function's instance may nest
+// types in types (`MAX_TYPE_DEPTH` of src/compiler-rs/dovy_mir).
+internal const MAX_TYPE_DEPTH: Int = 64
+
+// A generic function whose instances have no end, and the start of the
+// type that grew past `MAX_TYPE_DEPTH`.
+internal value Endless(func: Int, ty: String)
+
+// The start of the type `shown`, which says what repeats.
+fun endlessText(shown: String): String {
+    var seen = 0
+    for i in 0..<shown.byteCount {
+        if shown.__byte(i) == 60 {
+            seen += 1
+            if seen == 4 and i + 1 < shown.byteCount {
+                return shown.__slice(0, i + 1) + "..."
+            }
+        }
+    }
+    return shown
+}
+
+internal class Work(pub kind: Int, pub func: Int, pub targs: List<Type>) {
+    // For what this compiler cannot make yet: what it is.
+    pub var why: String = ""
+    pub var quiet: Bool = false
+    // The version that owns what it is given (`givenTo`).
+    pub var given: Bool = false
+    // The version that lends its result (`lentBy`).
+    pub var lent: Bool = false
+    // The version a method table holds: the receiver read from a box,
+    // the result boxed as this trait type.
+    pub var recv: Bool = false
+    pub var ret: Type? = null
+    // The type a glue function is for.
+    pub var ty: Type = UNIT
+    // The lambda, among the expressions of `func`.
+    pub var expr: Int = -1
+    // What an environment holds, for its glue.
+    pub var slots: List<Slot> = []
+}
+
+// A linker symbol for a Dovy function: `_DV`, then each component of the
+// package path and the name, each preceded by its length in bytes. The
+// `@` of an annotation's name is written `\$A`: linkers read what follows
+// an `@` in a symbol as a version of it.
+internal fun mangle(package: List<String>, name: String): String {
+    var out = StringBuilder()
+    out.append("_DV")
+    for whole in package {
+        let part = whole.replace("@", "\$A")
+        out.append("${part.byteCount}")
+        out.append(part)
+    }
+    for whole in name.split(".") {
+        let part = whole.replace("@", "\$A")
+        out.append("${part.byteCount}")
+        out.append(part)
+    }
+    return out.build()
+}
+
+pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
+    pub var hir: Hir = cx.program
+    pub var tys: TypeTable = cx.program.types
+    pub var names: TypeNames = cx.program.names()
+    pub var program: Program = Program(8)
+    // The functions held to `@NoCopy`, whose `inout` collections a call
+    // makes held once (chapter 33.1).
+    internal let noCopy: Set<Int> = noCopyFuncs(cx)
+    // Those held to `@NoAlloc`, `@NoFail` and `@NoSuspend`, each with the one it is
+    // written on (chapter 34).
+    internal let noAlloc: Map<Int, Int> = markedBy(cx.program, "NoAlloc")
+    internal let noFail: Map<Int, Int> = markedBy(cx.program, "NoFail")
+    internal let noSuspend: Map<Int, Int> = markedBy(cx.program, "NoSuspend")
+    // The kinds of values released, by the numbers the functions' marks
+    // have for them (`Program.letGo`): the type, and whether it is the cell
+    // of a captured `var` of it.
+    internal var letGo: List<(Type, Bool)> = []
+    internal var letGoIds: Map<String, Int> = [:]
+    // The number of each generic class with a lock and its type arguments.
+    internal var lockClasses: Map<String, Int> = [:]
+    // Each type put in a trait value, with that trait type.
+    internal var boxed: List<(Type, Type)> = []
+    internal var adts: Map<String, AdtLayout> = [:]
+    internal var nullables: Map<String, NullableLayout> = [:]
+    internal var funcs: Map<String, Int> = [:]
+    internal var quietFuncs: Map<String, Int> = [:]
+    internal var lentFuncs: Map<String, Int> = [:]
+    internal var givenFuncs: Map<String, Int> = [:]
+    internal var makingQuiet: Bool = false
+    internal var makingLent: Bool = false
+    internal var makingGiven: Bool = false
+    internal var makingRecv: Bool = false
+    internal var makingRet: Type? = null
+    internal var boxedFuncs: Map<String, Int> = [:]
+    internal var vtables: Map<String, Int> = [:]
+    internal var typeIds: Map<String, Int> = [:]
+    // For a library of a live session (live.dovy), with the classes in a
+    // line and their type information.
+    internal var session: LiveCell? = null
+    internal var lineTypes: List<Type> = []
+    internal var lineInfos: List<Int> = []
+    internal var taskEntries: Map<String, Int> = [:]
+    // The tables of the classes in a line, once built.
+    internal var linesBuilt: Bool = false
+    internal var lineDispatch: Map<String, Int> = [:]
+    internal var lineDispatched: Map<Int, Bool> = [:]
+    internal var lineTraits: Map<String, Int> = [:]
+    internal var queue: List<Work> = []
+    // Set when a generic function is called with types that grow
+    // without end: the function, and the start of the type.
+    internal var endless: Endless? = null
+    internal var nextWork: Int = 0
+    internal var dynLayoutId: Int = -1
+    internal var fnLayoutId: Int = -1
+    internal var classIds: Map<String, Int> = [:]
+    internal var pendingClasses: List<Type> = []
+    // C calls (foreign.dovy): the C function, thunk and slots of each
+    // `@Foreign` function, function pointer type and variadic call; the
+    // wrappers C calls Dovy functions through; the C symbols as written.
+    internal var ffis: Map<Int, Ffi> = [:]
+    internal var ffiPtrs: Map<String, Ffi> = [:]
+    internal var ffiVars: Map<String, Ffi> = [:]
+    internal var callbacks: Map<Int, Int> = [:]
+    internal var callbackEntries: Map<Int, Ffi> = [:]
+    internal var foreignNames: List<String> = []
+    internal var managedTys: Map<String, Bool> = [:]
+    // The glue functions made per type, -1 for a type that needs none,
+    // and the type information of heap blocks.
+    internal var drops: Map<String, Int> = [:]
+    // Whether the function being made is a drop function: what it lets go
+    // of last, it destroys in place where it can (`rcPtr`).
+    internal var dropping: Bool = false
+    internal var traces: Map<String, Int> = [:]
+    // Whether a value of a type may hold a task (`holdsTask`).
+    internal var tasksHeld: Map<String, Bool> = [:]
+    // Whether a value of a type keeps a function (`keepsFn`).
+    internal var fnsKept: Map<String, Bool> = [:]
+    internal var retains: Map<String, Int> = [:]
+    internal var closers: Map<String, Int> = [:]
+    internal var infos: Map<String, Int> = [:]
+    // Each type `infos` holds, and the slots of each closure with type
+    // information, with their index there or -1: what a recorded run needs
+    // to know (seen.dovy).
+    internal var infoTypes: List<(Type, Int)> = []
+    internal var envSlots: List<(List<Slot>, Int)> = []
+    internal var cyclic: Map<String, Bool> = [:]
+    // What the function being made needs that is not ported yet, met
+    // outside its own code; empty when nothing.
+    internal var gap: String = ""
+    internal var closedFns: Map<String, Bool> = [:]
+    // Per function instance: what its own body assigns and calls.
+    internal var changes: Map<String, Changes> = [:]
+    // The `var` fields a call of each function may assign (`writtenInCall`).
+    internal var writtenCalls: Map<String, Written> = [:]
+    // What letting go of a value of each type may run (`endsOf`).
+    internal var ends: Map<String, Ends> = [:]
+    // A function is `@NoCount`, or `--counts` is asked for: what is counted is named (`Function.kept`).
+    internal let namesKept: Bool = cx.costsCounts or cx.program.annotations.any { u -> cx.program.annotationDefs[u.ann].builtin and cx.program.annotationDefs[u.ann].name == "NoCount" }
+    internal var selfReturning: Map<Int, Bool> = [:]
+    // What `lentBy` found, by function instance.
+    internal var lending: Map<String, LentFrom> = [:]
+    // What `lentSlot` found, by trait member and the trait's arguments.
+    internal var lentSlots: Map<String, LentFrom> = [:]
+    // The `let` variables followed so far by `lentBy`.
+    internal var letsFollowed: Int = 0
+    // `List.getUnchecked`, `List.__setUnchecked` and `Simd.loadUnchecked`,
+    // once a proved index has asked for them.
+    internal var uncheckedGet = -1
+    internal var uncheckedSet = -1
+    internal var uncheckedLoad = -1
+    // The fields whose list nothing else refers to (alone.dovy), once a
+    // write to a list in a field has asked.
+    internal var alone: OwnLists? = null
+    // The same search for the variables of functions.
+    internal var aloneLocals: Alone? = null
+    // The operations of `List` that a list in such a field has a form of its
+    // own for, with that form, once asked for.
+    internal var aloneForms: Map<Int, Int> = [:]
+    // A function was made that the search did not read: nothing it found
+    // may be used.
+    internal var sharedLists: Bool = false
+    // Per symbol, the functions that asked for it, in order.
+    internal var symbols: Map<String, List<String>> = [:]
+    internal var dataIds: Map<String, Int> = [:]
+    internal var lineStarts: Map<Int, List<Int>> = [:]
+    // The prelude's types and traits the compiler knows, or -1.
+    internal var list: Int = -1
+    internal var array: Int = -1
+    internal var simd: Int = -1
+    internal var mask: Int = -1
+    internal var ptr: Int = -1
+    internal var cstr: Int = -1
+    internal var cfn: Int = -1
+    internal var task: Int = -1
+    internal var indirect: Int = -1
+    internal var digitsLayout: Int = -1
+    // The layouts of environments in a caller's frame, by their size, and
+    // whether a function only calls what it is given as a parameter, once
+    // asked (called.dovy).
+    internal var frameLayouts: Map<Int, Int> = [:]
+    internal var onlyCalled: Map<(Int, Int), Bool> = [:]
+    // The functions made for lambdas, and what is known of environments.
+    internal var lambdas: Map<String, Int> = [:]
+    internal var envs: Map<String, Int> = [:]
+    // Equality and hashing: the types that reach themselves, and the
+    // functions made for them.
+    internal var recursiveTys: Map<String, Bool> = [:]
+    internal var eqFns: Map<String, Int> = [:]
+    internal var hashFns: Map<String, Int> = [:]
+    // Whether the constants and `comptime` blocks were computed.
+    internal var constsComputed: Bool = false
+    internal var bitsLayout: Int = -1
+    internal var failure: Int = -1
+    internal var closeable: Int = -1
+    internal var showTrait: Int = -1
+    internal var ordTrait: Int = -1
+    internal var hashTrait: Int = -1
+    internal var preludeFile: Int = 0
+    // The files' names in messages.
+    internal var displays: List<String> = []
+    // The files as written, before the compiler added to them.
+    internal var texts: List<String> = []
+    // Whether each function is called or named somewhere, once asked.
+    internal var entryCalled: Int = -1
+
+    internal fun start() {
+        preludeFile = cx.files.count - 1
+        let s = Layout(hexOf("String"), 2 * program.ptrBytes, program.ptrBytes, false)
+        s.refs.add(RefSlot(0, RcKind.Str))
+        s.fields.add(LayoutField(hexOf("ptr"), 0, DbgTy.Bytes))
+        s.fields.add(LayoutField(hexOf("len"), program.ptrBytes, DbgTy.Int(8 * program.ptrBytes, false)))
+        program.layouts.add(s)
+        let l = cx.preludeAdt("List")
+        if l >= 0 and hir.adts[l].kind == AdtKind.Value and hir.adts[l].fields.count == 0 and hir.adts[l].generics.count == 1 {
+            list = l
+        }
+        let a = cx.preludeAdt("Array")
+        if a >= 0 and hir.adts[a].kind == AdtKind.Value and hir.adts[a].fields.count == 0 and hir.adts[a].generics.count == 2 and hir.params[hir.adts[a].generics[1]].size {
+            array = a
+        }
+        simd = cx.preludeAdt("Simd")
+        mask = cx.preludeAdt("Mask")
+        ptr = cx.preludeAdt("Ptr")
+        cstr = cx.preludeAdt("CStr")
+        cfn = cx.preludeAdt("CFunction")
+        task = cx.preludeAdt("Task")
+        indirect = cx.preludeAdt("__Indirect")
+        failure = cx.preludeAdt("Failure")
+        closeable = cx.preludeTrait("Closeable")
+        showTrait = cx.preludeTrait("Show")
+        ordTrait = cx.preludeTrait("Ord")
+        hashTrait = cx.preludeTrait("Hash")
+    }
+
+    // ------------------------------------------------------------ positions
+
+    // The text of a file as it was written: positions in what the
+    // compiler wrote after it (derivatives, chapter 20) are at its end.
+    internal fun written(file: Int): String = if file < texts.count then texts[file] else cx.files[file].text
+
+    internal fun starts(file: Int): List<Int> {
+        let known = lineStarts[file]
+        if known != null {
+            return known
+        }
+        let text = written(file)
+        var out: List<Int> = [0]
+        var i = 0
+        while i < text.byteCount {
+            if text.__byte(i) == 10 {
+                out.add(i + 1)
+            }
+            i += 1
+        }
+        lineStarts[file] = out
+        return out
+    }
+
+    // The line and column (both from 1, the column in characters) of an
+    // offset in a file.
+    internal fun loc(file: Int, at: Int): Loc {
+        let text = written(file)
+        var offset = if at > text.byteCount then text.byteCount else at
+        // An offset inside a character is the character's (`char_start`).
+        while offset > 0 and offset < text.byteCount and text.__byte(offset) >= 0x80 and text.__byte(offset) < 0xc0 {
+            offset -= 1
+        }
+        let lines = starts(file)
+        // The last line that starts at or before the offset.
+        var lo = 0
+        var hi = lines.count
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2
+            if lines[mid] <= offset {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        var col = 1
+        var i = lines[lo]
+        while i < offset {
+            // A byte that continues a character is not counted.
+            let b = text.__byte(i)
+            if b < 0x80 or b >= 0xc0 {
+                col += 1
+            }
+            i += 1
+        }
+        return Loc(file, lo + 1, col)
+    }
+
+    // Where the function `f` is declared: its file and the offset its
+    // position is given by; the file is -1 when this compiler does not
+    // know.
+    internal fun funcFile(f: Int): Int = cx.source(f).file
+
+    internal fun funcStart(f: Int): Int {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return 0
+        }
+        if src.kind == SOURCE_GENERATED {
+            // Generated code has the position of what asked for it.
+            let owner = hir.funcs[f].owner
+            let at = if owner >= 0 and cx.wrapAt(f) < 0 then cx.ownAt(owner, false) else cx.wrapAt(f)
+            return if at >= 0 then at else 0
+        }
+        if src.kind == SOURCE_FIELD_GETTER or src.kind == SOURCE_FIELD_SETTER {
+            let at = cx.getterAt(hir.funcs[f].owner, f, false)
+            return if at >= 0 then at else 0
+        }
+        if src.kind == SOURCE_SCRIPT {
+            let at = cx.scriptAt(src.file)
+            return if at >= 0 then at else 0
+        }
+        let asked = cx.generatedAt(f, false)
+        if asked >= 0 {
+            return asked
+        }
+        if src.kind == SOURCE_FUN or src.kind == SOURCE_CTOR or src.kind == SOURCE_PARENT_INIT or src.kind == SOURCE_TRAIT_INIT or src.kind == SOURCE_SETTER or src.kind == SOURCE_LAZY_FIELD {
+            let n = src.tree.child(src.node, Kind.NAME)
+            return if n >= 0 then src.tree.starts[n] else src.tree.starts[src.node]
+        }
+        if src.kind == SOURCE_LAZY {
+            // `lazy let NAME = ...`: at the name, wherever it is written.
+            var n = src.node + 1
+            while n < src.tree.afters[src.node] {
+                if not src.tree.tokens[n] and src.tree.kinds[n] == Kind.NAME {
+                    return src.tree.starts[n]
+                }
+                n += 1
+            }
+            return src.tree.starts[src.node]
+        }
+        if src.kind == SOURCE_CONST {
+            // A constant is at its name: the declaration around its value.
+            var p = src.node - 1
+            while p >= 0 and src.tree.afters[p] <= src.node {
+                p -= 1
+            }
+            if p >= 0 {
+                let n = src.tree.child(p, Kind.NAME)
+                if n >= 0 {
+                    return src.tree.starts[n]
+                }
+            }
+        }
+        return src.tree.starts[src.node]
+    }
+
+    // Where the code of `f` ends when the compiler wrote it: the end of
+    // what asked for it. -1 for a function written in its file.
+    internal fun funcFixedEnd(f: Int): Int {
+        let src = cx.source(f)
+        if src.node < 0 {
+            return -1
+        }
+        if src.kind == SOURCE_GENERATED {
+            let owner = hir.funcs[f].owner
+            if owner >= 0 and cx.wrapAt(f) < 0 {
+                return cx.ownAt(owner, true)
+            }
+            let e = cx.generatedAt(f, true)
+            return if e >= 0 then e else funcStart(f) + 1
+        }
+        if src.kind == SOURCE_FIELD_GETTER or src.kind == SOURCE_FIELD_SETTER {
+            return cx.getterAt(hir.funcs[f].owner, f, true)
+        }
+        return cx.generatedAt(f, true)
+    }
+
+    // ----------------------------------------------------------------- data
+
+    // The data with these bytes, written `x` then hexadecimal; made once.
+    internal fun addData(hex: String): Int {
+        let known = dataIds[hex]
+        if known != null {
+            return known
+        }
+        let id = program.data.count
+        dataIds[hex] = id
+        program.data.add(hex)
+        return id
+    }
+
+    // The place of an expression in the text of failures, `file:line`.
+    internal fun siteAt(file: Int, at: Int): Int {
+        let l = loc(file, at)
+        return addData(hexOf("${displays[l.file]}:${l.line}"))
+    }
+
+    internal fun noSite(): Int = addData("x")
+
+    // ------------------------------------------------------------ functions
+
+    // The function for `f` with these type arguments, lowered later if new.
+    // The prelude's `pow` on the float type `ty`, which `a ** b` calls
+    // when `a` is a type parameter that is a float in this
+    // specialization (chapter 7.3); -1 if there is none.
+    internal fun floatPow(ty: Type): Int {
+        for i in 0..<hir.funcs.count {
+            let f = hir.funcs[i]
+            if f.kind == FuncKind.Extension and f.params.count == 1 and f.recv == ty and f.name.endsWith(".pow") {
+                return i
+            }
+        }
+        return -1
+    }
+
+    internal fun funcId(f0: Int, targs0: List<Type>): Int {
+        // For a reflective member found by the type of a value, its
+        // expansion (chapter 13.5).
+        let made = ck.expansionOf(f0, targs0)
+        let f = if made >= 0 then made else f0
+        let targs = if made >= 0 then [] else targs0
+        let key = fkey(f, targs)
+        let known = funcs[key]
+        if known != null {
+            return known
+        }
+        // An instance for a type nested this deep is the sign of a
+        // function that calls itself with a larger type each time: its
+        // instances have no end (chapter 2.13). Lowering stops there.
+        if endless == null {
+            for t in targs {
+                if endless == null and tys.depth(t) > MAX_TYPE_DEPTH {
+                    endless = Endless(f, endlessText(tys.show(t, names)))
+                }
+            }
+        }
+        let id = newFunc(Work(WORK_HIR, f, targs))
+        funcs[key] = id
+        return id
+    }
+
+    // The version of the method `f` that returns null in place of
+    // `self`, called where the result is dropped (chapter 10.4).
+    internal fun quietId(f0: Int, targs0: List<Type>): Int {
+        let made = ck.expansionOf(f0, targs0)
+        let f = if made >= 0 then made else f0
+        let targs = if made >= 0 then [] else targs0
+        let key = fkey(f, targs)
+        let known = quietFuncs[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_HIR, f, targs)
+        w.quiet = true
+        let id = newFunc(w)
+        quietFuncs[key] = id
+        return id
+    }
+
+    // The version of `f` that owns what it is given (`givenTo`).
+    internal fun givenId(f: Int, targs: List<Type>): Int {
+        let key = fkey(f, targs)
+        let known = givenFuncs[key]
+        if known != null {
+            return known
+        }
+        let w = Work(WORK_HIR, f, targs)
+        w.given = true
+        let id = newFunc(w)
+        givenFuncs[key] = id
+        return id
+    }
+
+    // `Map.find`, which says where the entry of a key is.
+    internal lazy let mapFind: Int = findInMap("Map.find")
+    // `List.__leaveTo`, which ends a loop's turn (`rooms.dovy`).
+    internal lazy let leaveTo: Int = findInMap("List.__leaveTo")
+
+    // `Map.__updateAlone`, an `update` nothing can change the map in.
+    internal lazy let mapUpdateAlone: Int = findInMap("Map.__updateAlone")
+
+    // `Map.__lift` and `Map.__lower`: a value moved out of its entry, and
+    // one put back.
+    internal lazy let mapLift: Int = findInMap("Map.__lift")
+    internal lazy let mapLower: Int = findInMap("Map.__lower")
+
+    fun findInMap(name: String): Int {
+        for (i, def) in hir.funcs.indexed() {
+            if def.name == name and cx.source(i).file == preludeFile {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // Which parameters of `f` take the reference of their argument
+    // (chapter 10.15): in a constructor, and where a list stores an
+    // element, or a `Map` or a `Set` an entry, those that hold references,
+    // whatever their value is. Empty when none does.
+    internal fun givenTo(f: Int, targs: List<Type>): List<Bool> {
+        let def = hir.funcs[f]
+        let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
+        let list = method and (def.name == "List.set" or def.name == "List.__setSecond")
+        let stores = method and (list or ENTRY_STORES.contains(def.name))
+        if def.kind != FuncKind.Ctor and not (stores and cx.source(f).file == preludeFile) {
+            return []
+        }
+        let body = self.bodyOf(f) ?? return []
+        if body.root < 0 or (isIntrinsic(body, body.root) and not list) or ck.expansionOf(f, targs) >= 0 {
+            return []
+        }
+        var subst: List<Bind> = []
+        for (i, g) in def.generics.indexed() {
+            if i < targs.count {
+                subst.add(Bind(g, targs[i]))
+            }
+        }
+        var out: List<Bool> = []
+        for p in body.params {
+            let x = body.locals[p]
+            let t = tys.subst(x.ty, subst)
+            var owns = false
+            if not x.isSelf and not x.isInout and not x.boxed and managed(t) {
+                let refs = refsOf(t)
+                owns = not refs.isEmpty and refs.all { r -> r.kind != RcKind.Weak }
+            }
+            out.add(owns)
+        }
+        return if out.contains(true) then out else []
+    }
+
+    internal fun newFunc(work: Work): Int {
+        queue.add(work)
+        return queue.count - 1
+    }
+
+    // What this compiler cannot make yet, in the place of the function
+    // the compiler written in Rust makes there.
+    internal fun otherFunc(why: String): Int {
+        let w = Work(WORK_OTHER, -1, [])
+        w.why = why
+        return newFunc(w)
+    }
+
+    internal fun show(ty: Type): String = tys.show(ty, names)
+
+    // The path symbols of `file`'s declarations start with: the program's,
+    // then the file's package under `src/` (chapter 12.1).
+    internal fun packagePath(file: Int): List<String> {
+        var path: List<String> = []
+        for p in package {
+            path.add(p)
+        }
+        if file >= 0 and file != preludeFile {
+            for s in cx.pkgName(cx.pkgOf(file)).split(".") {
+                if s != "" {
+                    path.add(s)
+                }
+            }
+        }
+        return path
+    }
+
+    // ---------------------------------------------------------------- types
+
+    internal fun adtOf(ty: Type): Int = tys.adtOf(ty)
+
+    internal fun isClass(ty: Type): Bool {
+        let a = adtOf(ty)
+        return a >= 0 and hir.adts[a].kind == AdtKind.Class
+    }
+
+    // The element type of a `List`.
+    internal fun listElem(ty: Type): Type? {
+        let a = adtOf(ty)
+        if a >= 0 and a == list {
+            return tys.argsOf(ty)[0]
+        }
+        return null
+    }
+
+    internal fun isList(ty: Type): Bool {
+        let a = adtOf(ty)
+        return a >= 0 and a == list
+    }
+
+    internal fun isRawPtr(ty: Type): Bool {
+        let a = adtOf(ty)
+        return a >= 0 and (a == ptr or a == cstr or a == cfn)
+    }
+
+    internal fun isTask(ty: Type): Bool {
+        let a = adtOf(ty)
+        return a >= 0 and a == task
+    }
+
+    // Whether a value of `ty` is a reference to a counted heap block of
+    // its own (a class instance or a list).
+    internal fun byRefTy(ty: Type): Bool = isClass(ty) or isList(ty)
+
+    // The length of an `Array<T, N>`, `Simd<T, N>` or `Mask<N>`, or -1.
+    internal fun arrayLen(ty: Type): Int {
+        let a = adtOf(ty)
+        if a < 0 {
+            return -1
+        }
+        let args = tys.argsOf(ty)
+        if (a == array or a == simd) and args.count == 2 and args[1].kind == TypeKind.Size {
+            return args[1].id
+        }
+        if a == mask and args.count == 1 and args[0].kind == TypeKind.Size {
+            return args[0].id
+        }
+        return -1
+    }
+
+    internal fun arrayElem(ty: Type): Type = if adtOf(ty) == mask then BOOL else tys.argsOf(ty)[0]
+
+    internal fun adtSubst(ty: Type): List<Bind> {
+        var out: List<Bind> = []
+        let a = adtOf(ty)
+        if a < 0 {
+            return out
+        }
+        let generics = hir.adts[a].generics
+        let args = tys.argsOf(ty)
+        var i = 0
+        while i < generics.count and i < args.count {
+            out.add(Bind(generics[i], args[i]))
+            i += 1
+        }
+        return out
+    }
+
+    // How many fields a value of `ty` has: an `Array<T, N>` has `N`.
+    internal fun fieldCount(ty: Type): Int {
+        let n = arrayLen(ty)
+        if n >= 0 {
+            return n
+        }
+        let a = adtOf(ty)
+        return if a >= 0 then hir.adts[a].fields.count else 0
+    }
+
+    internal fun fieldName(ty: Type, index: Int): String {
+        if arrayLen(ty) >= 0 {
+            return "[$index]"
+        }
+        return hir.adts[adtOf(ty)].fields[index].name
+    }
+
+    internal fun fieldTy(ty: Type, index: Int): Type {
+        if arrayLen(ty) >= 0 {
+            return arrayElem(ty)
+        }
+        return tys.subst(hir.adts[adtOf(ty)].fields[index].ty, adtSubst(ty))
+    }
+
+    // The declared type of a field of a variant of the enum type `ty`.
+    internal fun variantValueTy(ty: Type, variant: Int, index: Int): Type =
+        tys.subst(hir.adts[adtOf(ty)].variants[variant].fields[index].ty, adtSubst(ty))
+
+    // The type a field of a variant of the enum type `ty` is stored as: its
+    // declared type, or `__Indirect<T>` for a field whose type holds the
+    // enum again (chapter 2.6).
+    internal fun variantFieldTy(ty: Type, variant: Int, index: Int): Type {
+        let t = variantValueTy(ty, variant, index)
+        return boxedTy(ty, variant, index, t) ?? t
+    }
+
+    // The box type of a boxed field, whose declared type is `t`.
+    internal fun boxedTy(ty: Type, variant: Int, index: Int, t: Type): Type? {
+        let a = adtOf(ty)
+        if a < 0 or not (hir.boxedFields["$a.$variant.$index"] ?? false) {
+            return null
+        }
+        if indirect < 0 {
+            fail("the prelude declares `__Indirect`")
+        }
+        return tys.app(indirect, [t])
+    }
+
+    // Whether field `index` of the class `ty` holds weakly.
+    internal fun isWeak(ty: Type, index: Int): Bool {
+        let a = adtOf(ty)
+        if a < 0 or index >= hir.adts[a].fields.count or not hir.adts[a].fields[index].isWeak {
+            return false
+        }
+        let field = fieldTy(ty, index)
+        return isClass(tys.inner(field) ?? field)
+    }
+
+    internal fun locked(ty: Type): Bool = locksItself(adtOf(ty))
+
+    // Whether the fields of the class `id` come after room for a lock: when
+    // a class of its line has one, all have the room, so that a field is at
+    // one place in all of them.
+    fun lockRoom(id: Int): Bool {
+        let def = hir.adts[id]
+        if not def.shared or locksItself(id) or not def.open and def.parent == null {
+            return locksItself(id)
+        }
+        let first = topOf(id)
+        for i in 0..<hir.adts.count {
+            if hir.adts[i].parent != null and locksItself(i) and topOf(i) == first {
+                return true
+            }
+        }
+        return false
+    }
+
+    // The topmost class of the line of `adt`: a field has the same index
+    // in all of them.
+    internal fun topOf(adt: Int): Int {
+        var at = adt
+        while true {
+            let up = hir.adts[at].parent ?? break
+            at = adtOf(up)
+        }
+        return at
+    }
+
+    fun locksItself(a: Int): Bool {
+        if a < 0 or not hir.adts[a].shared {
+            return false
+        }
+        for f in hir.adts[a].fields {
+            if f.mutable {
+                return true
+            }
+        }
+        return false
+    }
+
+    // A class with a superclass or subclasses.
+    internal fun inLine(ty: Type): Bool {
+        let a = adtOf(ty)
+        return a >= 0 and hir.adts[a].kind == AdtKind.Class and (hir.adts[a].open or hir.adts[a].parent != null)
+    }
+
+    // The `close()` of a class that implements `Closeable`, or -1.
+    internal fun closeMethod(ty: Type): Int {
+        let a = adtOf(ty)
+        if closeable < 0 or a < 0 or hir.adts[a].kind != AdtKind.Class {
+            return -1
+        }
+        for i in hir.adts[a].impls {
+            if i.traitRef.id == closeable {
+                return i.funcs[0]
+            }
+        }
+        return -1
+    }
+
+    // Before which field a `Closeable` class keeps its closed flag, or -1.
+    internal fun closedIndex(ty: Type): Int {
+        if closeMethod(ty) < 0 {
+            return -1
+        }
+        let id = adtOf(ty)
+        let def = hir.adts[id]
+        if def.parent == null and not def.open {
+            return def.fields.count
+        }
+        // The topmost class of the line that is `Closeable`.
+        var at = ty
+        while true {
+            let d = hir.adts[adtOf(at)]
+            let p = d.parent ?? return d.inherited
+            let up = tys.subst(p, adtSubst(at))
+            if closeMethod(up) < 0 {
+                return d.inherited
+            }
+            at = up
+        }
+        return -1
+    }
+
+    internal fun closedFlag(ty: Type): Int = adt(ty).closed
+
+    // Whether a `T?` is a pointer that is null for null: when `T` is a class.
+    internal fun niche(ty: Type): Bool {
+        let inner = tys.inner(ty) ?? return false
+        let a = adtOf(inner)
+        return a >= 0 and (hir.adts[a].kind == AdtKind.Class or a == ptr or a == cstr or a == cfn)
+    }
+
+    // The type of an enum's tag: the variant's index.
+    internal fun tagMty(id: Int): MTy {
+        let int = cx.cEnumInt(id)
+        if int >= 0 {
+            // A `@Layout(C)` enum is its backing integer.
+            let bits = intBits(int)
+            return if bits == 8 then MTy.I8 else if bits == 16 then MTy.I16 else if bits == 32 then MTy.I32 else MTy.I64
+        }
+        let n = hir.adts[id].variants.count
+        return if n <= 256 then MTy.I8 else if n <= 65536 then MTy.I16 else MTy.I32
+    }
+
+    // The machine type of a value of `ty`; null for types without values.
+    internal fun mty(ty: Type): MTy? {
+        let k = ty.kind
+        if k == TypeKind.Unit or k == TypeKind.Never or k == TypeKind.Null {
+            return null
+        }
+        if k == TypeKind.Nullable {
+            return if niche(ty) then MTy.Ptr else MTy.Agg(nullableLayout(ty).layout)
+        }
+        if k == TypeKind.Bool {
+            return MTy.I8
+        }
+        if k == TypeKind.Char {
+            return MTy.I32
+        }
+        if k == TypeKind.Str {
+            return MTy.Agg(STRING_LAYOUT)
+        }
+        if k == TypeKind.Int {
+            let bits = intBits(ty.id)
+            return if bits == 8 then MTy.I8 else if bits == 16 then MTy.I16 else if bits == 32 then MTy.I32 else MTy.I64
+        }
+        if k == TypeKind.Float {
+            return if ty.id == F32 then MTy.F32 else if ty.id == F64 then MTy.F64 else MTy.I16
+        }
+        if isList(ty) or isRawPtr(ty) {
+            return MTy.Ptr
+        }
+        if k == TypeKind.Adt or k == TypeKind.App {
+            return if hir.adts[adtOf(ty)].kind == AdtKind.Class then MTy.Ptr else MTy.Agg(layout(ty))
+        }
+        if k == TypeKind.Dyn {
+            return MTy.Agg(dynLayout())
+        }
+        if k == TypeKind.Fn {
+            return MTy.Agg(fnLayout())
+        }
+        fail("lowering: `${show(ty)}` is not the type of a value")
+    }
+
+    // The type the debugger shows for a value of `ty`.
+    internal fun dbgTy(ty: Type): DbgTy? {
+        let k = ty.kind
+        if k == TypeKind.Unit or k == TypeKind.Never or k == TypeKind.Error or k == TypeKind.Null {
+            return null
+        }
+        if k == TypeKind.Nullable {
+            if niche(ty) {
+                return dbgTy(tys.inner(ty) ?? ty)
+            }
+            return DbgTy.Value(nullableLayout(ty).layout)
+        }
+        if k == TypeKind.Bool {
+            return DbgTy.Bool
+        }
+        if k == TypeKind.Char {
+            return DbgTy.Char
+        }
+        if k == TypeKind.Str {
+            return DbgTy.String
+        }
+        if k == TypeKind.Int {
+            return DbgTy.Int(intBits(ty.id), intSigned(ty.id))
+        }
+        if k == TypeKind.Float {
+            return if ty.id == F32 then DbgTy.Float(32) else if ty.id == F64 then DbgTy.Float(64) else if ty.id == F16 then DbgTy.Float(16) else DbgTy.Int(16, false)
+        }
+        if isRawPtr(ty) {
+            return DbgTy.Int(64, false)
+        }
+        if isList(ty) {
+            return DbgTy.Bytes
+        }
+        if k == TypeKind.Adt or k == TypeKind.App {
+            return if hir.adts[adtOf(ty)].kind == AdtKind.Class then DbgTy.Class(classLayoutId(ty)) else DbgTy.Value(layout(ty))
+        }
+        if k == TypeKind.Dyn {
+            return DbgTy.Value(dynLayout())
+        }
+        if k == TypeKind.Fn {
+            return DbgTy.Value(fnLayout())
+        }
+        return null
+    }
+
+    internal fun ptrNum(): Num = Num.Int(program.ptrBytes * 8, false)
+
+    internal fun num(ty: Type): Num {
+        let k = ty.kind
+        if k == TypeKind.Int {
+            return Num.Int(intBits(ty.id), intSigned(ty.id))
+        }
+        if k == TypeKind.Float {
+            return if ty.id == F32 then Num.Float(32) else if ty.id == F64 then Num.Float(64) else Num.Half(ty.id == BF16)
+        }
+        if k == TypeKind.Bool {
+            return Num.Int(8, false)
+        }
+        if k == TypeKind.Char {
+            return Num.Int(32, false)
+        }
+        return ptrNum()
+    }
+
+    // -------------------------------------------------------------- layouts
+
+    // Two pointer-sized words.
+    fun pairLayout(name: String, a: String, b: String): Int {
+        let p = program.ptrBytes
+        let word = DbgTy.Int(8 * p, false)
+        let l = Layout(hexOf(name), 2 * p, p, false)
+        l.fields.add(LayoutField(hexOf(a), 0, word))
+        l.fields.add(LayoutField(hexOf(b), p, word))
+        program.layouts.add(l)
+        return program.layouts.count - 1
+    }
+
+    internal fun dynLayout(): Int {
+        if dynLayoutId < 0 {
+            dynLayoutId = pairLayout("dyn", "data", "vtable")
+            program.layouts[dynLayoutId].refs.add(RefSlot(0, RcKind.Dyn))
+        }
+        return dynLayoutId
+    }
+
+    internal fun fnLayout(): Int {
+        if fnLayoutId < 0 {
+            fnLayoutId = pairLayout("fn", "code", "env")
+            program.layouts[fnLayoutId].refs.add(RefSlot(program.ptrBytes, RcKind.Strong))
+        }
+        return fnLayoutId
+    }
+
+    internal fun layout(ty: Type): Int = adt(ty).layout
+
+    // The layout id of a class, made later if it is not made yet.
+    internal fun classLayoutId(ty: Type): Int {
+        let key = tkey(ty)
+        let made = adts[key]
+        if made != null {
+            return made.layout
+        }
+        let known = classIds[key]
+        if known != null {
+            return known
+        }
+        program.layouts.add(Layout(hexOf(show(ty)), 0, 1, true))
+        let l = program.layouts.count - 1
+        classIds[key] = l
+        pendingClasses.add(ty)
+        return l
+    }
+
+    // A slot moved `by` bytes further, under one more guard.
+    fun shifted(r: RefSlot, by: Int, guard: Guard?): RefSlot {
+        let out = RefSlot(r.offset + by, r.kind)
+        if guard != null {
+            out.guards.add(guard)
+        }
+        for g in r.guards {
+            out.guards.add(Guard(g.offset + by, g.ty, g.test))
+        }
+        return out
+    }
+
+    internal fun adt(ty: Type): AdtLayout {
+        let key = tkey(ty)
+        let known = adts[key]
+        if known != null {
+            return known
+        }
+        let id = adtOf(ty)
+        if id < 0 {
+            fail("lowering: `${show(ty)}` is not a declared type")
+        }
+        if hir.adts[id].kind == AdtKind.Enum {
+            return enumLayout(ty)
+        }
+        // The lock of a `shared class` comes first.
+        var size = if lockRoom(id) then MONITOR else 0
+        var align = 1
+        var offsets: List<Int> = []
+        var fields: List<LayoutField> = []
+        var refs: List<RefSlot> = []
+        let closedAt = closedIndex(ty)
+        var closed = -1
+        var fi = 0
+        let count = fieldCount(ty)
+        while fi < count {
+            if closedAt == fi {
+                closed = size
+                size += 1
+            }
+            let fty = fieldTy(ty, fi)
+            let t = mty(fty)
+            if t != null {
+                let s = program.sizeOf(t)
+                let a = program.alignOf(t)
+                size = nextMultiple(size, a)
+                offsets.add(size)
+                if isWeak(ty, fi) {
+                    refs.add(RefSlot(size, RcKind.Weak))
+                } else {
+                    for r in refsOf(fty) {
+                        refs.add(shifted(r, size, null))
+                    }
+                }
+                let dty = dbgTy(fty)
+                if dty != null {
+                    fields.add(LayoutField(hexOf(fieldName(ty, fi)), size, dty))
+                }
+                size += s
+                if a > align {
+                    align = a
+                }
+            } else {
+                offsets.add(-1)
+            }
+            fi += 1
+        }
+        if closedAt >= 0 and closed < 0 {
+            closed = size
+            size += 1
+        }
+        size = nextMultiple(size, align)
+        let made = Layout(hexOf(show(ty)), size, align, hir.adts[id].kind == AdtKind.Class)
+        made.fields = fields
+        made.refs = refs
+        var at = -1
+        let early = classIds[key]
+        if early != null {
+            program.layouts[early] = made
+            at = early
+        } else {
+            program.layouts.add(made)
+            at = program.layouts.count - 1
+        }
+        let a = AdtLayout(at)
+        a.offsets = offsets
+        a.closed = closed
+        adts[key] = a
+        return a
+    }
+
+    // An enum: a tag, then the fields of the variant it holds, each
+    // variant laid out from the same offset.
+    fun enumLayout(ty: Type): AdtLayout {
+        let id = adtOf(ty)
+        let def = hir.adts[id]
+        let tag = tagMty(id)
+        let tagSize = program.sizeOf(tag)
+        var perVariant: List<List<Int>> = []
+        var sizes: List<Int> = []
+        var payloadAlign = 1
+        var vi = 0
+        while vi < def.variants.count {
+            var size = 0
+            var offsets: List<Int> = []
+            var fi = 0
+            while fi < def.variants[vi].fields.count {
+                let t = mty(variantFieldTy(ty, vi, fi))
+                if t != null {
+                    let a = program.alignOf(t)
+                    size = nextMultiple(size, a)
+                    offsets.add(size)
+                    size += program.sizeOf(t)
+                    if a > payloadAlign {
+                        payloadAlign = a
+                    }
+                } else {
+                    offsets.add(-1)
+                }
+                fi += 1
+            }
+            perVariant.add(offsets)
+            sizes.add(size)
+            vi += 1
+        }
+        let start = nextMultiple(tagSize, payloadAlign)
+        let align = if payloadAlign > tagSize then payloadAlign else tagSize
+        var size = tagSize
+        let tagNames = TagNames(hexOf("${show(ty)}.tag"), tagSize)
+        vi = 0
+        while vi < def.variants.count {
+            tagNames.variants.add(hexOf(def.variants[vi].name))
+            tagNames.values.add(vi)
+            vi += 1
+        }
+        let tagId = program.tags.count
+        program.tags.add(tagNames)
+        var all: List<List<Int>> = []
+        var dbgVariants: List<LayoutVariant> = []
+        var refs: List<RefSlot> = []
+        vi = 0
+        while vi < def.variants.count {
+            let shown = LayoutVariant(hexOf(def.variants[vi].name))
+            if sizes[vi] > 0 and start + sizes[vi] > size {
+                size = start + sizes[vi]
+            }
+            var offsets: List<Int> = []
+            var fi = 0
+            while fi < perVariant[vi].count {
+                let o = perVariant[vi][fi]
+                let off = if o >= 0 then start + o else -1
+                offsets.add(off)
+                let fty = variantFieldTy(ty, vi, fi)
+                if off >= 0 {
+                    let guard = Guard(0, tag, GuardTest.Eq(vi))
+                    for r in refsOf(fty) {
+                        refs.add(shifted(r, off, guard))
+                    }
+                    let dty = dbgTy(fty)
+                    if dty != null {
+                        shown.fields.add(LayoutField(hexOf(def.variants[vi].fields[fi].name), off, dty))
+                    }
+                }
+                fi += 1
+            }
+            dbgVariants.add(shown)
+            all.add(offsets)
+            vi += 1
+        }
+        size = nextMultiple(size, align)
+        let made = Layout(hexOf(show(ty)), size, align, false)
+        made.fields.add(LayoutField(hexOf("variant"), 0, DbgTy.Tag(tagId)))
+        made.variants = dbgVariants
+        made.refs = refs
+        program.layouts.add(made)
+        let a = AdtLayout(program.layouts.count - 1)
+        a.variants = all
+        adts[tkey(ty)] = a
+        return a
+    }
+
+    // A `T?` that is not a class reference: a byte that is 1 when there
+    // is a value, then the value.
+    internal fun nullableLayout(ty: Type): NullableLayout {
+        let key = tkey(ty)
+        let known = nullables[key]
+        if known != null {
+            return known
+        }
+        let inner = tys.inner(ty) ?? fail("lowering: `${show(ty)}` is not nullable")
+        var fields: List<LayoutField> = [LayoutField(hexOf("some"), 0, DbgTy.Bool)]
+        let flag = Guard(0, MTy.I8, GuardTest.NonZero)
+        var refs: List<RefSlot> = []
+        var size = 1
+        var align = 1
+        var off = 1
+        let t = mty(inner)
+        if t != null {
+            let s = program.sizeOf(t)
+            align = program.alignOf(t)
+            off = nextMultiple(1, align)
+            for r in refsOf(inner) {
+                refs.add(shifted(r, off, flag))
+            }
+            let d = dbgTy(inner)
+            if d != null {
+                fields.add(LayoutField(hexOf("value"), off, d))
+            }
+            size = nextMultiple(off + s, align)
+        }
+        let made = Layout(hexOf(show(ty)), size, align, false)
+        made.fields = fields
+        made.refs = refs
+        program.layouts.add(made)
+        let out = NullableLayout(program.layouts.count - 1, off)
+        nullables[key] = out
+        return out
+    }
+
+    // Where field `index` of a value or class of type `ty` is; null when
+    // it takes no space.
+    internal fun field(ty: Type, index: Int): FieldAt? {
+        let off = adt(ty).offsets[index]
+        if off < 0 {
+            return null
+        }
+        let t = mty(fieldTy(ty, index)) ?? return null
+        return FieldAt(off, t)
+    }
+
+    internal fun variantField(ty: Type, variant: Int, index: Int): FieldAt? {
+        let off = adt(ty).variants[variant][index]
+        if off < 0 {
+            return null
+        }
+        let t = mty(variantFieldTy(ty, variant, index)) ?? return null
+        return FieldAt(off, t)
+    }
+
+    // ------------------------------------------------------------ ownership
+
+    // Whether a value of `ty` holds counted references.
+    internal fun managed(ty: Type): Bool {
+        let k = ty.kind
+        if k == TypeKind.Str or k == TypeKind.Dyn or k == TypeKind.Fn {
+            return true
+        }
+        if k == TypeKind.Nullable {
+            return managed(tys.inner(ty) ?? ty)
+        }
+        if isList(ty) {
+            return true
+        }
+        if k != TypeKind.Adt and k != TypeKind.App {
+            return false
+        }
+        let key = tkey(ty)
+        let known = managedTys[key]
+        if known != null {
+            return known
+        }
+        // A type that contains itself goes through a class, which answers
+        // before the recursion.
+        managedTys[key] = false
+        let id = adtOf(ty)
+        let def = hir.adts[id]
+        var m = false
+        if def.kind == AdtKind.Class {
+            m = true
+        } else if def.kind == AdtKind.Value {
+            var i = 0
+            let n = fieldCount(ty)
+            while i < n and not m {
+                m = managed(fieldTy(ty, i))
+                i += 1
+            }
+        } else {
+            var v = 0
+            while v < def.variants.count and not m {
+                var i = 0
+                while i < def.variants[v].fields.count and not m {
+                    m = managed(variantFieldTy(ty, v, i))
+                    i += 1
+                }
+                v += 1
+            }
+        }
+        managedTys[key] = m
+        return m
+    }
+
+    // The counted references a value of type `ty` holds, from its start.
+    internal fun refsOf(ty: Type): List<RefSlot> {
+        if not managed(ty) {
+            return []
+        }
+        let k = ty.kind
+        if k == TypeKind.Str {
+            return [RefSlot(0, RcKind.Str)]
+        }
+        if k == TypeKind.Dyn {
+            return [RefSlot(0, RcKind.Dyn)]
+        }
+        if k == TypeKind.Fn {
+            return [RefSlot(program.ptrBytes, RcKind.Strong)]
+        }
+        if k == TypeKind.Nullable {
+            if niche(ty) {
+                return [RefSlot(0, RcKind.Strong)]
+            }
+            // The layout may be a new one, which the list read before it is
+            // made does not have.
+            let made = nullableLayout(ty).layout
+            return program.layouts[made].refs
+        }
+        if isClass(ty) or isList(ty) {
+            return [RefSlot(0, RcKind.Strong)]
+        }
+        let t = mty(ty) ?? return []
+        return match t {
+            MTy.Agg(l) -> program.layouts[l].refs
+            else       -> [RefSlot(0, RcKind.Strong)]
+        }
+    }
+}

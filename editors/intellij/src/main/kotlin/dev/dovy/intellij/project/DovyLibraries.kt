@@ -7,7 +7,11 @@ import com.google.gson.JsonParser
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.execution.util.ExecUtil
 import com.intellij.navigation.ItemPresentation
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
+import com.intellij.openapi.application.runWriteAction
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.AdditionalLibraryRootsListener
 import com.intellij.openapi.roots.AdditionalLibraryRootsProvider
 import com.intellij.openapi.roots.SyntheticLibrary
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -25,8 +29,8 @@ data class DovyDependency(val name: String, val version: String?, val root: Stri
 /**
  * The project's Dovy dependencies under External Libraries, so their
  * sources open, search and navigate like the project's own. The list comes
- * from `dovy tree --json --offline` and is read again when `dovy.lock`
- * changes.
+ * from `dovy tree --json --offline`, read in the background, and is read
+ * again when `dovy.lock` changes.
  */
 class DovyLibraries : AdditionalLibraryRootsProvider() {
     override fun getAdditionalProjectLibraries(project: Project): Collection<SyntheticLibrary> {
@@ -57,18 +61,48 @@ object DovyDependencies {
 
     private val cache = ConcurrentHashMap<Path, Entry>()
 
-    /** The dependencies of the project at [base]; none when it has no `dovy.lock`. */
-    fun of(base: Path, project: Project? = null): List<DovyDependency> {
+    /** The lists being read. */
+    private val reading = ConcurrentHashMap.newKeySet<Path>()
+
+    /**
+     * The dependencies of the project at [base] as last read; none when it
+     * has no `dovy.lock`. The IDE asks under a read action, where no program
+     * may be waited for: a list that is not read yet, or is older than the
+     * lock file, is read in the background, then the IDE is told.
+     */
+    fun of(base: Path, project: Project): List<DovyDependency> {
         val lock = base.resolve("dovy.lock")
         if (!Files.isRegularFile(lock)) return emptyList()
         val stamp = Files.getLastModifiedTime(lock).toMillis()
         cache[base]?.let { if (it.stamp == stamp) return it.deps }
-        val deps = read(base, project)
-        cache[base] = Entry(stamp, deps)
-        return deps
+        val last = cache[base]?.deps.orEmpty()
+        if (reading.add(base)) {
+            ApplicationManager.getApplication().executeOnPooledThread {
+                try {
+                    if (project.isDisposed) return@executeOnPooledThread
+                    val deps = read(base, project)
+                    cache[base] = Entry(stamp, deps)
+                    if (deps != last) changed(project, roots(last), roots(deps))
+                } finally {
+                    reading.remove(base)
+                }
+            }
+        }
+        return last
     }
 
-    private fun read(base: Path, project: Project?): List<DovyDependency> = try {
+    private fun roots(deps: List<DovyDependency>): List<VirtualFile> =
+        deps.mapNotNull { LocalFileSystem.getInstance().refreshAndFindFileByPath(it.root) }
+
+    private fun changed(project: Project, before: List<VirtualFile>, after: List<VirtualFile>) {
+        ApplicationManager.getApplication().invokeLater({
+            runWriteAction {
+                AdditionalLibraryRootsListener.fireAdditionalLibraryChanged(project, "Dovy", before, after, "Dovy dependencies")
+            }
+        }, ModalityState.nonModal(), project.disposed)
+    }
+
+    private fun read(base: Path, project: Project): List<DovyDependency> = try {
         val command = GeneralCommandLine(DovySettings.dovyExecutable(project), "--offline", "tree", "--json")
             .withWorkingDirectory(base)
             .withCharset(Charsets.UTF_8)

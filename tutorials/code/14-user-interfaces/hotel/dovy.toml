@@ -9,4 +9,4 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-ui = { path = "../dovy/ui/core" }
+ui = { path = "../dovy/products/ui/core" }

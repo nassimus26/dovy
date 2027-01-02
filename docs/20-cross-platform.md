@@ -14,8 +14,8 @@ This guide covers the targets, building for another platform, what the language 
 | `linux-x64`, `linux-arm64` | Linux, linked against glibc | ✅ Built and tested on every change |
 | `linux-x64-musl`, `linux-arm64-musl` | Linux, fully static | ✅ |
 | `windows-x64`, `windows-arm64` | Windows, with MSVC | ✅ Built and tested on every change |
-| `wasm32-web` | WebAssembly for the browser | 🔄 Runs, from a release after 0.5.0 or a `dovy` built with its runtime |
-| `wasm32-wasi` | WebAssembly for WASI runtimes | 🔄 Runs, from a release after 0.5.1 or a `dovy` built with its runtime |
+| `wasm32-web` | WebAssembly for the browser | 🔄 Runs, from 0.5.1 or with a `dovy` built with its runtime |
+| `wasm32-wasi` | WebAssembly for WASI runtimes | 🔄 Runs, from 0.5.2 or with a `dovy` built with its runtime |
 | iOS, Android | Mobile, with Dovy-UI | 🎯 Planned |
 | `thumbv6m-none`, `thumbv7m-none`, `thumbv7em-none`, `thumbv8m-none` | Cortex-M0, M3, M4 and M33 microcontrollers, with no operating system | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
 | `riscv32imac-none` | RISC-V microcontrollers such as SiFive's FE310 | 🔄 Runs in QEMU, from a `dovy` built with its runtime |
@@ -50,7 +50,7 @@ A `dovy` built from source carries the runtime of the machine it was built on; b
 The `board` package reaches the hardware. `Volatile<u32>(address)` is a register: each `read` and `write` reaches the device once, in order, and is `unsafe`, since only the chip's manual says what an address does. `Interrupt(line).wait()` parks a task until the device asks, while the others go on:
 
 ```kotlin
-import board.{Interrupt, Volatile}
+import dovy.board.{Interrupt, Volatile}
 
 const TIMER: Int = 0x4000_0000
 
@@ -81,7 +81,7 @@ A register the chip only reads has no `write`, and one it only writes has no `re
 When a task would react too late, mark a function `@Interrupt(line)`: it runs inside the interrupt. The compiler proves that it neither allocates, waits nor locks. It shares numbers with the tasks through `SharedInt`, and wakes one when there is more to do:
 
 ```kotlin
-import board.{Interrupt, SharedInt, Volatile}
+import dovy.board.{Interrupt, SharedInt, Volatile}
 
 const TICKS: SharedInt = SharedInt(0)
 
@@ -119,7 +119,7 @@ The same project builds and runs its tests on your computer. A package says what
 The smallest programs need no heap and no tasks. With `runtime = "freestanding"`, the compiler proves that `main` neither allocates nor waits, and names what does. The scheduler and the heap then stay out of the program. `main` waits for its interrupt functions with `rest()`:
 
 ```kotlin
-import board.{Volatile, rest}
+import dovy.board.{Volatile, rest}
 
 @Interrupt(28) @NoAlloc @NoSuspend
 fun blink() {
@@ -150,8 +150,8 @@ fun main() {
 The program below touches the places where programs usually differ between systems: paths, files and line endings, integer sizes, floating-point results, text encoding and time zones. It prints the same output on macOS, Linux and Windows, on x64 and arm64:
 
 ```kotlin dovy
-import fs
-import time.{Instant, TimeZone}
+import dovy.fs
+import dovy.time.{Instant, TimeZone}
 
 fun main() {
     // Paths: `fs.join` uses the right separator for the system.
@@ -222,7 +222,7 @@ true
 - **A function that differs by platform** is declared once per platform under `@When`. Only the declaration whose condition holds is compiled, so the others may call what exists only on their own system:
 
 ```kotlin dovy
-import os
+import dovy.os
 
 @When(os = "windows")
 fun configDir(): String = os.env("APPDATA") ?? "."

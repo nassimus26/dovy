@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An element of a list in a field that never changes is lent to a
+// function value: it stays whatever the function lets go of or changes.
+
+class Item(pub var text: String) : Closeable {
+    pub fun close() {
+        print("closed $text")
+    }
+}
+
+value Row(item: Item, name: String, rest: List<Int>)
+
+class Shelf(pub rows: List<Row>)
+
+class Room(pub var shelf: Shelf?)
+
+fun visit(shelf: Shelf?, i: Int, look: (Row) -> Int): Int {
+    let there = shelf
+    if there != null {
+        return look(there.rows[i])
+    }
+    return -1
+}
+
+fun first(shelf: Shelf, look: (Row) -> Int): Int = look(shelf.rows[0])
+
+fun make(n: Int): Shelf = Shelf(List.generate(n) { i -> Row(Item("item $i"), "a name of its own $i", [i, i]) })
+
+fun main() {
+    let room = Room(make(2))
+    let seen = visit(room.shelf, 1) { row ->
+        room.shelf = null
+        print("let go, still ${row.name} ${row.item.text}")
+        row.rest.count
+    }
+    print(seen)
+    print(room.shelf == null)
+
+    let shelf = make(2)
+    var copies: List<Row> = []
+    print(first(shelf) { row ->
+        copies.add(row)
+        row.item.text = "changed"
+        copies.count
+    })
+    print(copies[0].item.text)
+    print(first(make(1)) { row -> row.name.byteCount })
+
+    // Lazy sequences read the list in place.
+    let numbers = List.generate(6) { i -> Row(Item("row $i"), "name $i", [i]) }
+    let seq = numbers.lazy()
+    let names = seq.filter { row ->
+        if row.rest[0] == 3 {
+            seq.close()
+        }
+        row.rest[0] % 2 == 1
+    }.map { row -> row.name }
+    print(names.toList())
+    print(seq.isOver)
+    print(seq.map { row -> row.name }.toList())
+
+    let mixed = numbers.lazy()
+    let shown = mixed.map { row -> "${row.name}+${mixed.next().ok() == null}" }
+    print(shown.next())
+    print(shown.countAll())
+}

@@ -20,6 +20,7 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy toolchain list` | Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit `[package] dovy`; `--all` adds pre-releases and nightly builds |
 | `dovy toolchain install [VERSION]` | Downloads a release into `~/.dovy/toolchains/VERSION`, checked against its SHA-256: a version, `latest` or a requirement such as `0.3`; none means the newest that fits `dovy.toml` |
 | `dovy toolchain use [VERSION]` | Makes a version the `dovy` in `~/.dovy/bin`, downloading it if needed; `remove` and `which` delete one or print its path ([Toolchains](24-tools-and-plugins.md#toolchains-download-a-version-of-dovy)) |
+| `dovy toolchain mlir` | Downloads MLIR's tools for this version of `dovy`, on Linux, with which builds compile `@Fused` functions ([Fused functions](13-ai-and-numbers.md)) |
 
 Useful build options:
 
@@ -202,7 +203,7 @@ The [dependencies tutorial](../tutorials/10-dependencies.md) walks through them.
 
 ### The registry
 
-The default registry's index is [github.com/nassimus26/dovy-index](https://github.com/nassimus26/dovy-index), with a [search page](https://nassimus26.github.io/dovy-index/). It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: `ui`, `postgres`, `mysql`, `sqlite`, `mongo`, `migrate`, `kafka`, `xgboost`, `lightgbm`, `onnxruntime`, `keystore_java`; then `dovy3d`, `jobs`, and the windows of Dovy-UI, `uishellmac`, `uishellwindows` and `uishelllinux` ([Getting started](../ui/docs/getting-started.md)). Dovy 0.4.0 and later read it by default; with 0.3.0, set `DOVY_REGISTRY=https://github.com/nassimus26/dovy-index`.
+The default registry's index is [github.com/nassimus26/dovy-index](https://github.com/nassimus26/dovy-index), with a [search page](https://nassimus26.github.io/dovy-index/). It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: `ui`, `postgres`, `mysql`, `sqlite`, `mongo`, `migrate`, `kafka`, `xgboost`, `lightgbm`, `onnxruntime`, `keystore_java`; then `dovy3d`, `jobs`, and the windows of Dovy-UI, `uishellmac`, `uishellwindows` and `uishelllinux` ([Getting started](../products/ui/docs/getting-started.md)). Dovy 0.4.0 and later read it by default; with 0.3.0, set `DOVY_REGISTRY=https://github.com/nassimus26/dovy-index`.
 
 Before a release, `dovy check --compatibility 1.4.0` compares the package with that version and says what breaks the programs that use it: a function removed or with another signature, one that newly waits or takes a lock. A breaking change needs a new major version, and `dovy release` refuses it in any other ([spec 33.5](../spec/33-costs-states-compatibility.md#335-compatibility-checked-by-the-compiler)).
 
@@ -278,6 +279,7 @@ dev = "run --watch"
 | `[dependencies]` | Dovy packages: short form `repo@version`, or a table with `git` and one of `version`, `tag`, `branch`, `rev`; or `path` |
 | `[dev-dependencies]` | Packages that only tests use |
 | `[features]` | Optional parts of the package and what each enables |
+| `[gpu]` | Kernels in CUDA C++, HIP or Metal's language built with the program: `sources`, and `include`, `cuda` and `rocm` for what to compile them for; `dev.built("package.file")` loads them |
 | `[patch]` | Replaces a package everywhere in the graph, for example with a local checkout |
 | `[profile.release]` | Release build settings |
 | `[profile] flight-recorder` | `false` turns the flight recorder off in this program; `{ rate = 50, size = "8 MB" }` sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB). A program that never waits and starts no task has no recorder |

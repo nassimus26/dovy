@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A shared class may let go of a TLS connection's writer while it holds its
+// lock: giving back the key of its records never waits, so the method does
+// not park under the lock (a cache server keeps its clients in such a map).
+
+import net.{TcpStream}
+import net.tls.{TlsConfig, TlsStream, TlsWriter}
+
+// What a server keeps of a client: its connection, and its writer over TLS.
+shared class Wire(let tcp: TcpStream, let tls: TlsWriter? = null) {
+    pub fun isSecure(): Bool = tls != null
+}
+
+shared class Writers {
+    var held: Map<Int, Wire> = Map()
+
+    pub fun keep(id: Int, wire: Wire) {
+        held[id] = wire
+    }
+
+    pub fun forget(id: Int): Bool = held.remove(id) != null
+
+    pub fun count(): Int = held.count
+}
+
+// A program that makes TLS connections, so that their keys are in it.
+fun dials(port: Int): Bool = TlsStream.connect("localhost", port, TlsConfig()).ok() != null
+
+fun main() {
+    let writers = Writers()
+    print(writers.forget(1))
+    print(writers.count())
+    if writers.count() > 0 {
+        print(dials(1))
+    }
+}

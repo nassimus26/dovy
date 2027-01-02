@@ -1,0 +1,454 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy monitor` and `dovy profile` (chapters 20.6 and 20.9) on a program
+//! that runs: its figures, its fibers' stacks, and the three profilers,
+//! which must find where the program spends its time, waits and allocates.
+
+#![cfg(any(target_os = "macos", target_os = "linux"))]
+
+use std::io::BufRead as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+const PROGRAM: &str = r#"class Item(let name: String, let n: Int)
+
+shared class Box() {
+    var total = 0
+    // Long beside the 2 ms of `rest`: on a fast machine a shorter loop is a
+    // few samples of a second, below what the runtime spends waking.
+    pub fun slow(n: Int) {
+        var x = 0
+        for i in 0..<1000000 {
+            x = (x * 31 + i + n) % 1000003
+        }
+        total += x
+    }
+    @ParksLocked
+    pub fun rest() {
+        sleep(2ms)
+        total += 1
+    }
+}
+
+fun hot(n: Int): Int {
+    var x = n
+    for i in 0..<3000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun build(kept: List<Item>): List<Item> {
+    var items = kept
+    for i in 0..<2000 {
+        items.add(Item("item number $i of the list", i))
+    }
+    return if items.count > 100000 { items.drop(items.count - 2000) } else { items }
+}
+
+fun compete(box: Box, n: Int) {
+    while true {
+        box.slow(n)
+        box.rest()
+    }
+}
+
+fun main() {
+    let box = Box()
+    async { sleep(300s) }
+    async { compete(box, 1) }
+    async { compete(box, 2) }
+    var s = 0
+    var kept: List<Item> = []
+    while s >= 0 {
+        s = hot(s % 7)
+        kept = build(kept)
+    }
+}
+"#;
+
+fn dovy() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+    c.current_dir(env!("CARGO_TARGET_TMPDIR"));
+    c
+}
+
+fn build(source: &Path, name: &str) -> PathBuf {
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let built = dovy().arg("build").arg(source).arg("-o").arg(&out).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    out
+}
+
+/// A program of the test, ended with it.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start(program: &Path, diagnostics: &str) -> Running {
+    let child = Command::new(program)
+        .env("DOVY_THREADS", "3")
+        .env("DOVY_DIAGNOSTICS", diagnostics)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    Running(child)
+}
+
+#[test]
+fn a_running_program_is_watched_and_profiled() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let source = tmp.join("watched.dovy");
+    std::fs::write(&source, PROGRAM).unwrap();
+    let program = build(&source, "watched");
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "dovy-monitor");
+    let run = |args: &[&str]| {
+        let out = dovy().args(args).env("DOVY_MONITOR", &tool).output().unwrap();
+        (out.status.success(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let ok = |args: &[&str], wanted: &[&str]| {
+        let (done, text) = run(args);
+        assert!(done, "{args:?}: {text}");
+        for w in wanted {
+            assert!(text.contains(w), "{args:?} does not say `{w}`: {text}");
+        }
+        text
+    };
+
+    let watched = start(&program, "on");
+    let pid = watched.0.id().to_string();
+    ok(&["monitor"], &[&pid, "watched"]);
+    ok(&["monitor", &pid, "--once"], &["Processor", "3 live", "3 carriers"]);
+    ok(&["monitor", &pid, "--stacks"], &["main (", "(sleeping)", "watched.dovy:"]);
+    let recording = tmp.join("watched.dovyrec");
+    let recording = recording.to_str().unwrap();
+    let text = ok(&["profile", "cpu", &pid, "--for", "1s", "-o", recording], &["hot", "Box.slow", "samples"]);
+    let first: Vec<&str> = text.lines().filter(|l| l.contains('%')).take(2).collect();
+    assert!(first.iter().any(|l| l.ends_with(" hot")), "`hot` is not among the first two: {text}");
+    assert!(first.iter().any(|l| l.ends_with(" Box.slow")), "`Box.slow` is not among the first two: {text}");
+    ok(&["profile", "show", recording], &["hot"]);
+    let folded = tmp.join("watched.folded");
+    ok(&["profile", "export", recording, "--format", "folded", "-o", folded.to_str().unwrap()], &[]);
+    assert!(std::fs::read_to_string(folded).unwrap().contains("main;hot "));
+    let page = tmp.join("watched.html");
+    let page = page.to_str().unwrap();
+    ok(&["profile", "locks", &pid, "--for", "1s", "-o", page], &["lock: Box.", "lock held by", "Box.rest ("]);
+    let wall = tmp.join("wall.dovyrec");
+    let wall = wall.to_str().unwrap();
+    ok(&["profile", "wall", &pid, "--for", "1s", "-o", wall], &["(sleeping)", "hot"]);
+    ok(&["profile", "show", wall], &["(sleeping)"]);
+    // Every allocation: on a busy machine the few samples of a second may
+    // all fall on the texts.
+    ok(&["profile", "memory", &pid, "--for", "1s", "--all", "-o", page], &["build (", "Item"]);
+    assert!(std::fs::read_to_string(page).unwrap().contains("build"));
+    let memory = tmp.join("watched.dovyrec");
+    let memory = memory.to_str().unwrap();
+    ok(&["profile", "show", memory], &["still live, by type", "Item"]);
+    ok(&["profile", "diff", memory, memory], &["change", "Item"]);
+    assert!(!run(&["profile", "diff", memory, wall]).0, "a memory recording was compared with another kind");
+    ok(&["monitor", &pid, "--once"], &["Processor"]);
+    // What the flight recorder kept since the start.
+    let flight = tmp.join("flight.dovyrec");
+    let flight = flight.to_str().unwrap();
+    let text = ok(&["profile", "dump", &pid, "-o", flight], &["live memory", "hot", "lock: Box."]);
+    // The allocations' own lines: `build` is among the functions that ran
+    // too, whatever the allocations count for.
+    let made = text.split("allocated, from samples").nth(1).and_then(|t| t.split("\n\n").next());
+    let made = made.unwrap_or_else(|| panic!("no allocations were sampled: {text}"));
+    assert!(made.contains(" build (watched.dovy:"), "the allocations do not count for `build`: {text}");
+    assert!(!made.contains(" main ("), "allocations of `build` count for `main`: {text}");
+    ok(&["profile", "show", flight], &["samples", "hot"]);
+    drop(watched);
+
+    // A program that starts while a tool looks for what killed programs
+    // left keeps its socket: `ps` here takes its time after its list.
+    let slow = tmp.join("slow-ps");
+    std::fs::create_dir_all(&slow).unwrap();
+    std::fs::write(slow.join("ps"), "#!/bin/sh\n/bin/ps \"$@\"\nsleep 2\n").unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(slow.join("ps")).status().unwrap().success());
+    let watched = start(&program, "on");
+    let looks = Command::new(&tool)
+        .args(["monitor", &watched.0.id().to_string(), "--once"])
+        .env("PATH", format!("{}:{}", slow.display(), std::env::var("PATH").unwrap()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let held = Command::new(&program).env("DOVY_PROFILED", "1").stdout(Stdio::null()).spawn().unwrap();
+    let mut held = Running(held);
+    Running(looks).0.wait().unwrap();
+    let id = Command::new("id").arg("-u").output().unwrap();
+    let socket = format!("/tmp/dovy-{}/{}.sock", String::from_utf8_lossy(&id.stdout).trim(), held.0.id());
+    assert!(held.0.try_wait().unwrap().is_none() && Path::new(&socket).exists(), "{socket} was removed");
+    drop((watched, held));
+
+    // One that refuses goes on, and a process that is none is told apart.
+    let mut closed = start(&program, "off");
+    let pid = closed.0.id().to_string();
+    let (done, text) = run(&["monitor", &pid, "--once"]);
+    assert!(!done && text.contains("does not answer"), "{text}");
+    assert!(closed.0.try_wait().unwrap().is_none(), "attaching ended the program");
+}
+
+/// `dovy profile KIND -- PROGRAM`: the recording starts with the program and
+/// holds it to its end, however it ends, and the program is not changed.
+#[test]
+fn a_program_is_recorded_from_its_start_to_its_end() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorded");
+    std::fs::create_dir_all(&tmp).unwrap();
+    // One that only computes, which no signal reaches: it never waits.
+    let source = tmp.join("counted.dovy");
+    std::fs::write(
+        &source,
+        "import os\n\nclass Kept(pub let n: Int)\n\nfun hot(n: Int): Int {\n    var x = n\n    for i in 0..<3000000 {\n        \
+         x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main(args: List<String>): Int {\n    \
+         let rounds = args[0].toInt() ?? 0\n    var x = 0\n    var kept: List<Kept> = []\n    for _ in 0..<rounds {\n        \
+         x = hot(x % 7)\n        kept.add(Kept(x))\n    }\n    print(\"${args[1]} ${os.env(\"DOVY_PROFILED\") ?? \"free\"} \
+         ${kept.count}\")\n    return 3\n}\n",
+    )
+    .unwrap();
+    let waits = tmp.join("waiting.dovy");
+    std::fs::write(
+        &waits,
+        "import os\n\nfun main() {\n    os.awaitShutdown()\n    sleep(300ms)\n    print(\"in order\")\n}\n",
+    )
+    .unwrap();
+    let (program, waiting, tool) = std::thread::scope(|s| {
+        let program = s.spawn(|| build(&source, "recorded/counted"));
+        let waiting = s.spawn(|| build(&waits, "recorded/waiting"));
+        let tool =
+            build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "recorded/dovy-monitor");
+        (program.join().unwrap(), waiting.join().unwrap(), tool)
+    });
+    let profile = |args: &[&str]| {
+        let mut c = dovy();
+        c.arg("profile").args(args).env("DOVY_MONITOR", &tool).current_dir(&tmp);
+        c
+    };
+    let run = |args: &[&str]| {
+        let out = profile(args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let program = program.to_str().unwrap();
+
+    // All of it: the time it took, its output, its arguments, its status.
+    let (status, text) = run(&["cpu", "-o", "all.dovyrec", "--", program, "150", "--for"]);
+    assert_eq!(status, Some(3), "{text}");
+    assert!(text.contains("--for free 150") && text.contains("hot") && text.contains("dev/"), "{text}");
+    let kept = std::fs::read_to_string(tmp.join("all.dovyrec")).unwrap();
+    assert!(kept.starts_with("dovyrec 1 99 cpu dev/"), "{kept}");
+    // One that ends at once is held until its recording is read.
+    let (status, text) = run(&["cpu", "--quiet", "-o", "none.dovyrec", "--", program, "0", "x"]);
+    assert_eq!(status, Some(3), "{text}");
+    assert!(text.contains("recording: none.dovyrec") && !text.contains("own"), "{text}");
+    let none = std::fs::read_to_string(tmp.join("none.dovyrec")).unwrap();
+    assert!(!none.contains("\tpoll") && !none.contains("semwait"), "the wait for the tool was recorded: {none}");
+    // Every kind, and every kind read back.
+    let (_, text) = run(&["memory", "--all", "-o", "memory.dovyrec", "--", program, "50", "x"]);
+    assert!(text.contains("allocated at") && text.contains("main ("), "{text}");
+    let (_, text) = run(&["wall", "--hz", "50", "-o", "wall.dovyrec", "--", program, "100", "x"]);
+    assert!(text.contains("hot"), "{text}");
+    for (file, kind, unit) in
+        [("all", "cpu", "nanoseconds"), ("memory", "memory", "bytes"), ("wall", "wall", "nanoseconds")]
+    {
+        let (status, text) = run(&["export", &format!("{file}.dovyrec"), "--format", "json", "-o", "-"]);
+        assert_eq!(status, Some(0), "{text}");
+        for w in [format!("\"kind\":\"{kind}\""), format!("\"unit\":\"{unit}\""), "counted.dovy:".to_string()] {
+            assert!(text.contains(&w), "no `{w}`: {text}");
+        }
+    }
+    // The same with the change since another, which must be of the same kind;
+    // and the page that the editors show.
+    let (status, text) = run(&["export", "all.dovyrec", "--against", "all.dovyrec", "--format", "json", "-o", "-"]);
+    assert!(status == Some(0) && text.contains("\"compared\":true") && text.contains("\"before\":"), "{text}");
+    let (status, text) = run(&["export", "all.dovyrec", "--against", "wall.dovyrec", "--format", "json", "-o", "-"]);
+    assert!(status == Some(1) && text.contains("of the kind `wall`"), "{text}");
+    let (status, text) = run(&["export", "all.dovyrec", "--format", "html", "-o", "-"]);
+    assert!(status == Some(0) && text.contains("<!DOCTYPE html>") && text.contains("acquireVsCodeApi"), "{text}");
+    assert!(text.contains("\"summary\":\"Processor time") && !text.contains("@VIEW@"), "{text}");
+    // After `--for` the program goes on without the tool.
+    let (status, text) = run(&["cpu", "--for", "100ms", "--quiet", "-o", "part.dovyrec", "--", program, "150", "x"]);
+    assert!(status == Some(3) && text.contains("x free 150"), "{text}");
+
+    // Ended by a signal: the recording is whole, the status is the signal's.
+    let signalled = |args: &[&str], file: &str, signal: &str, both: bool| {
+        let mut c = profile(args);
+        let mut child = Running(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        let mut line = String::new();
+        let mut said = std::io::BufReader::new(child.0.stderr.take().unwrap());
+        said.read_line(&mut line).unwrap();
+        let pid = line.trim().rsplit(' ').next().unwrap().to_string();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let mut kill = Command::new("kill");
+        kill.args([signal, &pid]);
+        if both {
+            kill.arg(child.0.id().to_string());
+        }
+        assert!(kill.status().unwrap().success(), "{line}");
+        let status = child.0.wait().unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(child.0.stdout.as_mut().unwrap(), &mut text).unwrap();
+        (status.code(), text, std::fs::read_to_string(tmp.join(file)).unwrap_or_default())
+    };
+    // Ctrl-C in a terminal, Stop in an editor and a terminal that closes
+    // reach `dovy` as well.
+    for (signal, both, file, ended) in [
+        ("-INT", false, "cut.dovyrec", 130),
+        ("-INT", true, "stopped.dovyrec", 130),
+        ("-HUP", true, "closed.dovyrec", 129),
+    ] {
+        let (status, _, kept) =
+            signalled(&["cpu", "--quiet", "-o", file, "--", program, "1000000", "x"], file, signal, both);
+        assert!(status == Some(ended) && kept.contains("\thot "), "{status:?} {kept}");
+    }
+    // A program that listens for the signal ends in its own way.
+    let (status, text, kept) =
+        signalled(&["locks", "-o", "locks.html", "--", waiting.to_str().unwrap()], "locks.dovyrec", "-INT", false);
+    assert!(status == Some(0) && text.contains("in order") && kept.starts_with("waits "), "{status:?} {text} {kept}");
+    let (_, text) = run(&["diff", "locks.dovyrec", "locks.dovyrec"]);
+    assert!(text.contains("waits for"), "{text}");
+
+    // What cannot be recorded is said, and does not hang.
+    let (status, text) = run(&["cpu", "--", "/bin/echo", "hello"]);
+    assert!(status == Some(1) && text.contains("it is not a Dovy program"), "{text}");
+    let (status, text) = run(&["cpu", "--", "./missing"]);
+    assert!(status == Some(1) && text.contains("missing"), "{text}");
+}
+
+/// The tool takes the place of `dovy`, so that what an editor or a terminal
+/// sends to `dovy` reaches it, with the arguments as they were.
+#[test]
+fn the_tool_takes_the_place_of_dovy() {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tells-its-id");
+    std::fs::write(&tool, "#!/bin/sh\necho \"$$|$1|$2|$#\"\nexit 7\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let child = dovy().args(["profile", "a b", ""]).env("DOVY_MONITOR", &tool).stdout(Stdio::piped()).spawn().unwrap();
+    let id = child.id();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{id}|profile|a b|3\n"));
+    assert_eq!(out.status.code(), Some(7));
+}
+
+/// `[profile] flight-recorder` in `dovy.toml`: off, back on by the
+/// environment for one run, and how often it looks; a changed setting is in
+/// the next build.
+#[test]
+fn the_flight_recorder_follows_the_manifest() {
+    let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorder-settings");
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(
+        app.join("src/main.dovy"),
+        "fun main() {\n    print(\"started\")\n    async { sleep(60s) }\n    let end = Instant.now() + 60s\n    var x = 1\n    \
+         while Instant.now() < end {\n        for i in 0..<100000 {\n            x = (x * 31 + i) % 1000003\n        }\n    }\n    \
+         print(x)\n}\n"
+            .replace("fun main", "import time.Instant\n\nfun main"),
+    )
+    .unwrap();
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "dovy-monitor-settings");
+    // The looks of the first 1.5 seconds or more, or what refused them.
+    let dump = |setting: &str, env: Option<&str>| {
+        std::fs::write(
+            app.join("dovy.toml"),
+            format!("[package]\nname = \"looked\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
+        )
+        .unwrap();
+        let built = dovy().args(["build", "-o", "looked"]).current_dir(&app).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let mut c = Command::new(app.join("looked"));
+        c.env_remove("DOVY_FLIGHT_RECORDER").stdout(Stdio::piped());
+        if let Some(v) = env {
+            c.env("DOVY_FLIGHT_RECORDER", v);
+        }
+        let mut child = Running(c.spawn().unwrap());
+        // The time counts from when it runs: macOS may hold back the first
+        // start of a new executable for seconds.
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "started\n");
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        let to = app.join("looked.dovyrec");
+        let _ = std::fs::remove_file(&to);
+        let out = dovy()
+            .env("DOVY_MONITOR", &tool)
+            .args(["profile", "dump", &child.0.id().to_string(), "-o"])
+            .arg(&to)
+            .output()
+            .unwrap();
+        let text = std::fs::read_to_string(&to).unwrap_or_default();
+        // How long ago each look found `main` running, and the shortest
+        // time between two of them, in milliseconds.
+        let at: Vec<i64> = text
+            .lines()
+            .filter(|l| l.starts_with("cpu ") && l.contains("\tmain "))
+            .map(|l| l.split([' ', '\t']).nth(1).unwrap().parse().unwrap())
+            .collect();
+        let gap = at.windows(2).map(|w| (w[0] - w[1]) / 1_000_000).min();
+        (at.len(), gap, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (n, _, said) = dump("flight-recorder = false", None);
+    assert!(n == 0 && said.contains("the flight recorder is off"), "{n} {said}");
+    let (n, _, said) = dump("flight-recorder = false", Some("on"));
+    assert!(n > 0, "{said}");
+    // A look may be late on a busy machine, never early.
+    let (n, gap, said) = dump("flight-recorder = { rate = 2, size = \"1 MB\" }", None);
+    assert!(n > 1 && gap >= Some(400), "{n} {gap:?} {said}");
+    let (n, gap, said) = dump("flight-recorder = { rate = 100 }", None);
+    assert!(n > 1 && gap < Some(40), "{n} {gap:?} {said}");
+}
+
+/// `[profile] monitor = false` in `dovy.toml` (chapter 20.6): the program
+/// is built without what answers `dovy monitor`, is smaller for it, runs
+/// the same and is told apart; without the setting it answers.
+#[test]
+fn a_program_is_built_without_the_monitor_when_asked() {
+    let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("monitor-setting");
+    let _ = std::fs::remove_dir_all(&app);
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("src/main.dovy"), "fun main() {\n    print(\"started\")\n    sleep(60s)\n}\n").unwrap();
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "dovy-monitor-setting");
+    // The size of the program built with `setting`, and what
+    // `dovy monitor` says of it while it runs.
+    let watched = |setting: &str| {
+        std::fs::write(
+            app.join("dovy.toml"),
+            format!("[package]\nname = \"quiet\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
+        )
+        .unwrap();
+        let built = dovy().args(["build", "--release", "-o", "quiet"]).current_dir(&app).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let size = std::fs::metadata(app.join("quiet")).unwrap().len();
+        let mut c = Command::new(app.join("quiet"));
+        c.env_remove("DOVY_DIAGNOSTICS").stdout(Stdio::piped());
+        let mut child = Running(c.spawn().unwrap());
+        let mut line = String::new();
+        std::io::BufReader::new(child.0.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "started\n");
+        let pid = child.0.id().to_string();
+        let out = dovy().env("DOVY_MONITOR", &tool).args(["monitor", &pid, "--once"]).output().unwrap();
+        assert!(child.0.try_wait().unwrap().is_none(), "attaching ended the program built with `{setting}`");
+        (size, String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (with, said) = watched("monitor = true");
+    assert!(said.contains("Fibers"), "{said}");
+    let (without, said) = watched("monitor = false");
+    assert!(said.contains("does not answer") && said.contains("monitor = false"), "{said}");
+    assert!(without + 30_000 < with, "{without} bytes without the monitor, {with} with it");
+    std::fs::write(
+        app.join("dovy.toml"),
+        "[package]\nname = \"quiet\"\nversion = \"0.1.0\"\n\n[profile]\nmonitor = 1\n",
+    )
+    .unwrap();
+    let refused = dovy().arg("build").current_dir(&app).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("monitor = 1: write true or false"));
+}

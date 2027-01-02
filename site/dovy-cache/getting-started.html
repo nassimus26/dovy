@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -148,7 +148,7 @@ fun exchangeRate(from: String, to: String): Result&lt;Decimal&gt; = ratesApi.get
 <p>From 0.3.0 the server is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache</code></pre></div>
 <p>Or build it and start a node (<code>--maxmemory 100mb --maxmemory-policy allkeys-lru</code>, <code>--requirepass</code>, <code>--databases</code> and <code>--bind</code> work as in Redis):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release cache/server -o dovy-cache
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release products/cache/server -o dovy-cache
 ./dovy-cache --port 6379</code></pre></div>
 <p>TLS takes Redis's options, with the certificate chain and a PKCS#8 key in PEM files (TLS 1.3):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./dovy-cache --port 6379 --tls-port 6380 --tls-cert-file redis.crt --tls-key-file redis.key

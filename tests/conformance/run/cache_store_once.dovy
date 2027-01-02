@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Cached(store = "...")` (24.7) loads a missing key once at a time, as
+// without a store: the fibers that miss a key another fiber is loading
+// wait for that load and take its value from the store. Of a `Result`
+// that is an `Err`, nothing is kept, so a fiber that waited loads its own.
+// A fiber waits for one load at most: when the store does not give the
+// value back, or the load failed, those that waited load at the same time
+// and not one after another.
+
+import cache
+import cache.{Cached, CacheStore}
+
+shared class MapStore() {
+    var m: Map<Bytes, Bytes> = Map()
+    pub fun get(key: Bytes): Bytes? = m[key]
+    pub fun put(key: Bytes, value: Bytes, ttl: Duration?) {
+        m[key] = value
+    }
+    pub fun remove(key: Bytes): Bool = m.remove(key) != null
+}
+
+shared class Tally() {
+    var n: Int = 0
+    pub fun bump() {
+        n += 1
+    }
+    pub fun count(): Int = n
+}
+
+lazy let loads: Tally = Tally()
+lazy let tries: Tally = Tally()
+
+value Oops(message: String) : Error
+
+@Cached(store = "shared")
+fun slowSquare(x: Int): Int {
+    loads.bump()
+    sleep(20ms)
+    return x * x
+}
+
+@Cached(store = "shared")
+fun slowPrice(qty: Int): Result<Int> {
+    tries.bump()
+    sleep(20ms)
+    if qty <= 0 {
+        return Err(Oops("no quantity"))
+    }
+    return Ok(qty * 3)
+}
+
+// A store that is down: it keeps nothing and gives nothing back.
+fun downStore(): CacheStore = CacheStore({ k -> null }, { k, v, t -> {} }, { k -> false })
+
+// Counts the loads of one function and how many ran at the same time. The
+// first load lasts until every caller is there; the others end once they
+// are all in, so a load that had to wait for another's end would show.
+shared class Gate(let callers: Int) {
+    var arrived = 0
+    var loads = 0
+    var running = 0
+    var most = 0
+    var all = false
+
+    pub fun arrive() {
+        arrived += 1
+    }
+
+    // Whether this load is the first.
+    pub fun begin(): Bool {
+        loads += 1
+        running += 1
+        most = max(most, running)
+        if running >= callers - 1 {
+            all = true
+        }
+        return loads == 1
+    }
+
+    pub fun everyoneCame(): Bool {
+        waitUntil { arrived >= callers }
+        return true
+    }
+
+    pub fun everyoneIn(): Bool {
+        waitUntil { all }
+        return true
+    }
+
+    pub fun end() {
+        running -= 1
+    }
+
+    pub fun report(): String = "loads $loads, most at a time $most"
+}
+
+fun held(gate: Gate) {
+    if gate.begin() {
+        _ = gate.everyoneCame()
+        sleep(20ms)
+    } else {
+        _ = timeout(2s) { gate.everyoneIn() }
+    }
+    gate.end()
+}
+
+lazy let downGate: Gate = Gate(8)
+lazy let failGate: Gate = Gate(8)
+
+@Cached(store = "down")
+fun throughDown(x: Int): Int {
+    held(downGate)
+    return x + 1
+}
+
+@Cached(store = "shared")
+fun alwaysFails(x: Int): Result<Int> {
+    held(failGate)
+    return Err(Oops("no answer"))
+}
+
+// What `count` fibers running `body` at the same time each got.
+fun together<T>(count: Int, body: shared (Int) -> T): List<T> {
+    var tasks: List<Task<T>> = []
+    for i in 0..<count {
+        tasks.add(async { body(i) })
+    }
+    var got: List<T> = []
+    for t in tasks {
+        got.add(await t)
+    }
+    return got
+}
+
+fun main() {
+    let s = MapStore()
+    cache.useStore("shared", CacheStore({ k -> s.get(k) }, { k, v, t -> s.put(k, v, t) }, { k -> s.remove(k) }))
+    let same = together(8) { _ -> slowSquare(7) }
+    print(same)
+    print("loads of one key: ${loads.count()}")
+    // Two keys are loaded at the same time, each once.
+    let two = together(8) { i -> slowSquare(10 + i % 2) }
+    print(two)
+    print("loads in all: ${loads.count()}")
+    let priced = together(4) { _ -> slowPrice(2).ok() }
+    print(priced)
+    print("tries: ${tries.count()}")
+    // A failed load keeps nothing: every caller gets its own answer.
+    let failed = together(3) { _ -> slowPrice(0).ok() }
+    print(failed)
+    print("tries after failures: ${tries.count()}")
+    cache.useStore("down", downStore())
+    print(together(8) { _ ->
+        downGate.arrive()
+        return throughDown(1)
+    })
+    print("store down: ${downGate.report()}")
+    print(together(8) { _ ->
+        failGate.arrive()
+        return alwaysFails(1).ok()
+    })
+    print("load fails: ${failGate.report()}")
+}

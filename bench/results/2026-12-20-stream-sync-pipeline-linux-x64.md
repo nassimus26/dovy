@@ -1,10 +1,10 @@
 # Dovy-Stream: the Raft log sync beside the loop, 2026-12-20
 
-Machine: x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz); the brokers and Kafka's Java perf tools share the 4 cores. Two release builds of `stream/server` with the same runtime, before and after the change. `bench/stream/run.sh` (Kafka 4.4.0's perf tools, topics of 8 partitions, replication factor 1 on one node and 3 on three), three runs each; raw output in `bench/stream/raw/dovy-{1,3}-pipeline-{before,after}-*.txt`, summary in `2026-12-20-stream-sync-pipeline-linux-x64.json`.
+Machine: x86_64 Linux, 4 cores, shared cloud machine (Intel Xeon @ 2.30GHz); the brokers and Kafka's Java perf tools share the 4 cores. Two release builds of `products/broker/server` with the same runtime, before and after the change. `bench/stream/run.sh` (Kafka 4.4.0's perf tools, topics of 8 partitions, replication factor 1 on one node and 3 on three), three runs each; raw output in `bench/stream/raw/dovy-{1,3}-pipeline-{before,after}-*.txt`, summary in `2026-12-20-stream-sync-pipeline-linux-x64.json`.
 
 ## What changed
 
-The Raft service of a node keeps every group's log in one file and syncs it once per round of its loop. The loop waited for each sync: 1.8 ms on average, about 245 times a second per node under load, 40% of its time (`2026-12-20-stream-wakeups-linux-x64.md`). Now (`std/cluster/consensus/service.dovy`):
+The Raft service of a node keeps every group's log in one file and syncs it once per round of its loop. The loop waited for each sync: 1.8 ms on average, about 245 times a second per node under load, 40% of its time (`2026-12-20-stream-wakeups-linux-x64.md`). Now (`src/std/cluster/consensus/service.dovy`):
 
 - the sync runs in a task, one at a time, and posts `Synced` to the loop's inbox when it ends; meanwhile the loop takes commands, appends and sends leaders' appends;
 - a round's replies, applied entries and reads wait, in order, for a sync that started after its appends (`SyncRun.held`), so a node still acknowledges an entry only once it is on stable storage;

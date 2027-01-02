@@ -1,0 +1,231 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `[gpu] sources` (chapter 27.7), as src/compiler-rs/dovy_cli/src/gpusources.rs does
+// it: kernels written in a vendor's own language, compiled as the program is
+// built and put in it, where `Device.built` finds them by the package and
+// the file's name. A `.cu` file goes through `nvcc`, or `clang` without it, a
+// `.hip` file through `clang`, and a `.metal` file goes in as it is. Why a
+// machine without the vendor's compiler makes none is what `Device.built`
+// then answers; a file the compiler refuses fails the build.
+
+import mir.Program
+import mir.textOf
+import fs
+import os
+
+// The function of `src/std/gpu/modules.dovy` whose text this replaces.
+const SOURCES_STUB: String = "__kernelSources"
+
+// The `[gpu]` of one package of the build.
+pub value GpuSources(pub package: String, pub root: String, pub sources: List<String>, pub include: List<String>, pub cuda: String, pub rocm: List<String>)
+
+fun nvccHere(): String? {
+    var asked: List<String> = []
+    let named = os.env("DOVY_NVCC") ?? ""
+    if named != "" {
+        asked.add(named)
+    }
+    let home = os.env("CUDA_HOME") ?? os.env("CUDA_PATH")
+    if home != null {
+        asked.add(fs.join(home, "bin/nvcc"))
+    }
+    asked.add("nvcc")
+    for a in asked {
+        if os.run(a, ["--version"]).ok()?.success ?? false {
+            return a
+        }
+    }
+    return null
+}
+
+// Why `clang` makes nothing here for `target`, or null.
+fun noClang(clang: String, target: String): String? {
+    let out = os.run(clang, ["-print-targets"]).ok() ?? return "there is no `$clang`"
+    return if out.stdout.contains(target) then null else "the `$clang` here has no $target target"
+}
+
+fun ranTool(program: String, args: List<String>): Result<Unit, String> {
+    let out = match os.run(program, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    return if out.success then Ok(Unit) else Err(out.stderr.trimEnd())
+}
+
+// What a source becomes: its code, or `!` and why this machine makes none.
+fun noCode(source: String, why: String): String = "!$source was not compiled: $why"
+
+// What `clang` said of a source: a header of the vendor's that is not here
+// is a machine without its toolkit, anything else a mistake.
+fun withoutToolkit(source: String, said: String, headers: List<String>, needs: String): Result<String, String> {
+    for l in said.split("\n") {
+        if not l.contains("file not found") {
+            continue
+        }
+        for h in headers {
+            if l.contains("'$h") or l.contains("<$h") {
+                let parts = l.split("error: ")
+                return Ok(noCode(source, "it needs $needs: ${parts[parts.count - 1].trimEnd()}"))
+            }
+        }
+    }
+    return Err(said)
+}
+
+fun cudaSource(source: String, path: String, p: GpuSources, includes: List<String>, dir: String, words: String): Result<String, String> {
+    let output = fs.join(dir, "kernels.ptx")
+    let nvcc = nvccHere()
+    if nvcc != null {
+        var args = ["-ptx", "-O3", "-arch=${p.cuda}"]
+        args.addAll(includes)
+        args.addAll(["-o", output, path])
+        ranTool(nvcc, args)?
+    } else {
+        let clang = toolNamed("DOVY_CLANG", "clang")
+        let why = noClang(clang, "nvptx64")
+        if why != null {
+            return Ok(noCode(source, "the build found no `nvcc`, and $why"))
+        }
+        // LLVM 22 takes the PTX version of a toolkit it does not find, and
+        // refuses it for the chip: told the chip, it takes the chip's.
+        var args = ["-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=${p.cuda}", "--cuda-feature=+${p.cuda}", "-nocudainc", "-nocudalib", "-O3", "-S", "-include", fs.join(words, "cuda.h")]
+        args.addAll(includes)
+        args.addAll(["-o", output, path])
+        match ranTool(clang, args) {
+            Err(said) -> return withoutToolkit(source, said, ["cuda", "cuda_runtime.h"], "the CUDA toolkit's `nvcc`")
+            else      -> {}
+        }
+    }
+    return match fs.readText(output) {
+        Ok(text) -> Ok(text)
+        Err(e)   -> Err("cannot read $output: ${e.message}")
+    }
+}
+
+fun hipSource(source: String, path: String, p: GpuSources, includes: List<String>, dir: String, words: String): Result<String, String> {
+    let clang = toolNamed("DOVY_CLANG", "clang")
+    let why = noClang(clang, "amdgcn")
+    if why != null {
+        return Ok(noCode(source, "for a .hip file $why"))
+    }
+    var objects: List<AmdObject> = []
+    for arch in p.rocm {
+        let output = fs.join(dir, "kernels.$arch.hsaco")
+        // Without the number clang makes from the folder it works in, so that
+        // the same source gives the same code.
+        var args = ["-x", "hip", "--cuda-device-only", "--no-gpu-bundle-output", "-nogpuinc", "-nogpulib", "-fuse-cuid=none", "-fdeclspec", "-O3", "--offload-arch=$arch", "-include", fs.join(words, "hip.h")]
+        args.addAll(includes)
+        args.addAll(["-o", output, path])
+        match ranTool(clang, args) {
+            Err(said) -> return withoutToolkit(source, said, ["hip/", "rocm"], "ROCm's headers")
+            else      -> {}
+        }
+        let bytes = fs.readBytes(output).ok() ?? return Err("cannot read $output")
+        objects.add(AmdObject(arch, bytes.toList()))
+    }
+    return Ok(amdEmbedded(objects))
+}
+
+fun metalSource(path: String, dir: String): Result<String, String> {
+    let text = match fs.readText(path) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read $path: ${e.message}")
+    }
+    var n = 0
+    for raw in text.split("\n") {
+        n += 1
+        let line = raw.trimStart().trimEnd()
+        if line.startsWith("#") and line.drop(1).trimStart().startsWith("include") and line.contains("\"") {
+            return Err("$path:$n: a .metal file is compiled on the device, where only Metal's own headers are: $line")
+        }
+    }
+    if os.target().contains("apple") and (os.run("xcrun", ["metal", "--version"]).ok()?.success ?? false) {
+        ranTool("xcrun", ["metal", "-c", "-o", fs.join(dir, "kernels.air"), path])?
+    }
+    return Ok(text)
+}
+
+// Compiles the sources of every package of the build and puts them in
+// `program`, if it has a use for them. `Err` with what the vendor's compiler
+// said of a file it refuses. `prelude` is the directory of the prelude,
+// beside which the words of CUDA's and HIP's languages are.
+pub fun embedSources(program: Program, packages: List<GpuSources>, prelude: String): Result<Unit, String> {
+    var stub = -1
+    for i in 0..<program.functions.count {
+        if shortName(textOf(program.functions[i].name)) == SOURCES_STUB {
+            stub = i
+        }
+    }
+    if stub < 0 {
+        return Ok(Unit)
+    }
+    let heads = fs.join(prelude, "../../dovy_codegen_gpu/vendor")
+    let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
+    var entries: List<String> = []
+    for p in packages {
+        var includes: List<String> = []
+        for i in p.include {
+            includes.add("-I")
+            includes.add(fs.join(p.root, i))
+        }
+        for source in p.sources {
+            let path = fs.join(p.root, source)
+            if not fs.exists(path) or fs.isDirectory(path) {
+                return Err("[gpu] sources names `$source`, which is not in ${p.root}")
+            }
+            let dir = freshDir("dovyc-gpu-source")?
+            let (backend, kind, made) = if source.endsWith(".cu") {
+                ("Cuda", "cu.ptx", cudaSource(source, path, p, includes, dir, heads))
+            } else if source.endsWith(".hip") {
+                ("Rocm", "hip.hsaco.txt", hipSource(source, path, p, includes, dir, heads))
+            } else {
+                ("Metal", "metal", metalSource(path, dir))
+            }
+            let _ = fs.removeAll(dir)
+            let text = match made {
+                Ok(t)     -> t
+                Err(said) -> return Err("`$source` of [gpu] sources does not compile:\n$said")
+            }
+            let parts = source.split("/")
+            let words = parts[parts.count - 1].split(".")
+            let name = "${p.package}.${words.take(words.count - 1).join(".")}"
+            if emit != "" {
+                let _ = fs.createDir(emit, true)
+                emitText(emit, "$name.$kind", text)
+            }
+            entries.add("$backend\u{2}$name\u{2}$text")
+        }
+    }
+    if not patch(program, stub, placeholder("sources", ""), entries.join("\u{1}")) {
+        return Err("internal compiler error: the sources of [gpu] have no place in the program")
+    }
+    return Ok(Unit)
+}
+
+// What a build's fingerprint takes of them: each source, and the files
+// beside it and in the include folders, which it may include.
+pub fun sourcesRead(packages: List<GpuSources>): List<String> {
+    var out: List<String> = []
+    for p in packages {
+        out.add("gpu ${p.package} ${p.sources.join("|")} ${p.include.join("|")} ${p.cuda} ${p.rocm.join(" ")} ${nvccHere() ?? "-"}")
+        var dirs: List<String> = []
+        for i in p.include {
+            dirs.add(fs.join(p.root, i))
+        }
+        for source in p.sources {
+            let parts = source.split("/")
+            dirs.add(fs.join(p.root, parts.take(parts.count - 1).join("/")))
+        }
+        for dir in dirs.distinct() {
+            for name in (fs.list(dir).ok() ?? []).sorted() {
+                let parts = name.split(".")
+                if ["cu", "hip", "metal", "h", "hpp", "cuh", "inl", "inc"].contains(parts[parts.count - 1]) {
+                    out.add(fs.join(dir, name))
+                    out.add(fs.readText(fs.join(dir, name)).ok() ?? "")
+                }
+            }
+        }
+    }
+    return out
+}

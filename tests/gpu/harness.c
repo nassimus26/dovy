@@ -5,7 +5,7 @@
 // on the CPU: linked with their LLVM IR (`X.host.ll`, which reads the
 // thread registers through the functions below), it loops over the blocks
 // and threads a GPU would run, with the arguments `Device.run` packs.
-// crates/dovy_cli/tests/gpu.rs compares what it prints with the CPU
+// src/compiler-rs/dovy_cli/tests/gpu.rs compares what it prints with the CPU
 // fallback of the launchers.
 #include <stdio.h>
 

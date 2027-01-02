@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -132,7 +132,7 @@
 </header>
 <h2 id="serialization-json-yaml-toml-xml-csv">Serialization: JSON, YAML, TOML, XML, CSV</h2>
 <p><code>json.encode(value)</code> and <code>json.decode&lt;T&gt;(text)</code> work on any value type, with code the compiler writes for that type. Annotations rename fields (<code>@Name</code>, <code>@Naming(Snake)</code>), leave them out (<code>@Skip</code>) or refuse unknown fields (<code>@Strict</code>), and errors give the path of what is wrong. <code>yaml</code>, <code>toml</code>, <code>xml</code> and <code>csv</code> read the same annotations.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
 
 @Naming(Snake)
 value Line(pub productName: String, pub unitPrice: f64, pub qty: i32 = 1)
@@ -141,7 +141,7 @@ let text = json.encode(Line("pen", 1.5, 2))     // {"product_name":"pen","unit_p
 let back = json.decode&lt;Line&gt;(text)              // Ok(Line(productName=pen, unitPrice=1.5, qty=2))
 let doc = json.parse(text)                      // a JsonValue, for documents of any shape</code></pre></div>
 <p>A field can also be left out of some formats, or in one direction only:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
 
 value User(
     name: String,
@@ -163,9 +163,9 @@ Err($.password: missing)</div></div>
 <details class="deep"><summary>Read more</summary>
 <p><code>@SkipNull</code> on the type is for all its fields. A <code>PATCH</code> of such a value keeps the fields the client does not see, and OpenAPI describes them as <code>writeOnly</code> and <code>readOnly</code>.</p>
 <p>Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in <code>@Derive</code>, and the compiler checks at the type that every field can be written in it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
-import encoding.binary
-import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.avro
+import dovy.encoding.binary
+import dovy.format.json
 
 @Derive(Json, Binary, Avro)
 value Line(sku: String, qty: Int)
@@ -187,8 +187,8 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 <p><code>encoding.binary</code> is the smallest, for two Dovy programs; Avro is for data pipelines, with its schema. Data that is cut or damaged gives an <code>Err</code>, never a failure of the program.</p>
 <p><code>binary.encodeWire</code> and Avro also accept data written by an older or a newer version of the type.</p>
 <p>Protocol Buffers is for services in other languages. <code>proto.schemaOf&lt;T&gt;()</code> writes the <code>.proto</code> file they compile, and <code>@Id</code> fixes each field's number, so that the type can change without breaking them:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding.binary.{Id}
-import proto
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.encoding.binary.{Id}
+import dovy.format.proto
 
 enum Status { Open, Paid }
 
@@ -230,9 +230,9 @@ enum Status {
 <p>When another team owns the schema, start from its file instead: <code>import proto "shop.proto" as shop</code> (<a href="10-web-services.html">Web services</a>).</p>
 <p>A controller speaks every format its types derive. It answers in the one the request's <code>Accept</code> asks for, and reads a <code>@Body</code> in the one of <code>Content-Type</code>; JSON is the default. <code>@Produces(Format.Csv)</code> on a route fixes the format.</p>
 <p>In your own code, <code>encoding</code> takes the format as a value:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import encoding
-import http.{Headers, Request}
-import web
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.encoding
+import dovy.http.{Headers, Request}
+import dovy.web
 
 @Derive(Json, Csv, Avro)
 value Sale(day: String, amount: Int)
@@ -259,8 +259,8 @@ avro/binary: 19 bytes
 Err(EncodingError(reason=a `Sale` is not written in Xml: name the format in its `@Derive`))</div></div>
 <p>A format that the type does not derive is an <code>Err</code> here, a 415 for a body, and a compile error with <code>@Produces</code>.</p>
 <p>Dates, durations, decimals and UUIDs are written as text, and read from it: <code>"2026-12-25"</code>, <code>"PT1H30M"</code>, <code>"12.5"</code>. A type of your own is too with <code>@EncodedAs(String)</code>, when it has <code>show()</code> and a public static <code>parse</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
-import time.{Date}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
+import dovy.time.{Date}
 
 @EncodedAs(String)
 value Sku(shelf: String, number: Int) {
@@ -287,9 +287,9 @@ fun main() {
 Ok(Delivery(sku=A-7, on=2026-12-25, within=PT1H30M))
 Err($.sku: `A7` is not a `Sku`)</div></div>
 <p>When the text is not enough, a type has a <code>Codec&lt;T&gt;</code> of its own, which writes and reads it in every format. <code>@Codec</code> names it on the type, or on one field, for every format or for one:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import avro
-import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
-import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.avro
+import dovy.encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
+import dovy.format.json
 
 value MoneyCodec() : Codec&lt;Money&gt; {
     fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
@@ -350,8 +350,8 @@ Err($.total: `free` is not an amount and a currency)
 <p><code>shape</code> says what a codec writes, a text unless it is overridden: the schemas come from it, and the compact formats read by it. <code>Shape.Record</code> and <code>Shape.List</code> describe a codec that writes with <code>beginRecord</code> and <code>beginList</code>.</p>
 <p>Annotations used together get one name with a composed annotation: <code>annotation Secret = [Skip(on = Encode), Name("pwd")]</code>.</p>
 <p>The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
-import json.{JsonValue}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
+import dovy.format.json.{JsonValue}
 
 enum Status {
     Open
@@ -483,10 +483,10 @@ line 1, column 8: a high surrogate must be followed by a low one</div></div>
 <p>In code, a broken constraint is a bug, and the constructor <a href="#constraints-hold-for-the-life-of-a-value">fails</a>.</p>
 <p>For input that may be wrong, <code>SignUp.checked(...)</code> takes the same arguments and returns every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) gives an error instead of the value.</p>
 </details>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import csv
-import json
-import validation
-import xml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.csv
+import dovy.format.json
+import dovy.validation
+import dovy.format.xml
 
 value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
 
@@ -558,8 +558,8 @@ true false true false</div></div>
 <tr><td><code>@Past</code>, <code>@PastOrPresent</code>, <code>@Future</code>, <code>@FutureOrPresent</code></td><td>Dates and times</td><td>Compared with the clock when the check runs</td></tr>
 </table></div>
 <p>A constraint on a <code>T?</code> field applies only when there is a value. The bounds of <code>@Range</code> are written in the type of the field: <code>0.5..1.5</code> for an <code>f64</code>, <code>0.01..99.99</code> for a <code>Decimal</code>, <code>1s..5min</code> for a <code>Duration</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Decimal}
-import time.{Date}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.{Decimal}
+import dovy.time.{Date}
 
 value Product(
     @Uuid pub id: String,
@@ -615,7 +615,7 @@ origin: must be an IP address</div></div>
 <p>The constructor checks the constraints once <code>init</code> has run, and so does <code>copy</code>. Assigning a constrained field checks the new value before storing it, so a refused one leaves the old value in place. A method that changes the field in place (<code>tags.add(...)</code>), and a function that takes it <code>inout</code>, work on a copy that is checked, then stored.</p>
 <p><code>check(condition, "message", field = "name")</code> in an <code>init</code> block states a rule over several fields. It is checked with the constraints, by the constructor, <code>checked</code> and every decoder. A field that such a rule reads cannot be assigned on its own: <code>copy(...)</code> changes what must change together and checks the rule once.</p>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
 
 value Booking(
     @Length(3..40) pub guest: String,
@@ -731,7 +731,7 @@ name: must match `[a-z0-9_]+`
 handle: must be 3 to 30 lowercase letters, digits or _
 team: length must be at most 4</div></div>
 <p><strong>With a rule of its own.</strong> An annotation declared as <code>Constraint&lt;T&gt;</code> says what a valid <code>T</code> is in <code>isValid</code>, which reads the annotation's arguments by name. <code>message</code> is <code>"is not valid"</code> unless you write one:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation.Constraint
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.validation.Constraint
 
 annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint&lt;Int&gt; {
     comptime fun apply(target: Decl) {
@@ -757,7 +757,7 @@ Err(bottles: must be a multiple of 6; sizes[1]: must be a multiple of 250)</div>
 <li><code>isValid</code> runs every time a value is made or changed, so it uses the value and the arguments only. The compiler refuses one that prints, reads a file or the clock, starts a task or calls C, directly or through the functions it calls.</li>
 </ul>
 <p><strong>On a whole type.</strong> For a rule that several types share, name a trait. The constraint is written on types that implement it, and <code>field</code> says which field it reports against:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation.Constraint
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.validation.Constraint
 
 trait HasPeriod {
     fun start(): Int
@@ -788,10 +788,10 @@ Err(to: must be at least 1 after the start)</div></div>
 </details>
 <h3 id="errors-messages-and-translations">Errors, messages and translations</h3>
 <p>Each <code>Violation</code> says where (<code>path</code>), which rule (<code>code</code>, such as <code>length.min</code>), what it says (<code>message</code>), the constraint's arguments (<code>args</code>) and the value refused as text (<code>rejected</code>). A program tells errors apart by code and shows people the message:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import i18n
-import i18n.Locale
-import json
-import web
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.i18n
+import dovy.i18n.Locale
+import dovy.format.json
+import dovy.web
 
 value SignUp(
     @Length(3..30, message = "between {min} and {max} characters") pub username: String,
@@ -870,8 +870,8 @@ password length.min (not shown)
 </details>
 <h3 id="constraints-for-one-action">Constraints for one action</h3>
 <p>A form may serve to create and to update, with rules that differ by a field. A group names the action, and a constraint with <code>groups</code> is checked only for it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
-import validation
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
+import dovy.validation
 
 const OnCreate: Group = Group("create")
 const OnUpdate: Group = Group("update")
@@ -907,7 +907,7 @@ Err($.id: must be at least 1)</div></div>
 </details>
 <h3 id="constraints-on-functions">Constraints on functions</h3>
 <p>A constraint written on a parameter is checked when the function is called, before its body runs, and one written before the result's type is checked when it returns:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation.ValidationErrors
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.validation.ValidationErrors
 
 fun split(@Positive total: Int, @Range(2..10) people: Int): @NotEmpty List&lt;Int&gt; {
     let part = total / people
@@ -943,9 +943,9 @@ Err(to: must be an email address; names[1]: must not be blank)</div></div>
 </ul>
 <h3 id="rules-that-need-a-database">Rules that need a database</h3>
 <p>That a user name is free, or that a product exists, cannot be read from the value. Such a rule is a <code>Check&lt;T&gt;</code>, a component like any other, with what it needs injected:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import validation
-import validation.{Check, ValidationErrors}
-import web
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.validation
+import dovy.validation.{Check, ValidationErrors}
+import dovy.web
 
 value SignUp(@Length(3..30) pub username: String, @Email pub email: String)
 
@@ -994,9 +994,9 @@ Err(username: is already taken)</div></div>
 </ul>
 <h3 id="the-rules-as-data-and-as-json-schema">The rules as data, and as JSON Schema</h3>
 <p><code>validation.rules&lt;T&gt;()</code> lists what the constraints of a type ask, so that a form can say it before anything is typed. <code>json.schemaOf&lt;T&gt;()</code> writes them as a JSON Schema, which editors and other languages check JSON with:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import json
-import validation
-import validation.Constraint
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.format.json
+import dovy.validation
+import dovy.validation.Constraint
 
 annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint&lt;Int&gt; {
     fun isValid(value: Int): Bool = value % n == 0
@@ -1073,8 +1073,8 @@ codes[]: must match `[A-Z]{3}` (pattern)
 <h3 id="phone-numbers-bank-accounts-and-national-identifiers">Phone numbers, bank accounts and national identifiers</h3>
 <p>What depends on a country changes when the country changes it, so it is in a package of its own, <code>validators</code>, and not in the language:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-validators = { path = "../dovy/packages/validators" }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import validators.{Iban, Phone, PostalCode, VatId}
+validators = "0.5"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.validators.{Iban, Phone, PostalCode, VatId}
 
 value Supplier(
     @Iban pub account: String,
@@ -1149,9 +1149,9 @@ value Supplier(
 </details>
 <h2 id="configuration">Configuration</h2>
 <p><code>config.load&lt;T&gt;()</code> fills a value type from defaults, the files of the active profile (<code>app.toml</code>, <code>app.dev.toml</code>), a <code>.env</code> file, environment variables and command-line options, each overriding the one before. <code>config.explain&lt;T&gt;()</code> says where each setting came from, <code>@Hidden</code> masks secrets, and every problem is reported with its source.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
-import config.{Sources}
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.config
+import dovy.config.{Sources}
+import dovy.fs
 
 value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: String = "5min")
 
@@ -1234,10 +1234,10 @@ error: no setting `pool.max-sise` in the program's configuration types
 help: did you mean `max-size`?</code></pre></div>
 <p><code>dovy config metadata</code> prints every setting with its type, default, documentation, environment variable and option, and <code>dovy config schema</code> writes a JSON Schema for editors without the Dovy plugin.</p>
 <h3 id="feature-flags">Feature flags</h3>
-<p>The <code>flags</code> package (<code>packages/flags</code>) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import config
-import flags
-import flags.{Flag}
+<p>The <code>flags</code> package (<code>src/packages/flags</code>) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.config
+import dovy.flags
+import dovy.flags.{Flag}
 
 enum Feature { NewCheckout, DarkMode }
 
@@ -1365,14 +1365,14 @@ class OrderService(repo: OrderRepository) { ... }</code></pre></div>
 <li><strong>Metrics</strong>: <code>metrics.counter</code>, <code>gauge</code> and <code>histogram</code>, <code>metrics.timed { }</code>, and <code>@Timed</code> on a method; <code>metrics.summary</code> gives quantiles over the last ten minutes, <code>metrics.nativeHistogram</code> needs no bounds, and <code>metrics.info</code> says something by its labels.<details class="more"><summary>Read more</summary>
 <p><code>metrics.render()</code> writes the Prometheus format, and <code>/metrics</code> answers in OpenMetrics or protobuf to a scraper that asks for it. An observation made inside a span keeps that span's trace id as an exemplar, so a point of a Grafana chart opens its trace.</p>
 </details></li>
-<li><strong>Batch jobs</strong>: a program that ends before it is scraped sends its metrics to a Pushgateway with <code>push.push("http://gateway:9091", job = "nightly")</code> (<code>import metrics.push</code>).</li>
+<li><strong>Batch jobs</strong>: a program that ends before it is scraped sends its metrics to a Pushgateway with <code>push.push("http://gateway:9091", job = "nightly")</code> (<code>import dovy.observe.metrics.push</code>).</li>
 <li><strong>Runtime metrics</strong>: <code>metrics.runtime()</code> publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus…<details class="more"><summary>Read more</summary>
 <p>…CPU time and resident memory under Prometheus' standard <code>process_*</code> names, and under <code>dovy_*</code> names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, the time in foreign calls, waits by kind (lock, channel, condition, task) and bytes read and written.</p>
 <p><code>Server(metrics = true)</code> includes them and serves <code>/metrics</code>; <code>tools/monitoring/</code> in the repository holds a Grafana dashboard and Prometheus alert rules for them.</p>
 </details></li>
 </ul>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Router, Response}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.http.{Server, Router, Response}
 
 let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
@@ -1389,10 +1389,10 @@ server.serve(router)</code></pre></div>
 <p>These are not stable in OpenTelemetry yet, so the collector must accept <code>/v1development/profiles</code>.</p>
 </details></li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import log
-import log.{field}
-import metrics
-import trace
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.observe.log
+import dovy.observe.log.{field}
+import dovy.observe.metrics
+import dovy.observe.trace
 
 let orders = log.logger("orders")
 orders.debug("order placed", [field("orderId", 42), field("total", 9.5)])
@@ -1404,11 +1404,11 @@ let total = trace.span("checkout") { s -&gt;
     s.span("charge") { c -&gt; charge(order) }
 }</code></pre></div>
 <p>Levels per logger, lazy messages, JSON lines, the three kinds of metric and a trace continued from a <code>traceparent</code> header, as one program:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import log
-import log.{Level, Format, Record, field}
-import metrics
-import trace
-import sync.{CopyOnWriteList}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.observe.log
+import dovy.observe.log.{Level, Format, Record, field}
+import dovy.observe.metrics
+import dovy.observe.trace
+import dovy.sync.{CopyOnWriteList}
 
 value Failed(pub why: String) : Error {
     pub get message: String = why
@@ -1560,8 +1560,8 @@ true</div></div>
 </details>
 <h2 id="resilience">Resilience</h2>
 <p>The <code>resilience</code> package wraps calls that may fail: <code>retry</code> with back-off for transient errors, <code>withTimeout</code>, a circuit <code>Breaker</code> that opens after repeated failures and half-opens after a delay, a <code>RateLimiter</code> that refuses or waits, and a <code>Bulkhead</code> that limits concurrent calls.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import resilience
-import resilience.{Breaker, RateLimiter}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.resilience
+import dovy.resilience.{Breaker, RateLimiter}
 
 let r = resilience.retry(times = 4, delay = 100ms) { fetchPrices() }   // transient errors are retried
 
@@ -1571,8 +1571,8 @@ let price = breaker.call { fetchPrices() }
 let limiter = RateLimiter(permits = 100, per = 1min)
 let answer = limiter.call { callPartner() }</code></pre></div>
 <p>Every policy at work: a transient error retried and a permanent one not, a time limit, a breaker going open, half-open and closed again, a rate limiter refusing and waiting, and a bulkhead running two calls, queueing one and refusing the next:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import resilience
-import resilience.{ResilienceError, ResilienceErrorKind, Breaker, RateLimiter, Bulkhead}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.resilience
+import dovy.resilience.{ResilienceError, ResilienceErrorKind, Breaker, RateLimiter, Bulkhead}
 
 value Flaky(pub transient: Bool) : Error {
     pub get message: String = if transient { "flaky" } else { "broken" }
@@ -1725,7 +1725,7 @@ true</div></div>
 </details>
 <h2 id="scheduling">Scheduling</h2>
 <p><code>CronExpression.parse("30 9 * * MON-FRI")</code> reads cron expressions, including names, steps and <code>@hourly</code>, and gives their next times across time-zone changes. A <code>Scheduler</code> runs jobs on fibers at a fixed rate, once after a delay, or on a cron expression; failures are counted and logged, and overlapping runs are skipped.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{Scheduler}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.schedule.{Scheduler}
 
 var s = Scheduler()
 s.every(5min, name = "refresh") { refreshRates() }
@@ -1733,11 +1733,11 @@ s.after(10s, name = "warm-up") { warmCaches() }</code></pre></div>
 <p>A <code>Scheduler</code> runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use <a href="../dovy-flow/jobs.html">background jobs</a>: Dovy-Flow, the <code>dovyflow</code> package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.</p>
 <details class="deep"><summary>Read more</summary>
 <p>Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{CronExpression, Scheduler}
-import time.{DateTime, TimeZone, Instant}
-import sync.{Counter, CopyOnWriteList}
-import log
-import log.{Level}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.schedule.{CronExpression, Scheduler}
+import dovy.time.{DateTime, TimeZone, Instant}
+import dovy.sync.{Counter, CopyOnWriteList}
+import dovy.observe.log
+import dovy.observe.log.{Level}
 
 fun nextOf(expression: String, from: String): String {
     let cron = match CronExpression.parse(expression) {
@@ -1856,8 +1856,8 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 5 0 true</div></div>
 </details>
 <h3 id="batch-jobs">Batch jobs</h3>
-<p>The <code>batch</code> package (<code>packages/batch</code>) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import batch
+<p>The <code>batch</code> package (<code>src/packages/batch</code>) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.batch
 
 let job = batch.Job("import-customers", db, params = "2026-12.csv")
     .chunks("load",
@@ -1878,8 +1878,8 @@ for s in job.skipped()? {
 <p><code>read</code> can be <code>batch.lines</code> (a file), <code>batch.rows</code> (a query, by a key that grows), <code>batch.items</code> (a list), or your own function. What <code>write</code> does outside the database, such as calling a service, may happen again after a crash, so make it safe to repeat.</p>
 </details>
 <h3 id="the-outbox-messages-sent-with-a-change">The outbox: messages sent with a change</h3>
-<p>Saving an order and telling another system about it are two steps, and a crash between them loses one. The <code>outbox</code> package (<code>packages/outbox</code>) saves the message in the same transaction, and a relay sends it after:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import outbox
+<p>Saving an order and telling another system about it are two steps, and a crash between them loses one. The <code>outbox</code> package (<code>src/packages/outbox</code>) saves the message in the same transaction, and a relay sends it after:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.outbox
 
 outbox.prepare(db)?                       // once, at start-up
 
@@ -1892,8 +1892,8 @@ db.transaction {
 outbox.Relay(relayDb, send = { m -&gt; broker.send(m.topic, m.key, m.payload) }).run()</code></pre></div>
 <p>A message can arrive twice, after a crash, with the same <code>m.id</code>: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use <a href="../dovy-flow/jobs.html">background jobs</a> instead.</p>
 <h3 id="keys-and-values-in-your-database">Keys and values in your database</h3>
-<p>Sessions, carts and saved answers are often kept in a key-value store beside the database. The <code>kv</code> package (<code>packages/kv</code>) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kv
+<p>Sessions, carts and saved answers are often kept in a key-value store beside the database. The <code>kv</code> package (<code>src/packages/kv</code>) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.kv
 
 @Derive(Json)
 value Cart(pub items: List&lt;String&gt;, pub total: Int)
@@ -1907,10 +1907,10 @@ let cart = carts.get("ada")?              // null when missing or expired</code>
 <p>Each read is a query. For values read many times a second, put a <a href="#caches">cache</a> in front.</p>
 <h3 id="vectors-places-graphs-and-time-series-in-your-database">Vectors, places, graphs and time series in your database</h3>
 <p>Four more packages keep other kinds of data in the database you have, in its transactions and with no extension to install. Each has a <code>prepare(db)</code> to call once at start-up:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import vector
-import geo
-import graph
-import timeseries
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.vector
+import dovy.geo
+import dovy.graph
+import dovy.timeseries
 
 // The notes whose meaning is nearest: exact, by cosine unless you choose.
 let notes = vector.Vectors&lt;Note&gt;(db, "notes", dims = 384)
@@ -1940,7 +1940,7 @@ metrics.dropBefore(Instant.now() - 90.days)?</code></pre></div>
 </ul>
 <h2 id="events">Events</h2>
 <p>A <code>Topic&lt;T&gt;</code> carries events of one type inside a program. <code>publish</code> returns at once and runs each handler on its own fiber, <code>publishAndWait</code> waits for them, a failing handler does not stop the others, and a subscription can be cancelled.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import events.{Topic}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.events.{Topic}
 
 value OrderPlaced(pub orderId: Int, pub total: Int)
 
@@ -1948,8 +1948,8 @@ let placed = Topic&lt;OrderPlaced&gt;()
 placed.subscribe { e -&gt; sendConfirmation(e.orderId) }
 placed.publish(OrderPlaced(1, 30))</code></pre></div>
 <p>Handlers run on fibers of the task scope around <code>publish</code>, so a scope that joins waits for them. The program below cancels a subscription, keeps going past a failing handler, and publishes from eight fibers at once:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import events.{Topic}
-import sync.{Counter, CopyOnWriteList}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.events.{Topic}
+import dovy.sync.{Counter, CopyOnWriteList}
 
 value OrderPlaced(pub orderId: Int, pub total: Int)
 
@@ -2022,16 +2022,16 @@ failed: too big: 70
 80</div></div>
 <h2 id="caches">Caches</h2>
 <p><code>Cache&lt;K, V&gt;(size = …)</code> evicts the least recently used entries past a size and can expire them after a time to live. <code>getOrLoad</code> loads each missing key once, even when many fibers ask at the same time, <code>getOrTry</code> keeps only successful loads, and <code>cache.memoize</code> caches a function.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache
-import cache.{Cache}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.caching
+import dovy.caching.{Cache}
 
 let squares = Cache&lt;Int, Int&gt;(size = 1000)
 let v = squares.getOrLoad(12) { 12 * 12 }
 let slowSquare = cache.memoize(size = 10) { n: Int -&gt; n * n }</code></pre></div>
 <p>Eviction by size, expiry after a time to live, loads kept only when they succeed, statistics, one load for eight fibers asking for the same keys, and a memoized function:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cache
-import cache.{Cache}
-import sync.{Counter}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.caching
+import dovy.caching.{Cache}
+import dovy.sync.{Counter}
 
 value Failed(pub why: String) : Error {
     pub get message: String = why
@@ -2129,7 +2129,7 @@ null 2 1
 <h2 id="time">Time</h2>
 <p>The <code>time</code> package has instants, durations, dates and date-times, time zones from the embedded tz database, and formatting in several locales. Durations have literals: <code>30ms</code>, <code>5s</code>, <code>10min</code>, <code>2h</code>.</p>
 <p>Time zones come from the embedded database, so a program gives the same answer on every machine. Zoned dates and times, a daylight-saving gap and overlap resolved with <code>ambiguous</code>, and exact against calendar arithmetic:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import time.{Instant, Date, Time, DateTime, Period, TimeZone, ZonedDateTime, Ambiguous}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.time.{Instant, Date, Time, DateTime, Period, TimeZone, ZonedDateTime, Ambiguous}
 
 fun main() {
     let paris = TimeZone("Europe/Paris")

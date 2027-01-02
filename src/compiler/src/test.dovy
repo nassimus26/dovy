@@ -1,0 +1,1640 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc test` (chapter 19.12), as `dovy test` (src/compiler-rs/dovy_cli/src/test.rs).
+//
+// The project is built as the test view: its test code sees every
+// declaration of the project, each `test` block is a function, and a
+// generated runner in the root package is where the program starts. The
+// runner runs the selected tests in waves of at most `--jobs` fibers,
+// each in `catchFailure` and `timeout`, and prints one marker line per
+// result, which this file reads back.
+//
+// Not yet: the check of the program alone, without its test code (a
+// program is assumed to check, as in `dovyc build`). Results are read
+// while the tests run, through a pipe from the runner (`os.start`), so
+// `--format teamcity` fills an IDE's tree live.
+
+import driver.{loadUnit, shownOf, workspaceMembers, settleWorkspace, removeTree, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, targetArch, toolchainFor, layoutOf, blankSeparated}
+import fs
+import hir.{testsKept, testFnName, TestDecl}
+import os
+import syntax.{parse, Tree, Kind}
+
+// A marker the runner starts its result lines with.
+internal const MARK: String = "\u{1}"
+
+// What `dovyc test` was asked.
+class TestRequest {
+    internal var filter: String? = null
+    internal var jobs = 0
+    internal var failFast = false
+    internal var offline = false
+    internal var tags: List<String> = []
+    internal var skipTags: List<String> = []
+    internal var coverage = false
+    internal var coverageMin: f64? = null
+    // `--device cuda,metal,cpu`: the devices to run the tests on, once each.
+    internal var devices: String? = null
+    internal var teamcity = false
+    // `--race N` and `--schedule SEED`: the seeds each test runs under.
+    internal var seeds: List<Int> = []
+    // `--doc`: only the examples of the documentation (18.6).
+    internal var doc = false
+    // `--changed`: only the tests the uncommitted changes can affect.
+    internal var changed = false
+    // `--release`: the tests run against the optimized build (19.12).
+    internal var release = false
+    // `--no-run`: the runner is built and its path printed.
+    internal var noRun = false
+    // `--update-goldens`: `toMatchGolden` writes its images (30.12).
+    internal var updateGoldens = false
+    // `--update-snapshots`: `assertSnapshot` writes its files (19.10).
+    internal var updateSnapshots = false
+    // `--watch`: the tests run again at every change (19.12).
+    internal var watch = false
+    // `dovyc bench`: the `bench` blocks run instead of the tests (19.11).
+    internal var bench = false
+    // What it saves and compares with (19.14).
+    internal var against = Against()
+    // An option that is not there yet, which stops the run.
+    internal var later = ""
+    // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
+    internal var group: String? = null
+    internal var package: String? = null
+    // The member this `dovyc` was started for by the `dovyc` testing
+    // the workspace.
+    internal var member: String? = null
+    // The command line, for the `dovyc` started for each member.
+    internal var given: List<String> = []
+    // Passed on to the build.
+    internal var build: List<String> = []
+}
+
+fun testRequest(args: List<String>): Result<TestRequest, String> {
+    let r = TestRequest()
+    r.given = args
+    var race = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        let value = if i + 1 < args.count then args[i + 1] else ""
+        if a == "--fail-fast" {
+            r.failFast = true
+        } else if a == "--offline" {
+            r.offline = true
+        } else if a == "--coverage" {
+            r.coverage = true
+        } else if a == "--release" {
+            r.release = true
+        } else if a == "--changed" {
+            r.changed = true
+        } else if a == "--doc" {
+            r.doc = true
+        } else if a == "--no-run" {
+            r.noRun = true
+        } else if a == "--update-goldens" {
+            r.updateGoldens = true
+        } else if a == "--update-snapshots" {
+            r.updateSnapshots = true
+        } else if a == "--watch" {
+            r.watch = true
+        } else if a == "--race" {
+            // The number of schedules is optional: 20 without one.
+            let n = value.toInt(10)
+            var count = 20
+            if n != null and not value.startsWith("-") {
+                count = if n < 1 then 1 else n
+                i += 1
+            }
+            if r.seeds.count > 0 and not race {
+                return Err("`--race` cannot be used with `--schedule`")
+            }
+            race = true
+            r.seeds = []
+            var seed = 1
+            while seed <= count {
+                r.seeds.add(seed)
+                seed += 1
+            }
+        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--member" or a == "--device" {
+            if i + 1 >= args.count {
+                return Err("`$a` needs a value")
+            }
+            if a == "--device" {
+                r.devices = value
+            } else if a == "--member" {
+                r.member = value
+            } else if a == "--jobs" {
+                r.jobs = value.toInt(10) ?? return Err("`--jobs` takes a number, not `$value`")
+            } else if a == "--group" {
+                r.group = value
+            } else if a == "-p" or a == "--package" {
+                r.package = value
+            } else if a == "--tag" {
+                r.tags.add(value)
+            } else if a == "--skip-tag" {
+                r.skipTags.add(value)
+            } else if a == "--coverage-min" {
+                r.coverageMin = value.toFloat() ?? return Err("`--coverage-min` takes a percentage, not `$value`")
+            } else if a == "--format" {
+                if value != "human" and value != "teamcity" {
+                    return Err("`--format` is `human` or `teamcity`, not `$value`")
+                }
+                r.teamcity = value == "teamcity"
+            } else if a == "--schedule" {
+                if race {
+                    return Err("`--race` cannot be used with `--schedule`")
+                }
+                r.seeds = [value.toInt(10) ?? return Err("`--schedule` takes a seed, not `$value`")]
+            } else {
+                r.build.add(a)
+                r.build.add(value)
+            }
+            i += 1
+        } else if a.startsWith("-") {
+            return Err("unknown option `$a`")
+        } else if r.filter == null {
+            r.filter = a
+        } else {
+            return Err("one filter at a time: `$a`")
+        }
+        i += 1
+    }
+    if r.watch and r.noRun {
+        return Err("`--watch` cannot be used with `--no-run`")
+    }
+    if r.devices != null {
+        for (given, name) in [(r.noRun, "--no-run"), (r.watch, "--watch"), (r.doc, "--doc"), (r.coverage, "--coverage"), (r.coverageMin != null, "--coverage-min")] {
+            if given {
+                return Err("`--device` cannot be used with `$name`")
+            }
+        }
+    }
+    return Ok(r)
+}
+
+// `dovyc bench` (19.11): the project's `bench` blocks, built in release
+// mode (`--dev` for a quick check) and run one after the other, so that
+// none measures another's work; each `measure` in them reports its times
+// and allocations, printed as a table by benchmark.
+internal fun benchCommand(args: List<String>): Int {
+    var rest: List<String> = []
+    var dev = false
+    let against = Against()
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        if a == "--dev" {
+            dev = true
+        } else if a == "--check" {
+            against.check = true
+        } else if a == "--save" or a == "--compare" or a == "--regress" {
+            if i + 1 >= args.count {
+                printError("error: `$a` needs a value")
+                return 2
+            }
+            i += 1
+            if a == "--save" {
+                against.save = args[i]
+            } else if a == "--compare" {
+                against.compare = args[i]
+            } else {
+                against.regress = args[i]
+            }
+        } else {
+            rest.add(a)
+        }
+        i += 1
+    }
+    let request = match testRequest(rest) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    request.bench = true
+    request.against = against
+    request.jobs = 1
+    request.release = not dev
+    match runTests(request, ".") {
+        Ok(status) -> return status
+        Err(e)     -> {
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+internal fun testCommand(args: List<String>): Int {
+    let request = match testRequest(args) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    // One member, for the `dovyc` testing the workspace.
+    let alone = request.member
+    if alone != null {
+        return memberTests(request, alone)
+    }
+    if request.watch {
+        return watchedTests(request)
+    }
+    return testsOnce(request)
+}
+
+// What the build is asked for the tests of the project in `dir`.
+fun testBuild(args: TestRequest, dir: String): Result<BuildRequest, String> {
+    var buildArgs = ["build", dir, "-o", "-"]
+    for a in args.build {
+        buildArgs.add(a)
+    }
+    let request = buildRequest(buildArgs)?
+    request.release = args.release
+    return Ok(request)
+}
+
+// What `--watch` compares: each watched file of the project, or of each
+// member of the workspace the run covers, with its contents; or why they
+// cannot be read.
+fun testsSeen(args: TestRequest): List<String> {
+    var dirs = ["."]
+    match workspaceMembers(".", args.group, args.package) {
+        Ok(members) -> {
+            if members != null {
+                dirs = members
+            }
+        }
+        Err(e)      -> return ["", e]
+    }
+    var all: List<String> = []
+    for dir in dirs {
+        match testBuild(args, dir) {
+            Ok(request) -> {
+                for part in watchSeen(request, true).files {
+                    all.add(part)
+                }
+            }
+            Err(e)      -> {
+                all.add("")
+                all.add(e)
+            }
+        }
+    }
+    return all
+}
+
+// `dovyc test --watch` (19.12): the tests run, and run again whenever a
+// file of what they are built from changes (`watched` of
+// src/compiler-rs/dovy_cli/src/test.rs). A change made while the tests run is seen
+// when they end: what is compared is what was on disk before the run.
+fun watchedTests(request: TestRequest): Int {
+    var last: List<String>? = null
+    while true {
+        let now = testsSeen(request)
+        if last == null or last != now {
+            if last != null {
+                printError("[tests] change seen, running")
+            }
+            let passed = testsOnce(request) == 0
+            printError("[tests] ${if passed then "passed" else "failed"}; waiting for a change")
+            last = now
+        }
+        __sleepFor(250ms)
+    }
+    return 0
+}
+
+// One run of the tests, and its status.
+fun testsOnce(request: TestRequest): Int {
+    match testSelected(request) {
+        Ok(status) -> return status
+        Err(e)     -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+// Whether `path` is `root` or under it.
+// Whichever separators the two are written with: `fs.join` gives `/`, and
+// the files of a project have `\` on Windows.
+internal fun isUnder(path: String, root: String): Bool {
+    if not WINDOWS {
+        return path == root or path.startsWith(root + "/")
+    }
+    let p = path.replace("\\", "/")
+    let r = root.replace("\\", "/")
+    return p == r or p.startsWith(r + "/")
+}
+
+fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
+    if f.testCode {
+        return true
+    }
+    // The file's name without its directory and its extension.
+    var from = 0
+    var dot = -1
+    var i = 0
+    while i < f.path.byteCount {
+        let b = f.path.__byte(i)
+        if b == 0x2F or b == 0x5C {
+            from = i + 1
+            dot = -1
+        } else if b == 0x2E and i > from {
+            dot = i
+        }
+        i += 1
+    }
+    let stem = f.path.__slice(from, if dot > 0 then dot else f.path.byteCount)
+    return stem.endsWith("_test") or (unit.root != "" and (isUnder(f.path, fs.join(unit.root, "tests")) or isUnder(f.path, fs.join(unit.root, "benches"))))
+}
+
+// `dovyc test` in the project around the current directory, or in the
+// members of the workspace that `--group` or `-p` select, or that a
+// workspace without a package of its own has (`run` of
+// src/compiler-rs/dovy_cli/src/test.rs).
+fun testSelected(args: TestRequest): Result<Int, String> {
+    let members = workspaceMembers(".", args.group, args.package)? ?? return runTests(args, ".")
+    // Several members are built at once and tested one after the other
+    // (12.6); `--jobs 1` asks for nothing at once.
+    let atOnce = if args.jobs == 1 then 1 else memberJobs(-1, members.count)
+    if atOnce > 1 {
+        settleWorkspace(members, fetching(args.offline))
+        // The tests of two members may want the same port, file or
+        // database, and `@Serial` (19.1) orders only the tests of one
+        // program: each member runs its tests when the members before it
+        // are done, as it does one member at a time.
+        let turns = fs.join(os.tempDir(), "dovy-test-turns-${__monotonicNanos()}")
+        let alive = giveTurns(turns)?
+        let ok = membersEach(members, atOnce, args.given, "Testing", turns)
+        alive.close()
+        removeTree(turns)
+        return Ok(if ok? then 0 else 1)
+    }
+    var status = 0
+    for m in members {
+        printError("Testing $m")
+        let s = memberTests(args, m)
+        if s != 0 {
+            status = s
+        }
+    }
+    return Ok(status)
+}
+
+// The tests of one member of a workspace: how they ended, with what
+// stopped them reported under the member's name.
+fun memberTests(args: TestRequest, m: String): Int {
+    match runTests(args, m) {
+        Ok(s)  -> return s
+        Err(e) -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $m: $e")
+            }
+            return 1
+        }
+    }
+}
+
+// The program, with its arguments, that runs what is built for the
+// unit's target (19.12): `DOVY_TEST_RUNNER`, then `[target.NAME] runner`
+// of the manifest, then an emulator known for the pair of machines and
+// found on the `PATH`. Empty when this machine runs it itself.
+fun runnerProgram(unit: BuildUnit): Result<List<String>, String> {
+    let name = targetName(unit.target)
+    let host = targetName(os.target())
+    let given = os.env("DOVY_TEST_RUNNER") ?? ""
+    if not blankSeparated(given).isEmpty {
+        return Ok(blankSeparated(given))
+    }
+    for r in unit.runners {
+        if r.0 == name {
+            return Ok(r.1)
+        }
+    }
+    let known = knownRunners(host, name) ?? return Ok([])
+    for words in known {
+        if onPath(words[0]) {
+            return Ok(words)
+        }
+    }
+    var tried: List<String> = []
+    for words in known {
+        if tried.isEmpty or tried[tried.count - 1] != words[0] {
+            tried.add(words[0])
+        }
+    }
+    let missing = if tried.isEmpty then "" else " (${tried.join(" or ")} is not installed)"
+    return Err("the tests built for $name do not run on this machine ($host), and no program that runs them was found$missing; name one in dovy.toml, `[target.$name]` then `runner = \"...\"`, or build them without running: `--no-run`")
+}
+
+// The emulators that run programs of `target` on `host`, best first,
+// each with its arguments: null when `host` runs them itself (the same
+// system and processor), an empty list when nothing known does.
+internal fun knownRunners(host: String, target: String): List<List<String>>? {
+    let h = host.split("-")
+    let t = target.split("-")
+    let hostOs = h[0]
+    let hostArch = if h.count > 1 then h[1] else ""
+    let targetSystem = t[0]
+    let arch = if t.count > 1 then t[1] else ""
+    if targetSystem == hostOs and arch == hostArch {
+        return null
+    }
+    // Rosetta runs Intel programs on Apple silicon.
+    if targetSystem == "macos" and hostOs == "macos" and hostArch == "arm64" {
+        return null
+    }
+    // A module for WASI: a host that sees the working directory.
+    if target == "wasm32-wasi" {
+        return [["wasmtime", "run", "--dir=."], ["wasmer", "run", "--dir=."]]
+    }
+    if targetSystem == "windows" and hostOs != "windows" and arch == hostArch {
+        return [["wine64"], ["wine"]]
+    }
+    if targetSystem == "linux" and hostOs == "linux" {
+        let cpu = if arch == "arm64" then "aarch64" else "x86_64"
+        // The C library of the other processor, which qemu is pointed at.
+        let root = "/usr/$cpu-linux-gnu"
+        var known: List<List<String>> = []
+        for q in ["qemu-$cpu", "qemu-$cpu-static"] {
+            known.add(if fs.isDirectory(root) then [q, "-L", root] else [q])
+        }
+        return known
+    }
+    return []
+}
+
+// `dovyc test` in the project around `dir`.
+fun runTests(args: TestRequest, dir: String): Result<Int, String> {
+    if args.later != "" {
+        return Err(args.later)
+    }
+    let request = testBuild(args, dir)?
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    let times = Timings()
+    if request.target != "" {
+        toolchainFor(request.target)?
+    }
+    let how = fetching(request.offline, request.target)
+    how.profile = "dev"
+    let unit = loadUnit(dir, request.std, true, how)?
+    times.mark("load")
+    if unit.root == "" {
+        return Err("`dovy test` runs in a project")
+    }
+    // What runs the tests of another target, found before anything is built.
+    let cross = unit.target != os.target()
+    let through = if args.noRun or not cross then [] else runnerProgram(unit)?
+    let root = unit.root
+    let before = if args.bench { args.against.ready(root)? } else { null }
+    // The examples in the documentation of the project's own files are
+    // tests too (18.6): one generated file for each file that has some,
+    // with the name and the path of its source, so that a failure and an
+    // editor's test tree point there.
+    let sourceCount = unit.files.count
+    var at = 0
+    while at < sourceCount {
+        let f = unit.files[at]
+        let own = not f.generated and isUnder(f.path, root) and (at >= unit.fileScope.count or unit.fileScope[at] == 0)
+        let made = if own then docExamples(f.text) else null
+        if made != null {
+            let examples = SourceFile(f.path, made, f.package)
+            examples.display = f.display
+            examples.generated = true
+            examples.testCode = true
+            unit.files.add(examples)
+            if unit.fileScope.count > 0 {
+                unit.fileScope.add(0)
+            }
+        }
+        at += 1
+    }
+    var testFiles: List<Bool> = []
+    var trees: List<Tree> = []
+    for f in unit.files {
+        testFiles.add(isTestCode(unit, f))
+        trees.add(parse(f.text))
+    }
+    // What `@When` reads: the target, the features and the profile of
+    // this build, with tests.
+    let viewed = layoutOf(unit)
+    viewed.features = unit.features
+    if unit.target != os.target() {
+        viewed.targetOs = targetOs(unit.target)
+        viewed.targetArch = targetArch(unit.target)
+    }
+    viewed.release = request.release
+    viewed.tests = true
+    let tests = testsKept(trees, viewed)
+    let jobs = if args.jobs > 0 then args.jobs else if os.cpuCount() > 0 then os.cpuCount() else 4
+    var affected: List<Bool>? = null
+    if args.changed {
+        let c = changedTests(unit)?
+        printError(c.note)
+        affected = c.affected
+    }
+    var selected = selectTests(tests, unit, args, affected)
+    if args.doc {
+        var kept: List<Int> = []
+        for k in selected {
+            if tests[k].file >= sourceCount {
+                kept.add(k)
+            }
+        }
+        selected = kept
+    }
+    var ignored: List<Int> = []
+    var toRun: List<Int> = []
+    var i = 0
+    for k in selected {
+        if tests[k].ignore != null and (args.filter ?? "\u{0}") != tests[k].name {
+            ignored.add(k)
+        } else {
+            toRun.add(k)
+        }
+    }
+
+    // The program alone: test code must not be needed to compile it.
+    let allFiles = unit.files
+    let allScopes = unit.fileScope
+    var keepFiles: List<SourceFile> = []
+    var keepScopes: List<Int> = []
+    i = 0
+    while i < allFiles.count {
+        if not testFiles[i] {
+            keepFiles.add(allFiles[i])
+            if i < allScopes.count {
+                keepScopes.add(allScopes[i])
+            }
+        }
+        i += 1
+    }
+    unit.files = keepFiles
+    unit.fileScope = keepScopes
+    let alone = checkProgram(request, unit)
+    unit.files = allFiles
+    unit.fileScope = allScopes
+    alone?
+    times.mark("check the program")
+
+    // The files measured: the project's own, outside its tests.
+    var own: List<Int> = []
+    i = 0
+    while i < unit.files.count {
+        if not testFiles[i] and not unit.files[i].generated and isUnder(unit.files[i].path, root) {
+            own.add(i)
+        }
+        i += 1
+    }
+    let coverage = args.coverage or args.coverageMin != null
+
+    // The directory and the name of each file, when a test compares with
+    // snapshots (19.10).
+    var places: List<(String, String)> = []
+    if unit.files.any({ f -> f.text.contains("assertSnapshot") or f.text.contains("assertExpands") }) {
+        for f in unit.files {
+            places.add(placeOf(f.path, root))
+        }
+    }
+
+    // The test view, with the runner.
+    let runner = SourceFile(fs.join(root, "<test runner>"), runnerSource(tests, toRun, jobs, args.failFast, args.seeds, args.bench, places, unit.compared, unit.testTimeout), if unit.files.count > 0 then unit.files[0].package else "")
+    runner.display = "<test runner>"
+    runner.generated = true
+    unit.files.add(runner)
+    if unit.fileScope.count > 0 {
+        unit.fileScope.add(0)
+    }
+    let view = TestBuild(unit.files.count - 1)
+    if coverage {
+        for f in unit.files {
+            view.cover.add(false)
+        }
+        for o in own {
+            view.cover[o] = true
+        }
+    }
+    // Another target's runner, objects and reports have a directory of
+    // their own, `target/test/NAME`.
+    var outDir = fs.join(fs.join(root, "target"), "test")
+    if cross {
+        outDir = fs.join(outDir, targetName(unit.target))
+    }
+    let _ = fs.createDir(outDir, parents = true)
+    // The optimized runner and its objects go beside the dev ones; the
+    // reports stay in `target/test`.
+    let buildDir = if args.release then fs.join(outDir, "release") else outDir
+    let _ = fs.createDir(buildDir, parents = true)
+    let exe = fs.join(buildDir, "${unit.name}_test${if targetOs(unit.target) == "windows" then ".exe" else if unit.target.startsWith("wasm32") then ".wasm" else ""}")
+    request.output = exe
+    buildUnit(request, unit, view, times)?
+    if args.noRun {
+        printError("Built $exe")
+        return Ok(0)
+    }
+
+    if not awaitTurn() {
+        return Err("")
+    }
+    // One run, on the device named or on the one the program chooses.
+    let runOn = { device: String? ->
+        let tree = if args.teamcity then TeamCity(unit, tests) else null
+        if tree != null {
+            tree.start(toRun, ignored)
+        }
+        let started = __monotonicNanos()
+        let keysFile = fs.join(outDir, "coverage.keys")
+        // What a process covered, the first of the run and those after it.
+        let keysOf = { turn: Int -> if turn == 0 then keysFile else "$keysFile$turn" }
+        var env: Map<String, String?> = [:]
+        if args.updateGoldens {
+            env["DOVY_UPDATE_GOLDENS"] = "1"
+        }
+        if args.updateSnapshots {
+            env["DOVY_UPDATE_SNAPSHOTS"] = "1"
+        }
+        if device != null {
+            env["DOVY_DEVICE"] = device
+            // Each kernel variant is compared with the portable kernel.
+            if os.env("DOVY_COMPARE_VARIANTS") == null {
+                env["DOVY_COMPARE_VARIANTS"] = "0.001"
+            }
+        }
+        // The runner's results come through a pipe, read as the tests end so
+        // a test tree fills in live; what the tests write to standard error
+        // goes straight through.
+        var started0 = exe
+        var arguments: List<String> = []
+        if not through.isEmpty {
+            started0 = through[0]
+            arguments = through.drop(1)
+            arguments.add(exe)
+        }
+        let runs = started0
+        let argv = arguments
+        let given = env
+        var limits: List<Int> = []
+        for t in tests {
+            limits.add(if t.timeout >= 0 then t.timeout else unit.testTimeout)
+        }
+        let watched = TestRun(limits, unit.testGrace, through.isEmpty, not args.failFast, { text ->
+            if tree != null {
+                tree.line(text)
+            }
+        })
+        watched.run(toRun, { turn, done ->
+            var env = given
+            let _ = fs.remove(keysOf(turn))
+            if coverage {
+                env["DOVY_COVERAGE_OUT"] = keysOf(turn)
+            }
+            if through.isEmpty {
+                env[QUIT_ENDS] = "1"
+            }
+            env[TESTS_DONE] = done
+            match os.start(runs, argv, dir = root, env = env, stdin = os.Stdio.Null, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
+                Ok(p)  -> Ok(p)
+                Err(e) -> Err(if through.isEmpty then "cannot run $exe: ${e.message}" else "cannot run ${through[0]}, which runs the tests built for another target: ${e.message}")
+            }
+        })?
+        let elapsed = f64(__monotonicNanos() - started) / 1000000000.0
+        let stdout = watched.stdout.build()
+        let results = readResults(stdout)
+        if tree != null {
+            tree.finish(toRun, results)
+        }
+
+        var failed: List<Outcome> = []
+        var passed = 0
+        var reported: Set<Int> = []
+        for r in results {
+            reported.add(r.k)
+            if r.passed {
+                passed += 1
+            } else {
+                failed.add(r)
+            }
+        }
+        var notRun: List<Int> = []
+        for k in toRun {
+            if not reported.contains(k) {
+                notRun.add(k)
+            }
+        }
+        // A runner that ends well without running every test did not run
+        // them: another target's runner program that is not one, for example.
+        let unfinished = notRun.count > 0 and (failed.count == 0 or not args.failFast)
+        // A process ended for a test that did not stop is that test's failure.
+        let status = watched.status
+        let well = status == null or status == 0
+        let crashed = (not well and not args.failFast) or (not well and failed.count == 0) or unfinished
+
+        let other = testOutput(stdout)
+        for r in failed {
+            let t = tests[r.k]
+            printError("\nFAIL test \"${t.name}\" (${shown(unit.files[t.file])}, ${r.ms} ms)")
+            for line in r.message.lines() {
+                printError("  $line")
+            }
+        }
+        // `DOVY_TEST_SLOWEST=n`: the n slowest tests, to see where the time
+        // of a run goes on a slow machine.
+        let slowest = (os.env("DOVY_TEST_SLOWEST") ?? "").toInt(10)
+        if slowest != null {
+            let byTime = results.sortedWith({ a, b -> b.ms - a.ms })
+            var n = 0
+            while n < slowest and n < byTime.count {
+                let t = tests[byTime[n].k]
+                printError("slow: ${byTime[n].ms} ms  \"${t.name}\" (${shown(unit.files[t.file])})")
+                n += 1
+            }
+        }
+        if (failed.count > 0 or crashed) and other.trim() != "" {
+            printError("\noutput of the tests:\n$other")
+        }
+        if crashed and notRun.count > 0 {
+            var names: List<String> = []
+            for k in notRun {
+                names.add("\"${tests[k].name}\"")
+            }
+            printError("\nthe test runner stopped (${if status != null then statusOf(status) else "it was ended"}) before finishing: ${names.join(", ")}")
+        }
+        var checked = true
+        if args.bench {
+            let (tables, saved) = benchTable(stdout, tests, unit)
+            let (changes, passes) = args.against.finish(root, before, saved)?
+            checked = passes
+            let table = tables + changes
+            if table != "" {
+                print(table.__slice(0, table.byteCount - 1))
+            }
+        }
+        // Tests and benchmarks are counted apart: the others are not filtered out.
+        var kind = 0
+        for t in tests {
+            if t.bench == args.bench {
+                kind += 1
+            }
+        }
+        let skipped = kind - selected.count
+        var summary = "$passed passed, ${failed.count} failed"
+        if ignored.count > 0 {
+            summary = summary + ", ${ignored.count} ignored"
+        }
+        if skipped > 0 {
+            summary = summary + ", $skipped filtered out"
+        }
+        if args.failFast and notRun.count > 0 and not crashed {
+            summary = summary + ", ${notRun.count} not run after the first failure"
+        }
+        var ok = failed.count == 0 and not crashed
+        let what = if args.bench then "bench" else "test"
+        printError("\n$what result: ${if ok then "ok" else "FAILED"}. $summary; ${elapsed:.2} s")
+
+        ok = ok and checked
+        let report = if device == null then "junit.xml" else "junit-${device.replace(":", "-").replace("/", "-")}.xml"
+        let _ = fs.writeText(fs.join(outDir, report), junit(unit, tests, results, ignored, elapsed))
+        if coverage {
+            var keys = ""
+            for turn in 0..<watched.turns {
+                keys = keys + (fs.readText(keysOf(turn)).ok() ?? "")
+            }
+            var seen: List<Set<Int>> = []
+            for o in own {
+                seen.add([])
+            }
+            for line in keys.lines() {
+                let key = line.trim().toInt(10) ?? continue
+                let file = key >> 32
+                let at = own.indexOf(file) ?? continue
+                var lines = seen[at]
+                lines.add(key & 0xFFFFFFFF)
+                seen[at] = lines
+            }
+            var names: List<String> = []
+            var texts: List<String> = []
+            for o in own {
+                names.add(shown(unit.files[o]))
+                texts.add(unit.files[o].text)
+            }
+            let c = measureCoverage(names, texts, seen)
+            printError("\n" + c.text.__slice(0, c.text.byteCount - 1))
+            let _ = fs.writeText(fs.join(outDir, "lcov.info"), c.lcov)
+            let min = args.coverageMin
+            if min != null and c.percent < min {
+                printError("coverage ${c.percent:.1}% is below the minimum of $min%")
+                ok = false
+            }
+        }
+        let result: Result<Bool, String> = Ok(ok)
+        result
+    }
+    let devices = args.devices ?? return Ok(if runOn(null)? then 0 else 1)
+    var ran = 0
+    var ok = true
+    for part in devices.split(",") {
+        let device = part.trim()
+        if device == "" {
+            continue
+        }
+        let why = deviceMissing(device)?
+        if why != null {
+            printError("\nskipped on $device: $why")
+            continue
+        }
+        printError("\non $device:")
+        ran += 1
+        ok = runOn(device)? and ok
+    }
+    if ran == 0 {
+        printError("\ntest result: FAILED. No device of `--device $devices` is on this machine: no test ran")
+    }
+    return Ok(if ok and ran > 0 then 0 else 1)
+}
+
+// Why this machine has no device `name`, a backend or one of its GPUs
+// (`cuda:1`), as far as its driver's library says; the program tells the
+// rest when it opens it. `null` when it has one.
+fun deviceMissing(name: String): Result<String?, String> {
+    let named = { key: String, files: List<String> ->
+        let file = os.env(key) ?? ""
+        if file != "" then driverLoads(file) else files.any { driverLoads(it) }
+    }
+    return match name.split(":")[0] {
+        "cpu"    -> Ok(null)
+        "metal"  -> Ok(if hasMetal() or (os.env("DOVY_METAL_LIBRARY") ?? "") != "" then null else "it needs a Mac with Apple silicon")
+        "cuda"   -> Ok(if named("DOVY_CUDA_LIBRARY", ["libcuda.so.1", "libcuda.so"]) then null else "libcuda, the CUDA driver, is not installed")
+        "rocm"   -> Ok(if named("DOVY_HIP_LIBRARY", ["libamdhip64.so.6", "libamdhip64.so"]) then null else "libamdhip64, ROCm's HIP, is not installed")
+        "vulkan" -> Ok(if driverLoads("libvulkan.so.1") or driverLoads("libvulkan.so") then null else "libvulkan, the Vulkan loader, is not installed")
+        else     -> Err("`--device` takes `cuda`, `rocm`, `metal`, `vulkan` and `cpu`, not `$name`")
+    }
+}
+
+@When(os == "macos" and arch == "arm64")
+fun hasMetal(): Bool = true
+@When(not (os == "macos" and arch == "arm64"))
+fun hasMetal(): Bool = false
+
+@When(os != "windows")
+@Foreign("dlopen")
+unsafe fun openDriver(path: c.Str?, flags: c.Int): Ptr<u8>?
+// Whether the library `file` loads here.
+@When(os != "windows")
+fun driverLoads(file: String): Bool = unsafe { openDriver(file.toC(), 2) } != null
+// The `gpu` package opens these drivers on Linux and macOS only.
+@When(os == "windows")
+fun driverLoads(_file: String): Bool = false
+
+// How messages name a file.
+fun shown(f: SourceFile): String = shownOf(f)
+
+// How a program ended, as Rust's `ExitStatus` shows it.
+fun statusOf(status: Int): String {
+    if status >= 0 {
+        return "exit status: $status"
+    }
+    let signal = -status
+    let name = match signal {
+        4    -> " (SIGILL)"
+        6    -> " (SIGABRT)"
+        7    -> " (SIGBUS)"
+        8    -> " (SIGFPE)"
+        9    -> " (SIGKILL)"
+        11   -> " (SIGSEGV)"
+        13   -> " (SIGPIPE)"
+        15   -> " (SIGTERM)"
+        else -> ""
+    }
+    return "signal: $signal$name"
+}
+
+// The tests a run selects, by filter and tag, in order.
+fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest, affected: List<Bool>?): List<Int> {
+    let filter = args.filter
+    var anyExact = false
+    for t in tests {
+        if filter != null and t.name == filter {
+            anyExact = true
+        }
+    }
+    var out: List<Int> = []
+    var k = 0
+    while k < tests.count {
+        let t = tests[k]
+        k += 1
+        if t.table or t.bench != args.bench {
+            continue
+        }
+        if affected != null and not affected[t.file] {
+            continue
+        }
+        let package = unit.files[t.file].package
+        var byName = true
+        if filter != null {
+            byName = if anyExact then t.name == filter else t.name.contains(filter) or package.contains(filter)
+        }
+        var tagged = args.tags.count == 0
+        var left = false
+        for g in t.tags {
+            if args.tags.contains(g) {
+                tagged = true
+            }
+            if args.skipTags.contains(g) {
+                left = true
+            }
+        }
+        if byName and tagged and not left {
+            out.add(k - 1)
+        }
+    }
+    return out
+}
+
+// What every runner starts with: `__describe` turns a test's `Err` into
+// text; `__run` times a test, catches its failure and applies its time
+// limit; `__scheduled` runs it as a deterministic simulation under each
+// schedule in turn (19.9) and gives the first that fails, with its seed.
+const RUNNER_HEAD: String = r"""fun __describe(e: any Error): String {
+    var text = "error: ${e.message}"
+    var next = e.cause
+    while true {
+        let c = next ?? break
+        text = text + "\n  caused by: ${c.message}"
+        next = c.cause
+    }
+    return text
+}
+
+// The tests that an earlier process of this run has the results of.
+lazy let __done: List<String> = (__envVar("DOVY_TEST_DONE") ?? "").split(" ")
+
+fun __run(k: Int, limit: Int, body: () -> String): Bool {
+    if __done.contains("$k") {
+        return true
+    }
+    if __watched {
+        print("\u{1}begin $k")
+    }
+    let start = nowNanos()
+    let caught = catchFailure { __withTestFakes { timeout(Duration(limit)) { body() } } }
+    let nanos = nowNanos().wrappingSub(start)
+    let ms = nanos / 1000000
+    var text = ""
+    match caught {
+        Ok(r) -> {
+            text = r ?? "timed out after ${limit / 1000000} ms"
+        }
+        Err(f) -> {
+            text = "failure: ${f.message}\n${f.trace}"
+        }
+    }
+    // Past its limit a test has failed, even one that then ended well.
+    if text == "" and nanos >= limit and __watched {
+        text = "timed out after ${limit / 1000000} ms: it ended after $ms ms"
+    }
+    if text == "" {
+        print("\u{1}pass $k $ms")
+        return true
+    }
+    print("\u{1}fail $k $ms\n$text\n\u{1}end")
+    return false
+}
+
+// Runs a test as a deterministic simulation under each schedule in turn
+// (19.9): the first that fails, with its seed. Each schedule is the test
+// run anew, so each has its own fakes: what `test.http`, `test.env`, the
+// test's disk and its clock kept under one schedule is not there under
+// the next.
+fun __scheduled(seeds: List<Int>, body: () -> String): String {
+    for seed in seeds {
+        let text = deterministic<String>(seed = seed, explore = true) {
+            let caught = catchFailure { __withTestFakes { body() } }
+            match caught {
+                Ok(r) -> r
+                Err(f) -> "failure: ${f.message}\n${f.trace}"
+            }
+        }
+        if text != "" {
+            return "$text\nunder schedule $seed: `dovy test --schedule $seed` replays it"
+        }
+    }
+    return ""
+}
+"""
+
+// The directory of a test's file from the project's, with `/`, and the
+// file's name without its extension.
+fun placeOf(path: String, root: String): (String, String) {
+    let near = (if isUnder(path, root) then path.__slice(root.byteCount + 1, path.byteCount) else path).replace("\\", "/")
+    let parts = near.split("/")
+    let dir = if parts.count > 1 then parts.take(parts.count - 1).join("/") else "."
+    let name = parts[parts.count - 1].split(".")
+    return (dir, if name.count > 1 and name[0] != "" then name.take(name.count - 1).join(".") else name.join("."))
+}
+
+// `text` as a string of the runner's source.
+fun quotedText(text: String): String = "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$").replace("\n", "\\n")}\""
+
+// The runner's source: `__outcome_K` for each test, and `__main`, which
+// starts the tests in waves.
+fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: Bool, seeds: List<Int>, bench: Bool, places: List<(String, String)>, compared: String, timeout: Int): String {
+    let s = StringBuilder()
+    // A benchmark's `measure` reports to the runner (`perf.reportTo`).
+    if bench {
+        s.append("import perf\n\n")
+    }
+    s.append(RUNNER_HEAD)
+    // Benchmarks take the time they take: only tests are watched.
+    s.append("\nconst __watched: Bool = ${not bench}\n")
+    for k in toRun {
+        var call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
+        if tests[k].file < places.count {
+            let (dir, stem) = places[tests[k].file]
+            call = "__snapshotTest(${quotedText(dir)}, ${quotedText(stem)}, ${quotedText(tests[k].name)}, { $call })"
+        }
+        if compared != "" {
+            call = "__comparedAs($compared, { $call })"
+        }
+        s.append("\nfun __outcome_$k(): String {\n    match $call {\n        Ok(_) -> return \"\"\n        Err(e) -> return __describe(e) + __errorTrace()\n    }\n}\n")
+    }
+    // Waves: parallel tests in groups of `jobs`, then each `@Serial` one
+    // alone.
+    var waves: List<List<Int>> = []
+    var wave: List<Int> = []
+    for k in toRun {
+        if not tests[k].serial {
+            wave.add(k)
+            if wave.count == jobs {
+                waves.add(wave)
+                wave = []
+            }
+        }
+    }
+    if wave.count > 0 {
+        waves.add(wave)
+    }
+    for k in toRun {
+        if tests[k].serial {
+            waves.add([k])
+        }
+    }
+    s.append("\nfun __main() {\n    var ok = true\n")
+    if bench {
+        s.append("    perf.reportTo(true)\n")
+    }
+    var w = 0
+    while w < waves.count {
+        if w > 0 and failFast {
+            s.append("    if not ok {\n        return\n    }\n")
+        }
+        for k in waves[w] {
+            let limit = if tests[k].timeout >= 0 then tests[k].timeout else timeout
+            if bench {
+                s.append("    print(\"\\u{1}bench $k\")\n")
+            }
+            if seeds.count == 0 {
+                s.append("    let t$k = async { __run($k, $limit, { __outcome_$k() }) }\n")
+            } else {
+                var list: List<String> = []
+                for seed in seeds {
+                    list.add("$seed")
+                }
+                s.append("    let t$k = async { __run($k, $limit, { __scheduled([${list.join(", ")}], { __outcome_$k() }) }) }\n")
+            }
+        }
+        for k in waves[w] {
+            s.append("    if not await t$k {\n        ok = false\n    }\n")
+        }
+        w += 1
+    }
+    s.append("}\n")
+    return s.build()
+}
+
+// The results of `dovyc bench`, from the runner's `\x01bench K` lines and
+// the `\x01measure` lines each `measure` prints after them: one table per
+// benchmark, a row per `measure`; and the lines `--save` keeps.
+fun benchTable(stdout: String, tests: List<TestDecl>, unit: BuildUnit): (String, String) {
+    let out = StringBuilder()
+    let saved = StringBuilder()
+    var rows: List<List<String>> = []
+    var current = -1
+    for line in stdout.lines() {
+        if line.startsWith(MARK + "bench ") {
+            flushBench(out, current, rows, tests, unit)
+            rows = []
+            let k = line.__slice(7, line.byteCount).trim().toInt(10) ?? -1
+            current = if k >= 0 and k < tests.count then k else -1
+        } else if line.startsWith(MARK + "measure\t") {
+            let f = line.__slice(9, line.byteCount).split("\t")
+            if f.count < 8 {
+                continue
+            }
+            let label = if f[0] == "" then "#${rows.count + 1}" else f[0]
+            if current >= 0 {
+                let t = tests[current]
+                saved.append(resultLine(shown(unit.files[t.file]), t.name, label, f.drop(1)))
+            }
+            rows.add([label, f[1], durationText(f[2]), durationText(f[3]), durationText(f[4]), durationText(f[5]), f[6], f[7]])
+        }
+    }
+    flushBench(out, current, rows, tests, unit)
+    return (out.build(), saved.build())
+}
+
+// The table of benchmark `k`, when there is one.
+fun flushBench(out: StringBuilder, k: Int, rows: List<List<String>>, tests: List<TestDecl>, unit: BuildUnit) {
+    if k < 0 {
+        return
+    }
+    let t = tests[k]
+    out.append("\nbench \"${t.name}\" (${shown(unit.files[t.file])})\n")
+    if rows.count == 0 {
+        out.append("  no `measure` ran\n")
+        return
+    }
+    var table: List<List<String>> = [["", "runs", "median", "mean", "± spread", "p99", "allocations/run", "bytes/run"]]
+    for r in rows {
+        table.add(r)
+    }
+    var widths: List<Int> = []
+    var c = 0
+    while c < 8 {
+        var w = 0
+        for r in table {
+            if c < r.count and r[c].charCount() > w {
+                w = r[c].charCount()
+            }
+        }
+        widths.add(w)
+        c += 1
+    }
+    for r in table {
+        var line = " "
+        c = 0
+        while c < 8 {
+            let v = if c < r.count then r[c] else ""
+            let pad = " ".repeat(widths[c] - v.charCount())
+            line = if c == 0 then line + " " + v + pad else line + "  " + pad + v
+            c += 1
+        }
+        out.append(line.trimEnd() + "\n")
+    }
+}
+
+// A time in nanoseconds, given as text, with three significant digits and
+// its unit.
+internal fun durationText(text: String): String {
+    let nanos = text.toInt(10) ?? return text
+    let n = if nanos < 0 then 0.0 else f64(nanos)
+    if n < 1000.0 {
+        return "$nanos ns"
+    }
+    let v = if n < 1000000.0 then n / 1000.0 else if n < 1000000000.0 then n / 1000000.0 else n / 1000000000.0
+    let unit = if n < 1000000.0 then "µs" else if n < 1000000000.0 then "ms" else "s"
+    let shown = if v >= 100.0 then "${v:.0}" else if v >= 10.0 then "${v:.1}" else "${v:.2}"
+    return "$shown $unit"
+}
+
+value Outcome(internal k: Int, internal passed: Bool, internal ms: Int, internal message: String)
+
+// The runner's marker lines: `\x01pass K MS`, and `\x01fail K MS`, the
+// message, then `\x01end`.
+fun readResults(stdout: String): List<Outcome> {
+    var out: List<Outcome> = []
+    var seen: Set<Int> = []
+    let lines = stdout.lines()
+    var i = 0
+    while i < lines.count {
+        let line = lines[i]
+        i += 1
+        if not line.startsWith(MARK) {
+            continue
+        }
+        let parts = line.__slice(1, line.byteCount).split(" ")
+        if parts.count < 3 {
+            continue
+        }
+        let k = parts[1].toInt(10) ?? continue
+        let ms = parts[2].toInt(10) ?? continue
+        if k < 0 or ms < 0 {
+            continue
+        }
+        // The runner's own frames say nothing about the test.
+        var kept: List<String> = []
+        if parts[0] == "fail" {
+            while i < lines.count {
+                let l = lines[i]
+                i += 1
+                if l == MARK + "end" {
+                    break
+                }
+                if not l.contains("<test runner>") {
+                    kept.add(l)
+                }
+            }
+        }
+        var message = kept.join("\n")
+        if message.startsWith("failure: assertion failed") {
+            message = message.__slice(9, message.byteCount)
+        }
+        // The first result of a test is its result.
+        if seen.contains(k) {
+            continue
+        }
+        seen.add(k)
+        out.add(Outcome(k, parts[0] == "pass", ms, message))
+    }
+    return out.sortedWith({ a, b -> a.k - b.k })
+}
+
+// The tests' own output: every line outside the runner's markers.
+fun testOutput(stdout: String): String {
+    let out = StringBuilder()
+    var inBlock = false
+    for l in stdout.lines() {
+        if l.startsWith(MARK) {
+            inBlock = l.__slice(1, l.byteCount).startsWith("fail ")
+            continue
+        }
+        if not inBlock {
+            out.append(l)
+            out.append("\n")
+        }
+    }
+    return out.build()
+}
+
+fun xml(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace(MARK, "")
+
+fun packageOrRoot(package: String, name: String): String = if package == "" then name else package
+
+fun firstLine(text: String, otherwise: String): String {
+    let lines = text.lines()
+    return if lines.count > 0 then lines[0] else otherwise
+}
+
+fun junit(unit: BuildUnit, tests: List<TestDecl>, results: List<Outcome>, ignored: List<Int>, secs: f64): String {
+    var failures = 0
+    for r in results {
+        if not r.passed {
+            failures += 1
+        }
+    }
+    let x = StringBuilder()
+    x.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    x.append("<testsuite name=\"${xml(unit.name)}\" tests=\"${results.count + ignored.count}\" failures=\"$failures\" skipped=\"${ignored.count}\" time=\"${secs:.3}\">\n")
+    for r in results {
+        let t = tests[r.k]
+        let group = packageOrRoot(unit.files[t.file].package, unit.name)
+        let time = f64(r.ms) / 1000.0
+        x.append("  <testcase classname=\"${xml(group)}\" name=\"${xml(t.name)}\" file=\"${xml(shown(unit.files[t.file]))}\" time=\"${time:.3}\"")
+        if r.passed {
+            x.append("/>\n")
+        } else {
+            x.append(">\n    <failure message=\"${xml(firstLine(r.message, ""))}\">${xml(r.message)}</failure>\n  </testcase>\n")
+        }
+    }
+    for k in ignored {
+        let t = tests[k]
+        let group = packageOrRoot(unit.files[t.file].package, unit.name)
+        x.append("  <testcase classname=\"${xml(group)}\" name=\"${xml(t.name)}\"><skipped message=\"${xml(t.ignore ?? "")}\"/></testcase>\n")
+    }
+    x.append("</testsuite>\n")
+    return x.build()
+}
+
+// The text of `bytes`, each byte that is not UTF-8 replaced by U+FFFD.
+internal fun textOfBytes(bytes: Bytes): String {
+    let text = bytes.decodeUtf8()
+    if text != null {
+        return text
+    }
+    var out = StringBuilder()
+    for b in bytes {
+        if b < u8(128) {
+            out.append(Bytes.of([b]).decodeUtf8() ?? "")
+        } else {
+            out.append("\u{FFFD}")
+        }
+    }
+    return out.build()
+}
+
+// Escapes a value of a TeamCity service message.
+fun tc(s: String): String = s.replace("|", "||").replace("'", "|'").replace("\n", "|n").replace("\r", "|r").replace("[", "|[").replace("]", "|]").replace("\u{85}", "|x").replace("\u{2028}", "|l").replace("\u{2029}", "|p").replace(MARK, "")
+
+// TeamCity service messages for an IDE's test tree, in the id-based form:
+// node 0 is the run, each file a suite under it, each test a node under
+// its file.
+class TeamCity(unit: BuildUnit, tests: List<TestDecl>) {
+    // The suite node of each file that has selected tests, by file index.
+    var suites: Map<Int, Int> = [:]
+
+    internal fun start(toRun: List<Int>, ignored: List<Int>) {
+        var files: List<Int> = []
+        for k in toRun {
+            files.add(tests[k].file)
+        }
+        for k in ignored {
+            files.add(tests[k].file)
+        }
+        for file in files {
+            if not suites.containsKey(file) {
+                suites[file] = suites.count + 1
+            }
+        }
+        print("##teamcity[enteredTheMatrix]")
+        print("##teamcity[testingStarted]")
+        for file in suites.keys.sorted() {
+            let f = unit.files[file]
+            print("##teamcity[testSuiteStarted nodeId='${suites[file] ?? 0}' parentNodeId='0' name='${tc(shown(f))}' locationHint='dovy://${tc(f.path)}']")
+        }
+        for k in ignored {
+            print("##teamcity[testStarted nodeId='t$k' parentNodeId='${suites[tests[k].file] ?? 0}' name='${tc(tests[k].name)}' locationHint='${tc(location(tests[k]))}']")
+            print("##teamcity[testIgnored nodeId='t$k' message='${tc(tests[k].ignore ?? "ignored")}']")
+            print("##teamcity[testFinished nodeId='t$k']")
+        }
+    }
+
+    internal fun result(r: Outcome) {
+        let t = tests[r.k]
+        print("##teamcity[testStarted nodeId='t${r.k}' parentNodeId='${suites[t.file] ?? 0}' name='${tc(t.name)}' locationHint='${tc(location(t))}']")
+        if not r.passed {
+            print("##teamcity[testFailed nodeId='t${r.k}' message='${tc(firstLine(r.message, "failed"))}' details='${tc(r.message)}']")
+        }
+        print("##teamcity[testFinished nodeId='t${r.k}' duration='${r.ms}']")
+    }
+
+    // The lines of a result that has not ended yet.
+    var pending = ""
+
+    // A line the runner printed: a result shows as its test's node once
+    // its last line is there, and the tests' own lines as they are.
+    internal fun line(text: String) {
+        let bare = if text.endsWith("\r") then text.__slice(0, text.byteCount - 1) else text
+        if pending == "" and bare.startsWith(MARK + "begin ") {
+            return
+        }
+        if bare.startsWith(MARK) or pending != "" {
+            pending = pending + bare + "\n"
+            if bare.startsWith(MARK + "pass ") or bare == MARK + "end" {
+                for r in readResults(pending) {
+                    result(r)
+                }
+                pending = ""
+            }
+        } else {
+            print(bare)
+        }
+    }
+
+    // Closes the suites; tests that never reported (the runner stopped)
+    // show as failed.
+    internal fun finish(toRun: List<Int>, results: List<Outcome>) {
+        for k in toRun {
+            var reported = false
+            for r in results {
+                if r.k == k {
+                    reported = true
+                }
+            }
+            if not reported {
+                result(Outcome(k, false, 0, "the test runner stopped before this test finished"))
+            }
+        }
+        var ids: List<Int> = []
+        for file in suites.keys.sorted() {
+            ids.add(suites[file] ?? 0)
+        }
+        for id in ids {
+            print("##teamcity[testSuiteFinished nodeId='$id']")
+        }
+        print("##teamcity[testingFinished]")
+    }
+
+    // Where a test is written: `dovy://FILE:LINE`, the line counted from 1.
+    fun location(t: TestDecl): String {
+        let f = unit.files[t.file]
+        let until = if t.start < f.text.byteCount then t.start else f.text.byteCount
+        var line = 1
+        var i = 0
+        while i < until {
+            if f.text.__byte(i) == 10 {
+                line += 1
+            }
+            i += 1
+        }
+        return "dovy://${f.path}:$line"
+    }
+}
+
+// ------------------------------------------------------------- coverage
+
+// Line coverage for `dovyc test --coverage` (chapter 19): the statements
+// of a project's own files, from their syntax, and the lines the test
+// binary recorded through `dovy_rt_cover`, as src/compiler-rs/dovy_cli/src/coverage.rs.
+
+value Span(internal from: Int, internal to: Int)
+
+fun isStatementNode(tree: Tree, node: Int): Bool {
+    let k = tree.kinds[node]
+    if k == Kind.LOCAL_DECL or k == Kind.USE_STMT or k == Kind.ASSIGN_STMT or k == Kind.FOR_STMT or k == Kind.WHILE_STMT or k == Kind.ASSERT_STMT or k == Kind.EXPR_STMT {
+        return true
+    }
+    return k == Kind.FUN_BODY and tree.child(node, Kind.BLOCK) < 0
+}
+
+// Inside a function, an `init` block or a property, and not in a test or
+// a benchmark, which are not the code measured.
+fun inCode(tree: Tree, node: Int): Bool {
+    var code = false
+    var a = tree.parents[node]
+    while a >= 0 {
+        let k = tree.kinds[a]
+        if k == Kind.TEST_DECL or k == Kind.BENCH_DECL {
+            return false
+        }
+        if k == Kind.FUN_DECL or k == Kind.INIT_BLOCK or k == Kind.PROPERTY or k == Kind.SETTER {
+            code = true
+        }
+        a = tree.parents[a]
+    }
+    return code
+}
+
+// The statements of one file: first and last line of each, sorted, each
+// once.
+fun statementsOf(text: String): List<Span> {
+    let tree = parse(text)
+    // The line of each byte offset, by the offsets lines start at.
+    var starts: List<Int> = [0]
+    var i = 0
+    while i < text.byteCount {
+        if text.__byte(i) == 10 {
+            starts.add(i + 1)
+        }
+        i += 1
+    }
+    var out: List<Span> = []
+    var node = 0
+    while node < tree.count {
+        if not tree.tokens[node] and isStatementNode(tree, node) and inCode(tree, node) {
+            // The first and last token that are not trivia.
+            let part = tree.textOf(node)
+            let lead = part.byteCount - part.trimStart().byteCount
+            let trail = part.byteCount - part.trimEnd().byteCount
+            let first = tree.starts[node] + lead
+            var last = tree.ends[node] - trail
+            if last < first + 1 {
+                last = first + 1
+            }
+            let from = lineAt(starts, first)
+            let to = lineAt(starts, last - 1)
+            out.add(Span(from, if to > from then to else from))
+        }
+        node += 1
+    }
+    let sorted = out.sortedWith({ a, b -> if a.from != b.from then a.from - b.from else a.to - b.to })
+    var once: List<Span> = []
+    for s in sorted {
+        if once.count == 0 or once[once.count - 1] != s {
+            once.add(s)
+        }
+    }
+    return once
+}
+
+// How many lines start at or before `offset`.
+fun lineAt(starts: List<Int>, offset: Int): Int {
+    var low = 0
+    var high = starts.count
+    while low < high {
+        let mid = (low + high) / 2
+        if starts[mid] <= offset {
+            low = mid + 1
+        } else {
+            high = mid
+        }
+    }
+    return low
+}
+
+// What a run covered, per file and in all.
+class Coverage(internal text: String, internal lcov: String, internal percent: f64)
+
+fun percentOf(ran: Int, all: Int): f64 = 100.0 * f64(ran) / f64(all)
+
+// `seen` holds the lines recorded by the test binary, per file; a
+// statement counts as run when any line it spans ran.
+fun measureCoverage(names: List<String>, texts: List<String>, seen: List<Set<Int>>): Coverage {
+    var ranAll = 0
+    var all = 0
+    var rowNames: List<String> = []
+    var rowPercents: List<f64> = []
+    var rowMissed: List<String> = []
+    let lcov = StringBuilder()
+    var f = 0
+    while f < names.count {
+        let stmts = statementsOf(texts[f])
+        let lines = seen[f]
+        f += 1
+        if stmts.count == 0 {
+            continue
+        }
+        // Per first line: whether any statement starting there ran.
+        var firsts: List<Int> = []
+        var rans: List<Bool> = []
+        for s in stmts {
+            var ran = false
+            var l = s.from
+            while l <= s.to and not ran {
+                ran = lines.contains(l)
+                l += 1
+            }
+            if firsts.count > 0 and firsts[firsts.count - 1] == s.from {
+                rans[rans.count - 1] = rans[rans.count - 1] or ran
+            } else {
+                firsts.add(s.from)
+                rans.add(ran)
+            }
+        }
+        var ran = 0
+        var missed: List<Int> = []
+        var i = 0
+        while i < firsts.count {
+            if rans[i] {
+                ran += 1
+            } else {
+                missed.add(firsts[i])
+            }
+            i += 1
+        }
+        ranAll += ran
+        all += firsts.count
+        rowNames.add(names[f - 1])
+        rowPercents.add(percentOf(ran, firsts.count))
+        rowMissed.add(lineRanges(missed))
+        lcov.append("SF:${names[f - 1]}\n")
+        i = 0
+        while i < firsts.count {
+            lcov.append("DA:${firsts[i]},${if rans[i] then 1 else 0}\n")
+            i += 1
+        }
+        lcov.append("LF:${firsts.count}\nLH:$ran\nend_of_record\n")
+    }
+    let percent = if all == 0 then 100.0 else percentOf(ranAll, all)
+    let text = StringBuilder()
+    text.append("coverage: ${percent:.1}% of lines ($ranAll of $all)\n")
+    var width = 0
+    for n in rowNames {
+        if n.byteCount > width {
+            width = n.byteCount
+        }
+    }
+    var r = 0
+    while r < rowNames.count {
+        text.append("  ${rowNames[r]}")
+        var pad = width - rowNames[r].charCount()
+        while pad > 0 {
+            text.append(" ")
+            pad -= 1
+        }
+        let p = rowPercents[r]
+        text.append("  ${p:>5.1}%")
+        if rowMissed[r] != "" {
+            text.append("  not run: ${rowMissed[r]}")
+        }
+        text.append("\n")
+        r += 1
+    }
+    return Coverage(text.build(), lcov.build(), percent)
+}
+
+// `3, 7-9, 12` for the lines 3, 7, 8, 9 and 12.
+fun lineRanges(lines: List<Int>): String {
+    var parts: List<String> = []
+    var i = 0
+    while i < lines.count {
+        var end = i
+        while end + 1 < lines.count and lines[end + 1] == lines[end] + 1 {
+            end += 1
+        }
+        parts.add(if end == i then "${lines[i]}" else "${lines[i]}-${lines[end]}")
+        i = end + 1
+    }
+    return parts.join(", ")
+}

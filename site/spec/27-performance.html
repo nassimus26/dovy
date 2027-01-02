@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -209,7 +209,7 @@
 <p>A short function that calls itself, such as one that walks a tree, has those calls written in place once, so that it does two levels of the work each time it runs.</p>
 </details></li>
 <li><strong>Checks proven away.</strong> Integer arithmetic is checked for overflow (chapter 2), and a release build removes each check it can prove never fails.<details class="more"><summary>Read more</summary>
-<p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
+<p>It gives the optimizer what the language guarantees and machine code does not show: a list's count is between 0 and 2^56, a text's length is not negative, and a local that only ever receives values that are not negative (a loop counter, a count, checked sums and products of such) is not negative.</p>
 <p>Sums of loop indices then need no check.</p>
 </details></li>
 <li><strong>Profile-guided optimization.</strong> <code>--pgo profile.data</code> uses a recorded profile.<details class="more"><summary>Read more</summary>
@@ -384,7 +384,7 @@
 </details>
 <h2 id="275-simd-portable-vectors-first-class-from-the-first-release">27.5 SIMD: portable vectors, first class from the first release</h2>
 <p><code>Simd&lt;T, N&gt;</code> works on several numbers at once. The same code runs on every processor:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.simd.{Simd, Mask}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.simd.{Simd, Mask}
 
 fun dot(a: List&lt;f32&gt;, b: List&lt;f32&gt;): f32 {
     require(a.count == b.count)
@@ -456,10 +456,22 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 <ul><li><strong>Status.</strong> A function marked <code>@Fused</code> is fused on the CPU. Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>).<details class="more"><summary>Read more</summary>
 <p>It returns one tensor, or a tuple of them, all computed by the one loop (horizontal fusion: what they share is computed once).</p>
 <p>Its body is <code>let</code>s and its result, made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>.</p>
+<p>A result may end in <code>sum()</code> or <code>mean()</code> of all its elements, added up in the same loop, in the lanes and the order of <code>tensor</code>'s own <code>sum()</code>, so the bits are the same; the result is a tensor of no dimension, and nothing else in the function is computed from it.</p>
+<p>On tensors of 16,384 <code>f32</code>s, a mean squared error takes half the time of the operations one by one. <code>sum</code> and <code>mean</code> may be along an axis, written as a number (with <code>keep</code>), the same one for every sum of the function.</p>
+<p>The tensors may instead all be ragged, with the same rows: what is computed by element is then ragged, and a result may end in <code>rowSums()</code> or <code>rowMeans()</code>. These add in <code>tensor</code>'s order too.</p>
+<p>On one x86-64 machine, the squared differences of two 256 by 1,024 <code>f32</code> tensors added up by rows or by columns take about a third and a quarter of the time of the operations one by one, and those of ragged tensors less than half.</p>
 <p>The compiler reads it as a <code>dovy.tensor</code> graph and lowers it to one <code>linalg.generic</code>, which <code>mlir-opt</code>, <code>mlir-translate</code> and clang compile into an object linked with the program. The function calls that kernel on the tensors' buffers, after making views contiguous.</p>
 <p>A tensor of another shape is a failure. Without MLIR's tools, when building for another machine, and in the interpreter, the function runs the same operations as a loop written in Dovy.</p>
 <p>Both compute <code>exp</code> and <code>tanh</code> of <code>f32</code> by the polynomials <code>tensor</code> uses on vector lanes (so a fused function gives the bits of the same operations on tensors), and <code>log</code> and <code>log1p</code> of <code>f32</code> by polynomials within 1 and 3 ulp, and <code>sin</code> and <code>cos</code> of <code>f32</code> within 1 ulp, the same operations in the same order, so the kernel's loop runs on vector lanes (from 2^28 on, <code>sin</code> and <code>cos</code> are the C library's, and a call that meets such an argument runs the loop); they call the C library's functions for the others, so the kernel and the loop give the same bytes.</p>
-<p>Not yet: fusion found without <code>@Fused</code>, the planner for graphs built at run time, horizontal fusion of separate functions, and reductions in a fused loop.</p>
+<p>Not yet: the planner for graphs built at run time, and horizontal fusion of separate functions.</p>
+</details></li><li><strong>Chains found by the compiler.</strong> Nothing needs to be marked for a chain written in one expression, such as <code>(a * b + k).tanh() - a</code>.<details class="more"><summary>Read more</summary>
+<p>Once a program is checked, the compiler finds each expression of two to twelve element-wise operations on <code>Tensor&lt;f32&gt;</code> or <code>DeviceTensor</code> values, and calls in its place one function it writes for that chain; equal chains share it.</p>
+<p>On the CPU, the function runs the operations one after the other on a block of 4,096 elements, then on the next block, in parallel over long tensors; on a device, it is one <code>@Kernel</code>, launched once. No tensor is made in between.</p>
+<p>The operations are <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> between tensors and with a number on either side, <code>-x</code>, <code>relu</code>, <code>exp</code>, <code>tanh</code>, <code>gelu</code>, <code>geluExact</code>, <code>silu</code> and <code>sqrt</code>; and on a device also <code>sigmoid</code>, <code>log</code>, <code>square</code>, <code>abs</code>, <code>maximum</code>, <code>minimum</code> and the gradients <code>reluBackward</code> to <code>siluBackward</code>.</p>
+<p>What the chain computes is the same, bit for bit, as the operations one by one, except on Vulkan, whose drivers may join the operations of a kernel and move the last bits. Its operands are worked out in the order written.</p>
+<p>The function runs the operations one by one when the shapes differ (broadcasting), and on the CPU for views that are not contiguous and for short tensors (under 1,024 elements, or 65,536 for two operations), where a loop over blocks gains nothing.</p>
+<p>An intermediate result with a name of its own (<code>let y = a * b</code>), or an operand that calls a function after the first operation, ends a chain there. An editor's checks and the cells of a notebook see the program as written.</p>
+<p>Not yet: <code>f64</code> tensors, a chain that ends in a reduction.</p>
 </details></li></ul></details></li>
 <li><strong>Horizontal fusion.</strong> Independent operations of the same kind in one step, such as the small heads of a multi-task model or the per-layer updates of an optimizer, are batched into one kernel when their shapes allow it, so many small operations cost one launch.</li>
 <li><strong>Ragged tensors.</strong> <code>RaggedTensor&lt;T&gt;</code> (<a href="14-numerics-and-ai.html#147-native-tensors">14.7</a>) is fused like a dense tensor, and attention over it skips the padding a dense batch would carry.</li>
@@ -474,7 +486,7 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 </details>
 <h2 id="277-gpu-programming">27.7 GPU programming</h2>
 <p>A function marked <code>@Kernel</code> runs on the GPU. You write it in Dovy:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.gpu.{Device, GpuSlice, Thread}
 
 @Kernel
 fun saxpy(thread: Thread, a: f32, x: GpuSlice&lt;f32&gt;, y: GpuSlice&lt;f32&gt;) {
@@ -536,13 +548,14 @@ fun main(): Result&lt;Unit&gt; {
 <p>For Vulkan, the build translates that WGSL to SPIR-V with naga and embeds it, written for blocks of 64 threads, a launch writing its own size over the entry point's <code>LocalSize</code>; <code>spirv-val</code> accepts it.</p>
 <p><code>Device.openVulkan()</code> opens the first Vulkan device through the loader (<code>libvulkan.so.1</code>), loaded when called: its memory is one heap mapped into the program (64 MB, <code>DOVY_VULKAN_HEAP</code> megabytes up to 256), a <code>GpuBuffer</code> a piece of it, read and written in place, and a launch gives the kernel each slice's offset in it.</p>
 <p>The launchers run there as on CUDA, with the CPU's results (<code>tests/gpu.rs</code>, on lavapipe); a kernel with no Vulkan form says why at its launch. Since its integers hold 32 bits, <code>Device.best()</code> does not choose Vulkan.</p>
-<p>The MLIR path and the controls above beyond <code>Thread</code> are not built yet.</p>
+<p>With <code>DOVY_KERNELS=mlir</code> the build takes the kernels to CUDA and ROCm through MLIR instead, in the <code>dovy.kernel</code> dialect (<a href="21-implementation.html">21.8</a>), with the same checks and results; <code>DOVY_EMIT_KERNELS</code> then also writes that form (<code>name.kernel.mlir</code>) and what it is lowered to.</p>
+<p>The controls above beyond <code>Thread</code> are not built yet.</p>
 </details>
 <h3 id="tensors-on-a-device">Tensors on a device</h3>
 <p><code>x.to(dev)</code> copies a tensor to the GPU, and <code>toCpu()</code> brings it back:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
-import gpu.tensor.{to}
-import tensor.{Tensor, randn}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
+import dovy.ai.tensor.{Tensor, randn}
 
 fun main(): Result&lt;Unit&gt; {
     let dev = Device.best()?
@@ -577,6 +590,11 @@ fun main(): Result&lt;Unit&gt; {
 <p>For now that is the convolutions on the matrix hardware of an Apple GPU's cores (an M5's), forward, input gradient and weight gradient: the copy of the input in lines and the weights are written in <code>bf16</code>, the products read them and add in <code>f32</code>; and the matrix products on that hardware that are large enough to pay for it, whose two inputs are first copied in <code>bf16</code>: on an M5 Pro, square ones from just above 256 by 256, and in general from about ten million multiply-adds and 64 for each element copied, more for matrices too large for the GPU's cache.</p>
 <p>They are used once they have given the <code>f32</code> kernels' results to within 1%, as the root of the mean of the squares; <code>gpu.tensor.mixedRefusal(dev)</code> says why not where they are not, <code>DOVY_METAL_MIXED=0</code> turns them off, and <code>DOVY_METAL_MIXED=always</code> takes <code>bf16</code> for every product, to time it.</p>
 <p><code>bf16</code> keeps the range of <code>f32</code>, so no loss scaling is needed. Off by default.</p>
+<p><code>dev.useMixedPrecision(kept = true)</code> also keeps in <code>bf16</code>, in half the memory, what the layers of <code>ml.device</code> keep for their backward pass: a layer's input, the output an activation reads on the way back, the normalized rows of a norm, the queries, keys and values of an attention and its weights where they are kept (the fused kernels' two sums for each query stay <code>f32</code>).</p>
+<p>Kernels in 32-bit integers, which every backend runs, round each number to the nearest <code>bf16</code>, two to a word, on the way forward, and give the <code>f32</code> tensor back when the backward pass reads it, for as long as that layer's kernels need it; a tensor two neighbouring layers keep has one copy.</p>
+<p>The gradients are those of <code>f32</code> to well within 1%, and a transformer of six blocks takes 27% less memory for a step, its parameters and their gradients, in <code>f32</code>, counted.</p>
+<p><code>dev.keepsBf16</code> says whether it is on, and a layer of your own keeps its tensors through <code>DeviceBuilder.keeper</code> (<code>keeper.keep(x)</code>, then <code>.get()</code>).</p>
+<p>The layers that do so are <code>Linear</code>, <code>Conv2d</code>, <code>MultiHeadAttention</code>, <code>GroupedQueryAttention</code>, <code>LayerNorm</code>, <code>RMSNorm</code> and the activations but the softmaxes and <code>PReLU</code>; the others keep <code>f32</code> (<code>run/ml_device_kept</code>).</p>
 </details></li>
 <li><strong>Operations.</strong> <code>+ - * /</code> with a number, a tensor of the same shape or one that repeats along the axes before and after its own; <code>@</code>, batched or by one matrix…<details class="more"><summary>Read more</summary>
 <ul>
@@ -666,13 +684,29 @@ fun fusedRmsNorm(x: Tensor&lt;bf16&gt;, weight: Tensor&lt;bf16&gt;, eps: f32): T
 <ul>
 <li><strong>Existing vendor code.</strong> A <code>.cubin</code>, <code>.ptx</code>, <code>.hsaco</code> or <code>.metallib</code> loads with <code>device.load(path)</code>, as do a <code>.fatbin</code> and a <code>.metal</code> source, and <code>module.launch(name, args, blocks, block)</code> runs one of its kernels on the buffers, and in the order, of the device's Dovy ones…<details class="more"><summary>Read more</summary>
 <p>…<code>args.value(v)</code> passes a scalar, <code>args.buffer(slice)</code> an address and <code>args.slice(slice)</code> an address and its count. Nothing checks these arguments against the kernel.</p>
-<p>CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through <code>[gpu] sources</code> in <code>dovy.toml</code>. Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.</p>
+<p>CUDA C++, HIP or Metal Shading Language sources compile at build time through <code>[gpu] sources</code> in <code>dovy.toml</code>, and the program loads them with <code>device.built(name)</code> (below).</p>
+<p>Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.</p>
 </details></li>
 <li><strong>Builds and tests.</strong> A program built for a target without a backend leaves that backend's variants out.<details class="more"><summary>Read more</summary>
 <p><code>dovy test --device cuda,metal,cpu</code> runs the same tests once on each device present: <code>Device.best()</code> opens the one named, as it does in any program with <code>DOVY_DEVICE</code> set to a backend (<code>metal</code>), one of its GPUs (<code>cuda:1</code>) or a <code>DeviceInfo.id</code>.</p>
-<p>A device that is missing is told as skipped, never as passed, and a run in which every one is missing fails. (To come: every variant compared with the portable result.)</p>
+<p>A device that is missing is told as skipped, never as passed, and a run in which every one is missing fails.</p>
+<p>Under <code>--device</code>, a launch of a kernel with variants runs the portable kernel first and then each variant the device can run, from the same contents, and gives an <code>Err</code> that names the first element that differs: <code></code>variant <code>x</code> of kernel <code>y</code> on Cuda: xs[0] is 4, and the portable kernel gives 3 (4 of 4 elements differ)<code></code>.</p>
+<p>Floating-point numbers may be off by a thousandth of their size, or of the mean size in their slice; anything else must be the same bit for bit.</p>
+<p><code>DOVY_COMPARE_VARIANTS</code> sets another tolerance, or <code>0</code> to leave it out, and <code>dev.compareVariants(within = 1e-3)</code> asks for it in any program. Each launch then waits for the device and copies its slices, so it is for tests.</p>
 </details></li>
 </ul>
+<p><strong>Sources built with the program.</strong> <code>[gpu]</code> in <code>dovy.toml</code> lists kernels already written for one vendor:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[gpu]
+sources = ["kernels/axpy.cu", "kernels/axpy.hip", "kernels/axpy.metal"]
+include = ["kernels/include"]          # where `#include "..."` looks, after the file's own folder
+cuda = "sm_70"                         # the oldest CUDA capability to compile for; this is the default
+rocm = ["gfx90a", "gfx1100"]           # the AMD GPUs; six of them unless given</code></pre></div>
+<p><code>dev.built("shop.axpy")?</code> is the module of the files named <code>axpy</code> of the package <code>shop</code>, in the form the device takes: PTX from the <code>.cu</code> file on CUDA, a code object for its architecture from the <code>.hip</code> file on ROCm, the <code>.metal</code> source on Metal.</p>
+<p><code>module.launch</code> then runs its kernels as those of <code>device.load</code>.</p>
+<p>A <code>.cu</code> file is compiled by <code>nvcc</code> (<code>DOVY_NVCC</code>, <code>CUDA_HOME</code>, <code>CUDA_PATH</code> or the <code>PATH</code>), and without it by <code>clang</code>, which also compiles <code>.hip</code> files: with neither toolkit installed it has the words of the language (<code>__global__</code>, <code>threadIdx</code>, <code>__shared__</code>, the barriers and the mathematics), not the vendor's libraries.</p>
+<p>A <code>.metal</code> file is one source, which Metal's compiler reads on the Mac that runs the program and checks at build time on a Mac; it includes nothing of the package. An error in a source fails the build with the compiler's message.</p>
+<p>Where no compiler for a file is installed the program is still built, and <code>built</code> gives an <code>Err</code> that says what was missing, so a machine without the toolkit can build the rest.</p>
+<p>Sources are compiled only for a program that calls <code>built</code>, and again when one of them, or a header beside them, changes.</p>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Partly built, roadmap step 5.4, <em>Backend-specific operations</em>.</p>
@@ -686,12 +720,12 @@ fun fusedRmsNorm(x: Tensor&lt;bf16&gt;, weight: Tensor&lt;bf16&gt;, eps: f32): T
 <li>and <code>@BackendOnly(on = "Cuda")</code> for what only one backend runs, whose call from anything but code of that backend is a compile error (<code>errors/gpu_kernel_variants</code>, <code>errors/gpu_ops</code>).</li>
 </ul>
 <p>Their arguments are strings, not bare names.</p>
-<p>Also built: <code>device.load</code>, run on an Apple GPU from a <code>.metal</code> source (<code>tests/gpu/modules</code>; a <code>.metallib</code> loads there, and none of its kernels has been launched yet; the CUDA and ROCm files have run on stand-ins only), and <code>dovy test --device</code>.</p>
-<p>Left: the per-backend packages with their intrinsics marked <code>@BackendOnly</code>, building vendor sources through <code>[gpu] sources</code>, and comparing each variant with the portable result under <code>dovy test --device</code>.</p>
+<p>Also built: <code>device.load</code>, run on an Apple GPU from a <code>.metal</code> source (<code>tests/gpu/modules</code>; a <code>.metallib</code> loads there, and none of its kernels has been launched yet; the CUDA and ROCm files have run on stand-ins only), <code>dovy test --device</code> with its comparison of variants (<code>run/gpu_variants_compared</code>), and <code>[gpu] sources</code> in both compilers (<code>tests/gpu/sources</code>, compiled by <code>clang</code> and run on stand-ins for CUDA and ROCm and for Metal; <code>nvcc</code> and a GPU have not run it yet).</p>
+<p>Left: the per-backend packages with their intrinsics marked <code>@BackendOnly</code>.</p>
 </details>
 <h2 id="278-automatic-differentiation">27.8 Automatic differentiation</h2>
 <p>Mark a function with <code>@Differentiable</code>, and <code>grad</code> gives you its derivative:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{valueAndGrad}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.diff.{valueAndGrad}
 
 @Differentiable
 fun loss(w: Tensor&lt;f32&gt;, b: Tensor&lt;f32&gt;, x: Tensor&lt;f32&gt;, y: Tensor&lt;f32&gt;): f32 {

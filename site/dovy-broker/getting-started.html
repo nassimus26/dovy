@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -118,7 +118,7 @@
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-broker</code></pre></div>
 <p>Or build the <code>dovy-broker</code> command from the repository, then start it on a data directory:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh stream
-dovy build stream/server --release -o dovy-broker
+dovy build products/broker/server --release -o dovy-broker
 ./dovy-broker --data /var/lib/dovy-broker --listen 127.0.0.1:9092</code></pre></div>
 <div class="table"><table>
 <tr><th>Option</th><th>Effect</th></tr>
@@ -153,7 +153,7 @@ fun main(): Result&lt;Unit&gt; {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install librdkafka        # macOS
 sudo apt install librdkafka-dev   # Debian and Ubuntu</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[dependencies]
-kafka = { path = "packages/kafka" }</code></pre></div>
+kafka = "0.5"</code></pre></div>
 <p>Settings are librdkafka's configuration properties, by name. Every call that waits parks its fiber, never a thread, and returns a <code>Result</code>.</p>
 <h3 id="produce">Produce</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import kafka.*
@@ -188,7 +188,7 @@ fun main(): Result&lt;Unit, KafkaError&gt; {
 }</code></pre></div>
 <p><code>poll</code> parks the fiber until a record arrives or the timeout passes, then returns <code>null</code>. Offsets are committed automatically unless <code>enable.auto.commit</code> is <code>false</code>; then <code>commit()</code> commits them (<a href="consumer-groups.html">Consumer groups</a>).</p>
 <h3 id="test-without-a-broker">Test without a broker</h3>
-<p><code>MockCluster.start(brokers)</code> runs librdkafka's mock cluster inside the process, so tests need no broker. This is how the package's own tests run (<code>packages/kafka/src/lib_test.dovy</code>, where <code>mustOk</code> is a helper that fails the test on an error):</p>
+<p><code>MockCluster.start(brokers)</code> runs librdkafka's mock cluster inside the process, so tests need no broker. This is how the package's own tests run (<code>src/packages/kafka/src/lib_test.dovy</code>, where <code>mustOk</code> is a helper that fails the test on an error):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "a producer's records reach a consumer group, keyed and in order" {
     let cluster = MockCluster.start().mustOk()
     cluster.createTopic("orders", 1).mustOk()

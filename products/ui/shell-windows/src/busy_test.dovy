@@ -1,0 +1,393 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Motion while the program is busy (30.3): a box that widens by an
+// animation goes on widening on the screen while the program's own code
+// runs for 250 ms, and never steps back once the window draws again. The
+// screen's own pixels are read, from inside the busy code.
+
+@When(os = "windows")
+import ui.{View, Column, Box, Button, Text, State, state, animate, Motion, Easing, Modifier, Dp, Color, Screen, byText, byRole, Role, LazyColumn}
+@When(os = "windows")
+import time.{Instant}
+
+// The program's long work: `ms` of it, once, looking at the screen as it
+// goes.
+@When(os = "windows")
+class Work {
+    var ms: Int = 0
+    var look: () -> Int = { 0 }
+    var seen: List<Int> = []
+    var asked: State<Int>? = null
+    var far: State<Bool>? = null
+
+    fun ask() {
+        let a = asked ?? return
+        a.value = a.peek() + 1
+    }
+
+    fun run() {
+        if ms == 0 {
+            return
+        }
+        let end = Instant.now() + Duration(ms * 1000000)
+        ms = 0
+        while Instant.now() < end {
+            seen.add(look())
+            let next = Instant.now() + 15ms
+            while Instant.now() < next {}
+        }
+    }
+}
+
+@When(os = "windows")
+@View
+fun Slow(work: Work, asked: State<Int>) {
+    Text("asked ${asked.value}")
+    work.run()
+}
+
+@When(os = "windows")
+@View
+fun Slide(work: Work) {
+    let asked = state(0)
+    let far = state(false)
+    work.asked = asked
+    work.far = far
+    let width = animate(if far.value then f32(280) else f32(20), Motion.Tween(900ms, Easing.EaseInOut))
+    Column {
+        Box(modifier = Modifier.width(Dp(width)) + Modifier.height(Dp(40)) + Modifier.background(Color(20, 90, 200, 255)) + Modifier.id("slide")) {}
+        Slow(work, asked)
+        Button("Work") { work.run() }
+    }
+}
+
+// How wide the blue box is in `pixels`, `w` a row.
+@When(os = "windows")
+fun blue(pixels: List<u8>, w: Int): Int {
+    var n = 0
+    for x in 0..<w {
+        let at = (20 * w + x) * 4
+        if at + 2 < pixels.count and Int(pixels.get(at)) < 60 and Int(pixels.get(at + 2)) > 160 {
+            n += 1
+        }
+    }
+    return n
+}
+
+// The screen's pixels under the window, as the person sees them: what the
+// swapchain shows is in no bitmap of the window's.
+@When(os = "windows")
+fun onScreen(app: AppWindow): List<u8> {
+    let w = Int(app.window.width)
+    let h = 40
+    var out: List<u8> = []
+    unsafe {
+        let p = calloc(1, 8) ?? fail("out of memory")
+        ClientToScreen(app.hwnd, p)
+        let x = p.cast<i32>().read()
+        let y = p.offset(4).cast<i32>().read()
+        free(p)
+        let dc = GetDC(null)
+        let mem = CreateCompatibleDC(dc)
+        let bmp = CreateCompatibleBitmap(dc, i32(w), i32(h))
+        let old = SelectObject(mem, bmp)
+        BitBlt(mem, 0, 0, i32(w), i32(h), dc, x, y, SRCCOPY)
+        SelectObject(mem, old)
+        let buf = calloc(u64(w * h * 4), 1) ?? fail("out of memory")
+        let bmi = calloc(1, 44) ?? fail("out of memory")
+        bitmapHeader(bmi, w, h)
+        GetDIBits(mem, bmp, 0, u32(h), buf, bmi, 0)
+        for i in 0..<(w * h) {
+            let q = buf.offset(i * 4)
+            out.add(q.offset(2).read())
+            out.add(q.offset(1).read())
+            out.add(q.read())
+            out.add(u8(255))
+        }
+        free(bmi)
+        free(buf)
+        DeleteObject(bmp)
+        DeleteDC(mem)
+        ReleaseDC(null, dc)
+    }
+    return out
+}
+
+// Starts the box's motion and shows at least `d` of it, and the three frames
+// of it from which another fiber can carry it on: on a busy machine, fewer
+// may fit in `d`.
+@When(os = "windows")
+fun setOff(app: AppWindow, far: State<Bool>, d: Duration) {
+    let shown = app.presented
+    far.value = true
+    app.runFor(d)
+    while app.presented < shown + 3 {
+        app.runFor(5ms)
+    }
+}
+
+// The widths seen while the program was busy and after, in order.
+@When(os = "windows")
+fun goesOn(app: AppWindow, work: Work, begin: () -> Unit) {
+    let far = work.far ?? fail("no state")
+    // What moves first opens the second renderer, which a software device
+    // takes long to do.
+    setOff(app, far, 100ms)
+    work.ms = 250
+    begin()
+    app.runFor(1200ms)
+    work.seen = []
+    far.value = false
+    app.runFor(1200ms)
+    setOff(app, far, 150ms)
+    let before = app.carriedFrames
+    work.ms = 250
+    begin()
+    while work.ms > 0 {
+        app.pump()
+    }
+    let carried = app.carriedFrames - before
+    let during = work.seen
+    // The window's own first frame after: the screen shows it a moment
+    // later, and the next one soon after that.
+    let back = blue(app.screenshot(), Int(app.window.width))
+    assert(back >= (during.last ?? 0))
+    var after: List<Int> = []
+    for _ in 0..<6 {
+        after.add(work.look())
+        app.runFor(20ms)
+    }
+    print("$carried frames in 250 ms, widths $during then $after")
+    assert(carried >= 4)
+    assert((during.last ?? 0) > (during.first ?? 0) + 40)
+    var last = 0
+    for widths in [during, after] {
+        for w in widths {
+            assert(w >= last)
+            last = w
+        }
+    }
+    app.runFor(900ms)
+    assert(work.look() == 280)
+    // Nothing moves: nothing is carried on.
+    let still = app.carriedFrames
+    work.ms = 250
+    begin()
+    while work.ms > 0 {
+        app.pump()
+    }
+    assert(app.carriedFrames == still)
+}
+
+@When(os = "windows")
+@Serial
+test "motion goes on while the program is busy building, and never steps back" {
+    let work = Work()
+    let app = openWindow("busy build", 300, 200, scale = 1) { Slide(work) }?
+    if app.renderer != "d3d12" {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    // Above the others: what covers the window is what the screen shows.
+    put(app, 20, 20)
+    work.look = { blue(onScreen(app), Int(app.window.width)) }
+    goesOn(app, work) { work.ask() }
+    app.close()
+}
+
+// The program's long work in a handler, while the person turns the wheel:
+// one step every 50 ms.
+@When(os = "windows")
+class Scrolled {
+    var turn: () -> Unit = {}
+    var ms: Int = 0
+    var turns: Int = 0
+
+    fun run() {
+        let began = Instant.now()
+        var n = 0
+        while Instant.now() - began < Duration(ms * 1000000) {
+            if (Instant.now() - began).nanos / 50000000 > n {
+                n += 1
+                turn()
+                turns += 1
+            }
+        }
+    }
+}
+
+@When(os = "windows")
+@View
+fun Posts(work: Scrolled) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { work.run() }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+// How far the list of `app` is scrolled, in dp.
+@When(os = "windows")
+fun farOf(app: AppWindow): f32 {
+    let s = Screen(app.window)
+    let list = s.find(byRole(Role.List)).first()?.bounds ?? fail("no list")
+    var rows: List<(Int, f32)> = []
+    for n in 0..<5000 {
+        let row = s.find(byText("post $n")).first()
+        if row != null {
+            rows.add((n, row.bounds.y))
+            if rows.count == 2 {
+                break
+            }
+        }
+    }
+    let (n, y) = rows[0]
+    let (m, z) = rows[1]
+    return list.y + f32(n) * (z - y) / f32(m - n) - y
+}
+
+// Turns the wheel while a handler runs for `ms`: the list goes on with it,
+// and the window finds it where it was shown.
+@When(os = "windows")
+fun scrollsOn(app: AppWindow, work: Scrolled, press: () -> Unit) {
+    // The wheel turned once opens the second renderer, which takes a
+    // software device long.
+    work.turn()
+    app.runFor(1500ms)
+    for ms in [1500, 1000] {
+        let start = farOf(app)
+        let before = app.carriedFrames
+        work.ms = ms
+        work.turns = 0
+        press()
+        app.runFor(Duration(ms * 1000000) + 500ms)
+        let far = farOf(app) - start
+        let carried = app.carriedFrames - before
+        print("held $ms ms: ${work.turns} turns of the wheel, $carried frames meanwhile, the list moved by ${app.carriedFar} dp in them and by $far in all")
+        assert(work.turns > 4 and (far - f32(work.turns) * 48).abs() < 1)
+        // The first time the renderer may still be opening.
+        if ms == 1000 {
+            assert(carried >= 3)
+            // A turn or two may come after the last of them.
+            assert(far - app.carriedFar >= -1 and far - app.carriedFar <= 48 * 4)
+        }
+    }
+}
+
+@When(os = "windows")
+@Serial
+test "a list follows the wheel while a handler is busy" {
+    let work = Scrolled()
+    let app = openWindow("busy wheel", 300, 300, scale = 1) { Posts(work) }?
+    if app.renderer != "d3d12" {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    put(app, 20, 20)
+    work.turn = { wheelDown(app) }
+    let b = Screen(app.window).find(byText("Work")).first()?.bounds ?? fail("no button")
+    let at = i64(Int(b.y + b.h / 2) << 16 | Int(b.x + b.w / 2))
+    scrollsOn(app, work) {
+        unsafe {
+            PostMessageW(app.hwnd, WM_LBUTTONDOWN, handleOf(1), at)
+            PostMessageW(app.hwnd, WM_LBUTTONUP, null, at)
+        }
+    }
+    app.close()
+}
+
+// One notch of the wheel down over the list, as Windows posts it.
+@When(os = "windows")
+fun wheelDown(app: AppWindow) {
+    unsafe {
+        let p = calloc(1, 8) ?? fail("out of memory")
+        putI32(p, 0, 150)
+        putI32(p, 4, 200)
+        ClientToScreen(app.hwnd, p)
+        let at = i64(i32At(p, 4) << 16 | i32At(p, 0))
+        free(p)
+        PostMessageW(app.hwnd, WM_MOUSEWHEEL, handleOf(0xff880000), at)
+    }
+}
+
+// A wheel's turn, a click on `Next` and another turn, while a handler runs:
+// nothing of the program runs inside the handler, and the click comes
+// between the two.
+@When(os = "windows")
+class Order {
+    var told: List<String> = []
+    var deep: Int = 0
+    var work: () -> Unit = {}
+    var next: () -> Unit = {}
+
+    fun handle(name: String, body: () -> Unit) {
+        deep += 1
+        told.add("$name at depth $deep")
+        body()
+        told.add("$name ends")
+        deep -= 1
+    }
+}
+
+@When(os = "windows")
+@View
+fun Ordered(o: Order) {
+    Column(modifier = Modifier.fill()) {
+        Button("Work") { o.handle("work") { o.work() } }
+        Button("Next") { o.handle("next") { o.next() } }
+        LazyColumn((0..<5000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }
+}
+
+@When(os = "windows")
+fun keepsOrder(app: AppWindow, o: Order, turn: () -> Unit, click: (String) -> Unit) {
+    turn()
+    app.runFor(1000ms)
+    let start = farOf(app)
+    var nextAt: f32 = -1
+    o.next = { nextAt = farOf(app) - start }
+    o.work = {
+        // A moment between them, as between a person's.
+        let wait = { ms: Int ->
+            let began = Instant.now()
+            while Instant.now() - began < Duration(ms * 1000000) {}
+        }
+        turn()
+        wait(150)
+        click("Next")
+        wait(30)
+        turn()
+        wait(400)
+    }
+    click("Work")
+    app.runFor(1500ms)
+    let far = farOf(app) - start
+    print("the click found the list $nextAt dp on; it went $far: ${o.told}")
+    assert(o.told == ["work at depth 1", "work ends", "next at depth 1", "next ends"])
+    assert((nextAt - 48).abs() < 1 and (far - 96).abs() < 1)
+    assert(app.carriedFar == 0 or (app.carriedFar - 48).abs() < 1)
+}
+
+@When(os = "windows")
+@Serial
+test "a scroll read while a handler runs leaves a click its turn" {
+    let o = Order()
+    let app = openWindow("busy order", 300, 300, scale = 1) { Ordered(o) }?
+    if app.renderer != "d3d12" {
+        print("no Direct3D 12 device: test skipped")
+        app.close()
+        return Ok(())
+    }
+    put(app, 20, 20)
+    keepsOrder(app, o, { wheelDown(app) }) { label ->
+        let b = Screen(app.window).find(byText(label)).first()?.bounds ?? fail("no button")
+        let at = i64(Int(b.y + b.h / 2) << 16 | Int(b.x + b.w / 2))
+        unsafe {
+            PostMessageW(app.hwnd, WM_LBUTTONDOWN, handleOf(1), at)
+            PostMessageW(app.hwnd, WM_LBUTTONUP, null, at)
+        }
+    }
+    app.close()
+}

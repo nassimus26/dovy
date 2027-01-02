@@ -4,7 +4,7 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 
 ## 1. Install the tool
 
-**From a package manager.** The current release is [0.3.0](https://github.com/nassimus26/dovy/releases/latest), which adds scripts in any program, `dovy serve` for pages on shared hosting, and container images; releases are 0.x versions, built from a tag of this repository:
+**From a package manager.** The current release is [0.5.7](https://github.com/nassimus26/dovy/releases/latest); releases are 0.x versions, built from a tag of this repository:
 
 | System | Command |
 |---|---|
@@ -14,7 +14,7 @@ This guide shows how to install the `dovy` tool, or build it from source, create
 | Fedora, RHEL (dnf) | `sudo curl -fsSLo /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` then `sudo dnf install dovy` |
 | Windows (PowerShell) | `irm https://dovy.cc/install.ps1 \| iex` |
 | Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
-| Windows (winget) | `winget install NassimMoualek.Dovy` (once Microsoft has accepted the package) |
+| Windows (winget) | `winget install NassimMoualek.Dovy` (can be older than the latest release: Microsoft reviews each version) |
 | macOS, Linux (Nix) | `nix profile install github:nassimus26/dovy-packages` |
 | Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` (also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-broker`, on ghcr.io, quay.io and docker.io) |
 

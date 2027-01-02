@@ -1,6 +1,6 @@
 # Tools and plugins
 
-Install the `dovy` command with [a package manager](#install-the-dovy-command), or download it and the editor plugins from the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest): the `dovy` binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of `dovy`: `dovy lsp` answers everything about the code and `dovy dap` debugs it, so install `dovy` first. Every release is built from a tag on GitHub by the release workflow, and `SHA256SUMS` lists the checksum of each file.
+Install the `dovy` command with [a package manager](#install-the-dovy-command), or download it and the editor plugins from the [latest GitHub Release](https://github.com/nassimus26/dovy/releases/latest): the `dovy` binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA. The plugins are clients of `dovy`: `dovy lsp` answers everything about the code and `dovy dap` debugs it, so install `dovy` first. The latest release is [0.5.7](https://github.com/nassimus26/dovy/releases/latest), and every link below downloads the latest one. Every release is built from a tag on GitHub by the release workflow, and `SHA256SUMS` lists the checksum of each file.
 
 ## Downloads
 
@@ -17,7 +17,7 @@ Install the `dovy` command with [a package manager](#install-the-dovy-command), 
 | `dovy` for Debian and Ubuntu, Fedora and RHEL | `dovy_VERSION_amd64.deb`, `dovy_VERSION_arm64.deb`, `dovy-VERSION-1.x86_64.rpm`, `dovy-VERSION-1.aarch64.rpm` on the [release page](https://github.com/nassimus26/dovy/releases/latest) | glibc 2.35 or newer; prefer the [repositories](#debian-and-ubuntu-apt), which update |
 | Checksums | [SHA256SUMS](https://github.com/nassimus26/dovy/releases/latest/download/SHA256SUMS) | `shasum -a 256 -c SHA256SUMS --ignore-missing` |
 
-Older versions, and the notes of each release, are on the [releases page](https://github.com/nassimus26/dovy/releases). The plugins are not yet listed on the VS Code Marketplace, Open VSX or the JetBrains Marketplace (the next release publishes them there: the VS Code extension as `nmoualek.dovy`); until then, install them from these files as below.
+Older versions, and the notes of each release, are on the [releases page](https://github.com/nassimus26/dovy/releases). The VS Code extension is also on the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=nmoualek.dovy) and on [Open VSX](https://open-vsx.org/extension/nmoualek/dovy), as `nmoualek.dovy`. The plugin for Android Studio and IntelliJ IDEA is not on the JetBrains Marketplace yet: install it from its file, as below.
 
 ## Install the dovy command
 
@@ -31,7 +31,7 @@ Releases are 0.x versions and every channel below serves the same binaries, thos
 | dnf | Fedora 36+, RHEL 10+ (x86-64, Arm) | [below](#fedora-and-rhel-dnf) |
 | PowerShell script | Windows 10+ (x64, Arm64) | `irm https://dovy.cc/install.ps1 \| iex` |
 | Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
-| winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
+| winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`; Microsoft adds each version after a review, so it can be older than the latest release |
 | Nix | Linux (x86-64, Arm), macOS (Apple silicon, Intel) | `nix profile install github:nassimus26/dovy-packages` |
 | Containers | Docker, Podman, Kubernetes (linux/amd64, linux/arm64) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; on Quay.io and Docker Hub too ([Container images](25-container-images.md)) |
 | By hand | every system | the archives in the [table above](#downloads) |
@@ -52,7 +52,7 @@ The formula lives in the tap [nassimus26/homebrew-dovy](https://github.com/nassi
 ```sh
 curl -fsSL https://dovy.cc/install.sh | sh
 curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
-curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.3.0     # a given release
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.5.7     # a given release
 ```
 
 The script downloads the archive for your system and processor, checks it against the release's `SHA256SUMS`, and puts `dovy` in `~/.dovy/bin` (`--dir` or `DOVY_INSTALL_DIR` to choose another folder). It writes nothing else unless `--modify-path` is given. Run it again to update. Read it first at [dovy.cc/install.sh](https://dovy.cc/install.sh) if you prefer.
@@ -73,7 +73,7 @@ curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo te
 sudo apt update && sudo apt install dovy
 ```
 
-`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.3.0_amd64.deb`.
+`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.5.7_amd64.deb`.
 
 ### Fedora and RHEL (dnf)
 
@@ -92,7 +92,7 @@ In PowerShell:
 irm https://dovy.cc/install.ps1 | iex
 ```
 
-The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.3.0` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
+The script downloads the archive for your processor (x64 or Arm64), checks it against the release's `SHA256SUMS`, puts `dovy.exe` in `%USERPROFILE%\.dovy\bin` and adds that folder to your user `Path`. Run it again to update. `DOVY_VERSION=v0.5.7` installs a given release, `DOVY_INSTALL_DIR` another folder, and `DOVY_NO_MODIFY_PATH=1` leaves the `Path` alone.
 
 With [Scoop](https://scoop.sh):
 
@@ -101,7 +101,7 @@ scoop bucket add dovy https://github.com/nassimus26/dovy-packages
 scoop install dovy
 ```
 
-`scoop update dovy` updates it. With winget, once Microsoft's [winget-pkgs](https://github.com/microsoft/winget-pkgs) repository has accepted the package: `winget install NassimMoualek.Dovy`.
+`scoop update dovy` updates it. With winget: `winget install NassimMoualek.Dovy`. Each version reaches winget once Microsoft's [winget-pkgs](https://github.com/microsoft/winget-pkgs) repository has reviewed it, so check `dovy --version`: Scoop and the script above always give the latest release.
 
 ### Nix
 
@@ -140,7 +140,13 @@ On macOS, a binary downloaded with a browser is quarantined until it is allowed:
 
 ## VS Code
 
-Download `dovy.vsix`, then in VS Code open the Extensions view, choose the `...` menu at its top, then **Install from VSIX...**, and pick the file. From a terminal:
+Search for `dovy` in the Extensions view and install the extension of `nmoualek`, or from a terminal:
+
+```sh
+code --install-extension nmoualek.dovy
+```
+
+VS Code then updates it with each release. To install it from the file instead, download `dovy.vsix`, open the Extensions view, choose the `...` menu at its top, then **Install from VSIX...**, and pick the file. From a terminal:
 
 ```sh
 code --install-extension dovy.vsix
@@ -148,7 +154,7 @@ code --install-extension dovy.vsix
 
 The extension runs the `dovy` on the `PATH`; the `dovy.path` setting names another one, such as `~/.dovy/bin/dovy`. **Dovy: Select Toolchain** (also a click on the Dovy version in the status bar) lists the toolchains as described in [Toolchains](#toolchains-download-a-version-of-dovy) and sets `dovy.path` to the one chosen: for the workspace when it sets `dovy.path` already, else for the user. It colours Dovy code, runs `dovy lsp` for errors, completion, navigation and formatting, debugs with F5 through `dovy dap` (no `launch.json` needed for a single file), and adds tasks to build, run, test and check each project with a `dovy.toml`. Its other settings are `dovy.server.enable`, `dovy.server.extraEnv` and `dovy.trace.server`.
 
-To update it, install the newer `dovy.vsix` the same way.
+An extension installed from the file is updated the same way, with the newer `dovy.vsix`.
 
 ## Android Studio and IntelliJ IDEA
 
@@ -167,9 +173,9 @@ As IntelliJ IDEA and Android Studio download a JDK, the plugins and the `dovy` c
 | Android Studio, IntelliJ IDEA | **Settings > Languages & Frameworks > Dovy**, **+**; **Tools > Download Dovy Toolchain…**; the toolchain notification |
 | VS Code | **Dovy: Select Toolchain**, or the Dovy version in the status bar; the toolchain notification |
 | The command line | `dovy toolchain list`, `dovy toolchain install [VERSION]`, `dovy toolchain use [VERSION]` |
-| Android builds | `dovy { toolchain = "0.4.0" }` in the module's `build.gradle.kts` uses that downloaded version |
+| Android builds | `dovy { toolchain = "0.5.7" }` in the module's `build.gradle.kts` uses that downloaded version |
 
-The list shows every release, newest first, with its version, date and size, where it is listed, whether it is downloaded already, and whether it fits the project's `[package] dovy` requirement (`dovy = "0.3"` in `dovy.toml`); pre-releases and nightly builds show when you ask for them (the eye button in VS Code, `--all` on the command line). The line that fits the project is chosen first. The chosen release downloads with its progress shown, is checked against its SHA-256 (the digest the source lists, or the release's `SHA256SUMS`), and is unpacked into `~/.dovy/toolchains/VERSION` (`$DOVY_HOME/toolchains`); a download that does not match is thrown away. The IDE, or only the project, then uses it.
+The list shows every release, newest first, with its version, date and size, where it is listed, whether it is downloaded already, and whether it fits the project's `[package] dovy` requirement (`dovy = "0.5"` in `dovy.toml`); pre-releases and nightly builds show when you ask for them (the eye button in VS Code, `--all` on the command line). The line that fits the project is chosen first. The chosen release downloads with its progress shown, is checked against its SHA-256 (the digest the source lists, or the release's `SHA256SUMS`), and is unpacked into `~/.dovy/toolchains/VERSION` (`$DOVY_HOME/toolchains`); a download that does not match is thrown away. The IDE, or only the project, then uses it.
 
 All of them share that folder: a version downloaded by Android Studio is in VS Code's list and in `dovy toolchain list`, and deleting it in one deletes it for all. `dovy toolchain use VERSION` makes it the `dovy` in `~/.dovy/bin`, where the install scripts put it, so a plugin left on "Automatic" follows. `dovy toolchain remove VERSION` deletes one, and `dovy toolchain which VERSION` prints its path.
 

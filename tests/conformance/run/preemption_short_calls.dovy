@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Preemption (chapter 11.1) where the loops call short functions, which
+// make no check for giving way at their entry: the loop that calls them
+// makes its own. One fiber spins through such calls until another raises
+// a flag; on one carrier the flag would never be raised without it.
+
+shared class Flag(var raised: Bool) {
+    pub get isRaised: Bool = raised
+
+    pub fun raise() {
+        raised = true
+    }
+}
+
+fun mixed(x: Int): Int = x.wrappingMul(31).wrappingAdd(7)
+
+fun twice(x: Int): Int = mixed(mixed(x))
+
+fun isDown(flag: Flag): Bool = not flag.isRaised
+
+fun spinUntil(flag: Flag): Bool {
+    var x = 1
+    while isDown(flag) {
+        x = twice(x)
+    }
+    return x != 0
+}
+
+fun lengthOf(text: String): Int {
+    var n = 0
+    for c in text.chars() {
+        n += if c == 'a' { twice(1) & 1 } else { 1 }
+    }
+    return n
+}
+
+// Calls itself: it keeps the check at its entry.
+fun down(n: Int): Int = if n == 0 { 0 } else { 1 + down(n - 1) }
+
+fun divesUntil(flag: Flag): Bool {
+    var total = 0
+    while isDown(flag) {
+        total = (total + down(50)) & 1023
+    }
+    return total >= 0
+}
+
+fun countTo(n: Int): Int {
+    var total = 0
+    for i in 0..<n {
+        total += twice(i) & 1
+    }
+    return total
+}
+
+fun main() {
+    let flag = Flag(false)
+    let spinner = async { spinUntil(flag) }
+    let raiser = async { flag.raise() }
+    await raiser
+    print(await spinner)
+
+    let second = Flag(false)
+    let diver = async { divesUntil(second) }
+    let other = async { second.raise() }
+    await other
+    print(await diver)
+
+    // Two busy fibers both finish, whatever the number of carriers.
+    let a = async { countTo(20_000_000) }
+    let b = async { countTo(20_000_000) }
+    print(await a + await b)
+    print(lengthOf("banana"))
+}

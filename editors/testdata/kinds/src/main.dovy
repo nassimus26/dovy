@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// One function of each kind that a recording names. The comment `row: NAME`
+// is on the line that a click on the row NAME must show: the tests of both
+// editors record this program and look for it.
+
+import shapes
+import spare
+
+trait Spun {
+    fun spin(n: Int): Int
+}
+
+value Top(weight: Int) : Spun {
+    pub get heavy: Int { // row: Top.heavy
+        var x = (weight) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        return x
+    }
+
+    pub fun spin(n: Int): Int { // row: Top.spin
+        var x = (n + weight) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        return x
+    }
+
+    pub static fun made(n: Int): Int { // row: Top.made
+        var x = (n) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        return x
+    }
+}
+
+class Made(n: Int) { // row: Made
+    pub var kept: Int = 0
+
+    init {
+        var x = (n) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        kept = x
+    }
+}
+
+fun Int.stirred(): Int { // row: Int.stirred
+    var x = (self) % 1000
+    for i in 0..<9000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun generic<T: Show>(a: T, n: Int): Int { // row: generic<String>; generic<Int>
+    var x = (n + a.show().byteCount) % 1000
+    for i in 0..<9000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+// A local named as its function is not the function.
+fun plain(n: Int): Int { // row: plain
+    let plain = n
+    var x = (plain) % 1000
+    for i in 0..<9000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    return x
+}
+
+fun apply(n: Int, f: (Int) -> Int): Int = f(n) // row: apply
+
+fun main() { // row: main
+    fun local(k: Int): Int { // row: main.<lambda>
+        var x = (k) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        return x
+    }
+    var n = plain(1) % 1000
+    n += generic("text", n) % 1000
+    n += generic(7, n) % 1000
+    n += n.stirred() % 1000
+    n += Top(3).spin(n) % 1000
+    n += Top(3).heavy % 1000
+    n += Top.made(n) % 1000
+    n += Made(5).kept % 1000
+    n += shapes.packed(n) % 1000
+    n += shapes.Wheel(4).turn(n) % 1000
+    n += spare.lent(n) % 1000
+    n += local(4) % 1000
+    n += apply(n) { k -> // row: main.<lambda>
+        var x = (k) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        x
+    }
+    let task = async { // row: main.<lambda>
+        var x = (5) % 1000
+        for i in 0..<9000000 {
+            x = (x * 1103515245 + 12345 + i) % 2147483647
+        }
+        x
+    }
+    n += await task
+    var words: List<String> = []
+    for i in 0..<400000 {
+        words.add("w${(i * 7919) % 400009}")
+    }
+    words.sort()
+    print("$n ${words.count}")
+}
+
+test "a block with words" { // row: test "a block with words"
+    assert plain(2) > 0
+    var x = (3) % 1000
+    for i in 0..<9000000 {
+        x = (x * 1103515245 + 12345 + i) % 2147483647
+    }
+    assert x > 0
+}

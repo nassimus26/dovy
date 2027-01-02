@@ -21,7 +21,7 @@ Eighteen short lessons, one level each, from your first program to concurrency, 
 17. [Notebooks](17-notebooks.md): **Level 17 · Intermediate.** Dovy in Jupyter: cells that run once, values, open files and running tasks that stay between them, and code you change as you go.
 18. [Background jobs](18-background-jobs.md): **Level 18 · Advanced.** Work done later, once, even when the program stops: saved with your data, retried, and run on a schedule.
 
-The code of every tutorial is in [`code/`](code), one directory per tutorial, ready to run with `dovy run`. The test `crates/dovy_cli/tests/tutorials.rs` runs every example and checks that its output is the one the tutorial shows, so the tutorials stay true as the compiler changes. Pages marked **Under development** show features that are designed but not compiled yet.
+The code of every tutorial is in [`code/`](code), one directory per tutorial, ready to run with `dovy run`. The test `src/compiler-rs/dovy_cli/tests/tutorials.rs` runs every example and checks that its output is the one the tutorial shows, so the tutorials stay true as the compiler changes. Pages marked **Under development** show features that are designed but not compiled yet.
 
 ---
 

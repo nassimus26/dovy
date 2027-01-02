@@ -4,9 +4,9 @@
 // Runs the SPIR-V form of the kernels of tests/conformance/run/gpu_kernels.dovy
 // and gpu_shared.dovy on the first Vulkan device (lavapipe, Mesa's Vulkan
 // on the CPU, where there is no GPU), with the arguments laid out as the
-// WGSL writer reads them (crates/dovy_codegen_gpu/src/wgsl.rs), and prints
+// WGSL writer reads them (src/compiler-rs/dovy_codegen_gpu/src/wgsl.rs), and prints
 // what tests/gpu/webgpu/run.js prints for the same launches.
-// crates/dovy_cli/tests/gpu.rs compares it with the CPU fallback.
+// src/compiler-rs/dovy_cli/tests/gpu.rs compares it with the CPU fallback.
 //
 //   run <directory of the kernels' .spv files>
 #include <math.h>

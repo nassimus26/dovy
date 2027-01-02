@@ -9,7 +9,7 @@
 // digit is the C library's own (glibc changed some of them between
 // releases, and macOS has others), so the numbers are printed rounded, to
 // 4 decimals for `f32` and 8 for `f64`. With the argument `exact` they are
-// printed whole: crates/dovy_cli/tests/gpu.rs runs the GPU form of these
+// printed whole: src/compiler-rs/dovy_cli/tests/gpu.rs runs the GPU form of these
 // kernels and checks it against them, within the tolerances of chapter 27.
 
 import gpu.{Device, GpuSlice, Thread}

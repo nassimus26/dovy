@@ -1,0 +1,273 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Arithmetic on the elements of a list that cannot overflow (chapter 27.4;
+// src/compiler-rs/dovy_mir/src/lower/within.rs).
+//
+// `range` finds the range of the elements of a local list and of the
+// function's `Int` variables from its source. What is computed from them
+// in MIR, in the lambdas that a joined `map` and `filter` run included,
+// has a range too: one interval for each whole `Int` local, which covers
+// every value it is ever given, whatever the path. A sum, difference or
+// product whose exact result is always an `Int` needs no check (`PROVED`),
+// and a loop whose only effect was that it might fail can go.
+//
+// Only functions that read elements with a range are looked at.
+
+import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM}
+import mir.{BinOp, Const, Function, MTy, Num, Operand, Place, Rvalue, Stmt, Terminator}
+import mir.{LIST_ELEMS, LIST_LEN, PROVED}
+
+// The longest list, and one.
+const COUNTS: Int = 72057594037927936
+
+// How often the ranges are made narrower again, at most.
+const DOWN: Int = 16
+
+// A local and a value it is given.
+value Set_(local: Int, to: Rvalue)
+
+// What is known of the `Int` locals: null until one is given a value.
+class Within(pub func: Function) {
+    pub var locals: List<Rg?> = []
+    // The ranges of `Function.elemRanges`, and whether a local holds a
+    // list's block, by local.
+    pub var elems: List<Rg?> = []
+    pub var blocks: List<Bool> = []
+
+    internal fun place(p: Place): Rg? {
+        if not (p.ty == MTy.I64) {
+            return ALL
+        }
+        if not p.deref {
+            return if func.locals[p.local] == MTy.I64 then locals[p.local] else ALL
+        }
+        if p.offset == LIST_ELEMS {
+            return elems[p.local] ?? ALL
+        }
+        if p.offset == LIST_LEN and blocks[p.local] {
+            return Rg(0, COUNTS)
+        }
+        return ALL
+    }
+
+    internal fun operand(o: Operand): Rg? {
+        match o {
+            Operand.Copy(p)  -> return place(p)
+            Operand.Const(c) -> match c {
+                Const.Int(v, ty) -> return if ty == MTy.I64 then Rg(v, v) else ALL
+                else             -> return ALL
+            }
+            else             -> return ALL
+        }
+    }
+
+    internal fun value_(v: Rvalue): Rg? {
+        match v {
+            Rvalue.Use(o)                -> return operand(o)
+            Rvalue.Bin(op, num, a, b, _) -> {
+                if not (num == Num.Int(64, true)) {
+                    return ALL
+                }
+                let x = operand(a) ?? return null
+                let y = operand(b) ?? return null
+                let of = sourceOp(op)
+                return if of < 0 then ALL else binaryRg(of, x, y)
+            }
+            else                         -> return ALL
+        }
+    }
+
+    // `o` names a local by its address: it may be given anything.
+    internal fun addressed(o: Operand) {
+        match o {
+            Operand.Addr(p) -> anything(p)
+            else            -> {}
+        }
+    }
+
+    internal fun anything(p: Place) {
+        if not p.deref {
+            locals[p.local] = ALL
+        }
+    }
+}
+
+fun sourceOp(op: BinOp): Int = match op {
+    BinOp.Add -> B_ADD
+    BinOp.Sub -> B_SUB
+    BinOp.Mul -> B_MUL
+    BinOp.Div -> B_DIV
+    BinOp.Rem -> B_REM
+    else      -> -1
+}
+
+// Whether the result of `op` on any two values of `a` and `b` is an `Int`:
+// an interval cut at an end of `Int` may have gone past it.
+fun alwaysFits(op: BinOp, a: Rg, b: Rg): Bool {
+    if op != BinOp.Add and op != BinOp.Sub and op != BinOp.Mul {
+        return false
+    }
+    let r = binaryRg(sourceOp(op), a, b)
+    return r.lo > BOTTOM and r.hi < TOP
+}
+
+fun sameRg(a: Rg?, b: Rg?): Bool {
+    if a != null and b != null {
+        return a.lo == b.lo and a.hi == b.hi
+    }
+    return a == null and b == null
+}
+
+extend FnLower {
+    // Leave out the overflow checks of the function that the ranges of its
+    // lists' elements and of its variables show can never fail.
+    internal fun settleSums() {
+        if func.elemRanges.isEmpty {
+            return
+        }
+        let w = Within(func)
+        for _ in func.locals {
+            w.locals.add(null)
+            w.elems.add(null)
+            w.blocks.add(false)
+        }
+        for r in func.elemRanges {
+            w.elems[r.local] = Rg(r.low, r.high)
+        }
+        for b in func.listBlocks {
+            w.blocks[b] = true
+        }
+        for p in func.params {
+            w.locals[p] = ALL
+        }
+        // What is written other than by an assignment of the whole `Int`.
+        var sets: List<Set_> = []
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(p, v)        -> {
+                        if not p.deref {
+                            let whole = p.offset == 0 and p.ty == MTy.I64
+                            if whole and func.locals[p.local] == MTy.I64 {
+                                sets.add(Set_(p.local, v))
+                            } else {
+                                w.anything(p)
+                            }
+                        }
+                        match v {
+                            Rvalue.Use(o)             -> w.addressed(o)
+                            Rvalue.Splat(o)           -> w.addressed(o)
+                            Rvalue.Un(_, _, o, _)     -> w.addressed(o)
+                            Rvalue.Cast(_, _, o, _)   -> w.addressed(o)
+                            Rvalue.Bin(_, _, x, y, _) -> {
+                                w.addressed(x)
+                                w.addressed(y)
+                            }
+                            Rvalue.Offset(x, y, _)    -> {
+                                w.addressed(x)
+                                w.addressed(y)
+                            }
+                            Rvalue.Fma(_, x, y, z)    -> {
+                                w.addressed(x)
+                                w.addressed(y)
+                                w.addressed(z)
+                            }
+                            Rvalue.Select(_, x, y, z) -> {
+                                w.addressed(x)
+                                w.addressed(y)
+                                w.addressed(z)
+                            }
+                        }
+                    }
+                    Stmt.Copy(dst, src)      -> {
+                        w.anything(dst)
+                        w.anything(src)
+                    }
+                    Stmt.Call(dest, _, args) -> {
+                        if dest != null and not computedAgain.contains(dest.local) {
+                            w.anything(dest)
+                        }
+                        for a in args {
+                            w.addressed(a)
+                        }
+                    }
+                }
+            }
+            match b.term {
+                Terminator.Branch(cond, _, _) -> w.addressed(cond)
+                else                          -> {}
+            }
+        }
+        // The variables of the source, where each has a local of its own.
+        let found = numbersOf()
+        if found != null {
+            let held = found.held()
+            var v = 0
+            while v < held.count {
+                let r = held[v]
+                let at = if r == null then null else varPlace(v)
+                if r != null and at != null and not at.deref and at.ty == MTy.I64 and w.locals[at.local] == null {
+                    w.locals[at.local] = r
+                }
+                v += 1
+            }
+        }
+        let open = sets.filter { w.locals[it.local] == null }
+        // Upward until nothing changes; what still moves after a few rounds
+        // may be anything.
+        var round = 0
+        var changed = true
+        while changed {
+            changed = false
+            for s in open {
+                let old = w.locals[s.local]
+                let now = joinRg(old, w.value_(s.to))
+                if not sameRg(now, old) {
+                    w.locals[s.local] = if round < 4 then now else ALL
+                    changed = true
+                }
+            }
+            round += 1
+        }
+        // Downward from there: what a value is made of bounds it again,
+        // like the remainder a loop keeps its sum below. Each turn holds
+        // for every value the one before it holds for.
+        var turn = 0
+        var moved = true
+        while moved and turn < DOWN {
+            var next = w.locals
+            for s in open {
+                next[s.local] = null
+            }
+            for s in open {
+                next[s.local] = joinRg(next[s.local], w.value_(s.to))
+            }
+            moved = false
+            for s in open {
+                if not sameRg(next[s.local], w.locals[s.local]) {
+                    moved = true
+                }
+            }
+            w.locals = next
+            turn += 1
+        }
+        for b in func.blocks {
+            for s in b.stmts {
+                match s.kind {
+                    Stmt.Assign(p, v) -> match v {
+                        Rvalue.Bin(op, num, a, c, _) -> {
+                            let x = w.operand(a)
+                            let y = w.operand(c)
+                            if num == Num.Int(64, true) and x != null and y != null and alwaysFits(op, x, y) {
+                                s.kind = Stmt.Assign(p, Rvalue.Bin(op, num, a, c, PROVED))
+                            }
+                        }
+                        else                         -> {}
+                    }
+                    else              -> {}
+                }
+            }
+        }
+    }
+}

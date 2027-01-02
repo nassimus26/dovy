@@ -1,0 +1,999 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Direct manipulation of any element (30.10): finders, queries, handles,
+// overrides and rules. A query walks the arena when it is used and keeps
+// no index; a handle is 16 bytes plus the identity it follows; overrides
+// and rules are sparse side tables.
+
+internal enum Cond {
+    Id(name: String)
+    RoleIs(role: Role)
+    Label(text: String)
+    Text(text: String)
+    LabelOrText(text: String)
+    Part(name: String)
+    View(name: String)
+    Inside(outer: Finder)
+    Containing(inner: Finder)
+    Kind(kind: u16)
+    Tooltip(text: String)
+}
+
+/// What a query looks for; `a + b` finds what matches both.
+/// How far a search reaches into lazy containers (30.10). `Built` sees
+/// what is built, and the items a container's declared labels name;
+/// `Scroll` also builds through containers that declare none, a viewport
+/// at a time, until it finds a match. Actions of a test use `Scroll`.
+pub enum Reach {
+    Built
+    Scroll
+}
+
+pub value Finder(conds: List<Cond>) : Add<Finder, Finder> {
+    pub fun add(other: Finder): Finder {
+        var xs = conds
+        for c in other.conds {
+            xs.add(c)
+        }
+        return Finder(xs)
+    }
+
+    /// Only elements inside one that `outer` finds.
+    pub fun inside(outer: Finder): Finder = add(Finder([Cond.Inside(outer)]))
+
+    /// Only elements with something inside that `inner` finds.
+    pub fun containing(inner: Finder): Finder = add(Finder([Cond.Containing(inner)]))
+}
+
+pub fun byId(name: String): Finder = Finder([Cond.Id(name)])
+pub fun byRole(role: Role): Finder = Finder([Cond.RoleIs(role)])
+pub fun byLabel(text: String): Finder = Finder([Cond.Label(text)])
+pub fun byText(text: String): Finder = Finder([Cond.Text(text)])
+pub fun byPart(name: String): Finder = Finder([Cond.Part(name)])
+/// The elements a component emits, by the component's name: what
+/// `byType<T>()` finds, for a name known only at run time.
+pub fun byView(name: String): Finder = Finder([Cond.View(name)])
+/// The roots of the components `T` emits: each `@View` function `F`
+/// declares a handle type `F` (30.2), so `byType<DatePicker>()` finds every
+/// `DatePicker` on the screen, checked by the compiler.
+pub fun byType<T>(): Finder = Finder([Cond.View(T.name)])
+/// A typed reference to an element the program builds itself (30.10):
+/// made by `ref<T>()` in a component and attached to the element with
+/// `Modifier.ref(r)`; `T` names what it refers to, such as a component's
+/// handle type (30.2). It follows the element's identity across reruns.
+pub class Ref<T>(
+    internal window: Window,
+    internal key: String,
+    internal typeName: String,
+) : Slot, ViewRef {
+    /// The identity it gives the element (30.2).
+    pub fun viewKey(): String = key
+
+    /// The type it refers to, checked when it is given to a component.
+    pub fun viewTypeName(): String = typeName
+
+    /// The element, while it is in the tree.
+    pub get handle: Handle? = window.find(Finder([Cond.Id(key)])).first()
+
+    /// Whether the element is in the tree.
+    pub get attached: Bool = handle != null
+}
+
+/// A reference kept at this place in the component, for an element it
+/// builds: `let field = ref<TextField>()`, then
+/// `TextField(..., modifier = Modifier.ref(field))` and
+/// `field.handle?.focus()`.
+pub fun ref<T>(): Ref<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`ref` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    if old != null {
+        let r = old as? Ref<T>
+        return r ?? fail(
+            "the ref at this place in `${w.scopeAt(w.composing).name}` changed its type",
+        )
+    }
+    let r = Ref<T>(w, "ref#${w.nextObserverKey()}", T.name)
+    w.putSlot(at, r)
+    return r
+}
+
+/// A string finds by label, then by text (Patrol's short finders).
+pub fun by(text: String): Finder = Finder([Cond.LabelOrText(text)])
+
+// A layer of properties above the declared ones (30.10).
+internal class Override() {
+    internal var enabled: Bool? = null
+    internal var hidden: Bool? = null
+    internal var label: String? = null
+    internal var focusOrder: Int? = null
+}
+
+// One stored entry applied to every match inside a container, now and
+// later.
+internal class Rule(
+    internal let id: Int,
+    internal let within: u64,
+    internal let finder: Finder,
+    internal let layer: Override,
+) {
+    internal var matched: Bool = false
+}
+
+/// A rule set on a container; `remove()` takes it away.
+pub value RuleHandle(window: Window, id: Int) {
+    pub fun show(): String = "RuleHandle($id)"
+
+    pub fun remove() {
+        window.rules.removeWhere { it.id == id }
+    }
+}
+
+extend Window {
+    // ---- semantics ----
+
+    internal fun roleOf(e: Element): Role {
+        let r = arena.at(e)
+        let m = modsAt(e, r)
+        if m != null and m.role != null {
+            return m.role ?? Role.None
+        }
+        return match r.kind {
+            K_TEXT      -> if texts.get(
+                r.props,
+            ).heading then Role.Heading else Role.Text
+            K_BUTTON    -> Role.Button
+            K_FIELD     -> Role.Input
+            K_CHECK     -> Role.Checkbox
+            K_GRID      -> Role.Grid
+            K_SCROLL    -> Role.ScrollView
+            K_GROUP     -> Role.Group
+            K_ROOT      -> Role.Window
+            K_DIALOG    -> Role.Dialog
+            K_LAZY      -> if lazies.get(
+                r.props,
+            ).columns > 1 then Role.Grid else Role.List
+            K_LAZY_ITEM -> Role.ListItem
+            K_CONTROL   -> self.controlRole(e)
+            else        -> Role.None
+        }
+    }
+
+    internal fun labelOf(e: Element): String? {
+        let r = arena.at(e)
+        if (r.flags & F_HAS_OVERRIDE) != 0 {
+            let o = overrides[e]
+            if o != null and o.label != null {
+                return o.label
+            }
+        }
+        let m = modsAt(e, r)
+        if m != null and m.label != null {
+            return m.label
+        }
+        return match r.kind {
+            K_BUTTON  -> buttons.get(r.props).label
+            K_FIELD   -> fields.get(r.props).label
+            K_CHECK   -> checks.get(r.props).label
+            K_TEXT    -> texts.get(r.props).text
+            K_DIALOG  -> dialogs.get(r.props).title
+            K_CONTROL -> controls.get(r.props).label
+            else      -> null
+        }
+    }
+
+    internal fun textOf(e: Element): String? = match arena.kind(e) {
+        K_CONTROL -> {
+            let p = controls.get(arena.props(e))
+            let c = p.choice?.peek() ?? -1
+            if p.style == C_LINK or p.style == C_TAB or p.style == C_MENU_ITEM or p.style == C_NAV_ITEM or p.style == C_CHIP or p.style == C_BADGE or p.style == C_TABLE_HEAD then p.label else if p.style == C_SELECT and c >= 0 and c < p.options.count then p.options[c] else if p.style == C_DATE and not p.hint.isEmpty then p.hint else null
+        }
+        K_TEXT    -> texts.get(arena.props(e)).text
+        K_BUTTON  -> buttons.get(arena.props(e)).label
+        K_FIELD   -> {
+            let p = fields.get(arena.props(e))
+            if p.secure then null else p.value.peek()
+        }
+        else      -> null
+    }
+
+    // ---- the effective properties: declared, then rules, then overrides ----
+
+    internal fun declaredEnabled(e: Element): Bool = match arena.kind(e) {
+        K_BUTTON  -> buttons.get(arena.props(e)).enabled
+        K_FIELD   -> fields.get(arena.props(e)).enabled
+        K_CHECK   -> checks.get(arena.props(e)).enabled
+        K_CONTROL -> controls.get(arena.props(e)).enabled
+        else      -> true
+    }
+
+    internal fun layered(e: Element): Override? {
+        var out: Override? = null
+        if not rules.isEmpty {
+            for r in rules {
+                if insideIdentity(e, r.within) and matches(e, r.finder) {
+                    r.matched = true
+                    out = r.layer
+                }
+            }
+        }
+        if arena.has(e, F_HAS_OVERRIDE) {
+            let o = overrides[e]
+            if o != null {
+                if out == null {
+                    return o
+                }
+                let merged = Override()
+                let base = out ?? fail("lost")
+                merged.enabled = o.enabled ?? base.enabled
+                merged.hidden = o.hidden ?? base.hidden
+                merged.label = o.label ?? base.label
+                merged.focusOrder = o.focusOrder ?? base.focusOrder
+                return merged
+            }
+        }
+        return out
+    }
+
+    internal fun isEnabled(e: Element): Bool {
+        let o = layered(e)
+        if o != null and o.enabled != null {
+            return o.enabled ?? true
+        }
+        return declaredEnabled(e)
+    }
+
+    internal fun isHidden(e: Element): Bool {
+        if rules.isEmpty and not arena.has(e, F_HAS_OVERRIDE) {
+            return false
+        }
+        let o = layered(e)
+        return o != null and o.hidden == true
+    }
+
+    internal fun insideIdentity(e: Element, within: u64): Bool {
+        if within == 0 {
+            return true
+        }
+        var c: Element = arena.parent(e)
+        while c != 0 {
+            if arena.identity(c) == within {
+                return true
+            }
+            c = arena.parent(c)
+        }
+        return false
+    }
+
+    // ---- matching ----
+
+    internal fun matches(e: Element, f: Finder): Bool {
+        for c in f.conds {
+            if not matchOne(e, c) {
+                return false
+            }
+        }
+        return true
+    }
+
+    internal fun matchOne(e: Element, c: Cond): Bool = match c {
+        Id(name)          -> ids[name] == e
+        RoleIs(r)         -> roleOf(e) == r
+        Label(t)          -> labelOf(e) == t
+        Text(t)           -> textOf(e) == t
+        LabelOrText(t)    -> labelOf(e) == t or textOf(e) == t
+        Part(name)        -> {
+            let m = modsOf(e)
+            m != null and m.part == name
+        }
+        View(name)        -> isViewRoot(e, name) or isBuiltin(e, name)
+        Inside(outer)     -> {
+            var p: Element = arena.parent(e)
+            var found = false
+            while p != 0 {
+                if matches(p, outer) {
+                    found = true
+                    break
+                }
+                p = arena.parent(p)
+            }
+            found
+        }
+        Containing(inner) -> findIn(e, inner).count > 0
+        Kind(k)           -> arena.kind(e) == k
+        Tooltip(t)        -> tooltipOf(e) == t
+    }
+
+    // Whether `e` is one of the elements a component named `name` emits
+    // into its parent.
+    // Whether `e` is the root of the built-in component `name` (a
+    // `@Component`), by its kind, its style or the name it carries.
+    internal fun isBuiltin(e: Element, name: String): Bool {
+        let kind = arena.kind(e)
+        let m = modsOf(e)
+        let tagged = if m == null then "" else m.component
+        if tagged != "" {
+            return tagged == name
+        }
+        let style: Int = if kind == K_CONTROL then Int(controls.get(arena.props(e)).style) else -1
+        return match name {
+            "Text"        -> kind == K_TEXT
+            "Button"      -> kind == K_BUTTON
+            "Checkbox"    -> kind == K_CHECK
+            "TextField"   -> kind == K_FIELD and not fields.get(arena.props(e)).multiline and not fields.get(arena.props(e)).secure
+            "TextArea"    -> kind == K_FIELD and fields.get(arena.props(e)).multiline
+            "SecureField" -> kind == K_FIELD and fields.get(arena.props(e)).secure
+            "Row"         -> kind == K_ROW
+            "Column"      -> kind == K_COLUMN
+            "Stack"       -> kind == K_STACK
+            "Grid"        -> kind == K_GRID
+            "Flow"        -> kind == K_FLOW
+            "Scroll"      -> kind == K_SCROLL
+            "Split"       -> kind == K_SPLIT
+            "Box"         -> kind == K_BOX
+            "Dialog"      -> kind == K_DIALOG
+            "Switch"      -> style == Int(C_SWITCH)
+            "Slider"      -> style == Int(C_SLIDER)
+            "ProgressBar" -> style == Int(C_PROGRESS)
+            "Link"        -> style == Int(C_LINK)
+            "Select"      -> style == Int(C_SELECT)
+            "MenuButton"  -> style == Int(C_MENU_BUTTON)
+            "MenuItem"    -> style == Int(C_MENU_ITEM)
+            "DatePicker"  -> style == Int(C_DATE)
+            "Chip"        -> style == Int(C_CHIP)
+            "IconButton"  -> style == Int(C_ICON_BUTTON) and not controls.get(arena.props(e)).flagged
+            "Divider"     -> style == Int(C_DIVIDER_LINE)
+            "Badge"       -> style == Int(C_BADGE)
+            "Avatar"      -> style == Int(C_AVATAR)
+            "Spinner"     -> style == Int(C_SPINNER)
+            "Icon"        -> style == Int(C_ICON)
+            "Picture"     -> style == Int(C_PICTURE)
+            "Canvas"      -> style == Int(C_CANVAS)
+            else          -> false
+        }
+    }
+
+    internal fun isViewRoot(e: Element, name: String): Bool {
+        let s = arena.scope(e)
+        let sc = scopeKept(s) ?? return false
+        if sc.name != name and not sc.name.endsWith(".$name") {
+            return false
+        }
+        return arena.parent(e) == sc.parentEl
+    }
+
+    // Every element below `root` that `f` matches, in tree order.
+    internal fun findIn(root: Element, f: Finder): List<Element> {
+        var out: List<Element> = []
+        var stack: List<Element> = []
+        arena.addLastFirst(root, &stack)
+        while true {
+            let e = stack.removeLast() ?? break
+            if matches(e, f) {
+                out.add(e)
+            }
+            arena.addLastFirst(e, &stack)
+        }
+        return out
+    }
+
+    internal fun handle(e: Element): Handle = Handle(self, e, arena.gen(e), arena.identity(e))
+
+    /// Every element of the window that `f` finds (30.10), reaching into
+    /// lazy containers as far as `reach` says.
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query = Query(self, 0, 0, f, reach)
+}
+
+/// Every element of the current window that `f` finds, from any code of
+/// the window: handlers, effects and tasks (30.10).
+pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
+    let w = currentWindow.get() ?? fail("`ui.find` is called outside a window")
+    return w.find(f, reach)
+}
+
+/// A lazy search, evaluated again each time it is used. Acting on it
+/// directly is strict: exactly one element must match.
+pub value Query(window: Window, root: Element, rootGen: u32, finder: Finder, reach: Reach = Reach.Built) : Expectable {
+    fun expectation(): QueryExpectation = QueryExpectation(self)
+
+    pub fun show(): String = "Query($finder)"
+
+    internal fun elements(): List<Element> = reaching(reach)
+
+    internal fun reaching(how: Reach): List<Element> {
+        if window.busy or window.root == 0 {
+            window.frame()
+        }
+        let xs = evaluate()
+        if not xs.isEmpty {
+            return xs
+        }
+        let from = if root == 0 then window.root else root
+        if window.reachByLabel(from, finder) {
+            return evaluate()
+        }
+        if how == Reach.Scroll and from != 0 and window.reachByScroll(from, { not evaluate().isEmpty }) {
+            return evaluate()
+        }
+        return xs
+    }
+
+    internal fun evaluate(): List<Element> {
+        var r = if root == 0 then window.root else root
+        if root != 0 and window.arena.gen(root) != rootGen {
+            return []
+        }
+        if r == 0 {
+            return []
+        }
+        return window.findIn(r, finder)
+    }
+
+    pub fun all(): List<Handle> = elements().map { window.handle(it) }
+    pub fun first(): Handle? {
+        let xs = elements()
+        return if xs.isEmpty then null else window.handle(xs[0])
+    }
+    pub fun last(): Handle? {
+        let xs = elements()
+        return if xs.isEmpty then null else window.handle(xs[xs.count - 1])
+    }
+    pub fun at(n: Int): Handle? {
+        let xs = elements()
+        return if n >= 0 and n < xs.count then window.handle(xs[n]) else null
+    }
+    pub get count: Int = elements().count
+
+    // The one element of a strict action, or a problem naming the matches.
+    internal fun one(action: String): Handle? {
+        let xs = reaching(if window.testing then Reach.Scroll else reach)
+        if xs.count == 1 {
+            return window.handle(xs[0])
+        }
+        let what = xs.map { window.describe(it) }.join(", ")
+        let msg =
+            if xs.isEmpty then "`$action` found nothing" else "`$action` found ${xs.count} elements: $what"
+        window.problems.add(msg)
+        if window.testing {
+            fail(msg)
+        }
+        return null
+    }
+
+    pub fun click() {
+        one("click")?.click()
+    }
+    pub fun focus() {
+        one("focus")?.focus()
+    }
+    pub fun enable() {
+        one("enable")?.enable()
+    }
+    pub fun disable() {
+        one("disable")?.disable()
+    }
+    pub fun reveal() {
+        one("reveal")?.reveal()
+    }
+    pub fun hide() {
+        one("hide")?.hide()
+    }
+    pub fun type(text: String) {
+        one("type")?.type(text)
+    }
+    pub fun setText(text: String) {
+        one("setText")?.setText(text)
+    }
+    /// What the one component found publishes, typed (30.2).
+    pub fun view<T: ViewType>(): T? = one("view")?.view<T>()
+    pub fun setValue(v: f64) {
+        one("setValue")?.setValue(v)
+    }
+    pub fun select(index: Int) {
+        one("select")?.select(index)
+    }
+
+    /// Searches inside the elements this query finds.
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
+        let h = first()
+        if h == null {
+            return Query(window, 0, 0, Finder([Cond.Id("\u{0}none")]))
+        }
+        let e = h.index
+        return Query(window, e, window.arena.gen(e), f, reach)
+    }
+
+    /// One stored entry applied to every match, now and to elements built
+    /// later (30.10).
+    pub fun rule(f: Finder, enabled: Bool? = null, hidden: Bool? = null, label: String? = null): RuleHandle {
+        let h = first()
+        let within: u64 = if h == null then 1 else window.arena.identity(h.index)
+        return window.addRule(within, f, enabled, hidden, label)
+    }
+}
+
+/// A handle to one element (30.10): the window, the element's slot and
+/// generation, and the identity it follows. A handle taken by key, id or
+/// `ref` finds its element again when it is built again.
+pub value Handle(window: Window, index: Element, gen: u32, identity: u64) {
+    pub fun show(): String {
+        let e = live()
+        return if e == 0 then "Handle(gone)" else "Handle(${window.describe(e)})"
+    }
+
+    /// What the component `T` that built this element publishes in its
+    /// `expose { }` block (30.2), typed: `find(byType<Picker>()).first()?.view<Picker>()?.open()`.
+    /// `null` when no enclosing `T` exposes anything.
+    pub fun view<T: ViewType>(): T? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        var s = window.arena.scope(e)
+        while s != 0 {
+            let sc = window.scopeKept(s) ?? return null
+            let h = sc.exposed
+            if h != null {
+                let t = T.fromHandle(h)
+                if t != null {
+                    return t
+                }
+            }
+            s = sc.parent
+        }
+        return null
+    }
+
+    /// The element now, or `null` while it is not in the tree.
+    pub get current: Handle? {
+        if Int(index) <= window.arena.slots and window.arena.gen(index) == gen and window.arena.kind(index) != 0 {
+            return self
+        }
+        if identity == 0 {
+            return null
+        }
+        let found = window.byIdentity(identity)
+        return if found == 0 then null else window.handle(found)
+    }
+
+    internal fun live(): Element {
+        let c = current
+        return if c == null then 0 else c.index
+    }
+
+    /// A name for the element while it is in the tree, the same for every
+    /// handle to it: what an accessibility bridge names its object by
+    /// (30.7). `window.elementByKey(key)` finds it again.
+    pub get key: String = "${index}_$gen"
+
+    /// The elements under it, in order, hidden ones left out: the tree
+    /// assistive technology walks (30.7).
+    pub get children: List<Handle> {
+        let e = live()
+        if e == 0 {
+            return []
+        }
+        var out: List<Handle> = []
+        for c in window.arena.children(e) {
+            if not window.isHidden(c) {
+                out.add(window.handle(c))
+            }
+        }
+        return out
+    }
+
+    /// The element it is in; `null` for the window's root.
+    pub get parent: Handle? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        let p = window.arena.parent(e)
+        return if p == 0 then null else window.handle(p)
+    }
+
+    /// Whether the keyboard can reach it.
+    pub get focusable: Bool {
+        let e = live()
+        return e != 0 and window.isFocusable(e)
+    }
+
+    /// Whether it takes typed text, and whether over several lines.
+    pub get editable: Bool {
+        let e = live()
+        return e != 0 and window.arena.kind(e) == K_FIELD
+    }
+
+    pub get multiline: Bool {
+        let e = live()
+        return e != 0 and window.arena.kind(e) == K_FIELD and window.fields.get(window.arena.props(e)).multiline
+    }
+
+    /// Whether a long press on it does something: it, or an element around
+    /// it, has `Modifier.onLongPress` or a `ContextMenu`. What a screen
+    /// reader may offer.
+    pub get takesLongPress: Bool {
+        let e = live()
+        return e != 0 and window.isEnabled(e) and window.longPressTaken(e)
+    }
+
+    /// The element's box in the window, in dp.
+    pub get bounds: Rect {
+        let e = live()
+        return if e == 0 then Rect(0, 0, 0, 0) else window.boundsOf(e)
+    }
+
+    pub get visible: Bool {
+        let e = live()
+        return e != 0 and not window.isHidden(e)
+    }
+
+    pub get enabled: Bool {
+        let e = live()
+        return e != 0 and window.isEnabled(e)
+    }
+
+    pub get focused: Bool {
+        let e = live()
+        return e != 0 and window.focusedEl == e
+    }
+
+    pub get role: Role {
+        let e = live()
+        return if e == 0 then Role.None else window.roleOf(e)
+    }
+
+    pub get label: String? {
+        let e = live()
+        return if e == 0 then null else window.labelOf(e)
+    }
+
+    /// The text shown; `null` for a secure field found by a query.
+    pub get text: String? {
+        let e = live()
+        return if e == 0 then null else window.textOf(e)
+    }
+
+    pub fun click() {
+        let e = live()
+        if e != 0 {
+            window.activate(e)
+        }
+    }
+
+    /// Whether a checkbox or switch is on, or a radio button or tab is
+    /// chosen; `null` for other elements.
+    pub get checked: Bool? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        return match window.arena.kind(e) {
+            K_CHECK   -> window.checks.get(window.arena.props(e)).value.peek()
+            K_CONTROL -> window.controlChecked(e)
+            else      -> null
+        }
+    }
+
+    /// A slider's value, or a progress bar's (`null` while not known);
+    /// `null` for other elements.
+    pub get value: f64? {
+        let e = live()
+        return if e != 0 and window.arena.kind(e) == K_CONTROL then window.controlValue(e) else null
+    }
+
+    /// Sets a slider's value, kept in its range and on its steps, as the
+    /// person would by dragging it.
+    pub fun setValue(v: f64) {
+        let e = live()
+        if e != 0 and window.arena.kind(e) == K_CONTROL and window.isEnabled(e) {
+            window.inWindow { window.setControlValue(e, v) }
+        }
+    }
+
+    /// Chooses the option or tab at `index` of a radio group or tab list
+    /// found by this handle (or of the one it is in).
+    pub fun select(index: Int) {
+        let e = live()
+        if e == 0 {
+            return
+        }
+        for c in window.descendantsOf(e) {
+            if window.arena.kind(c) == K_CONTROL {
+                let q = window.controls.get(window.arena.props(c))
+                if (q.style == C_RADIO or q.style == C_TAB) and q.index == index {
+                    window.activate(c)
+                    return
+                }
+            }
+        }
+    }
+
+    pub fun focus() {
+        let e = live()
+        if e != 0 {
+            window.focusElement(e, true)
+        }
+    }
+
+    pub fun enable() {
+        ownLayer().enabled = true
+    }
+
+    pub fun disable() {
+        ownLayer().enabled = false
+        let e = live()
+        if e != 0 and window.focusedEl == e {
+            window.focusFallback(e)
+        }
+    }
+
+    /// Shows an element hidden by `hide()`. (Named so because `show()`
+    /// is every type's text.)
+    pub fun reveal() {
+        ownLayer().hidden = false
+        window.relayout()
+    }
+
+    pub fun hide() {
+        ownLayer().hidden = true
+        window.relayout()
+    }
+
+    /// Sets properties its own code does not expose, as a layer above the
+    /// declared values, kept until `clearOverrides()`.
+    pub fun setOverride(enabled: Bool? = null, hidden: Bool? = null, label: String? = null, focusOrder: Int? = null) {
+        let o = ownLayer()
+        if enabled != null {
+            o.enabled = enabled
+        }
+        if hidden != null {
+            o.hidden = hidden
+        }
+        if label != null {
+            o.label = label
+        }
+        if focusOrder != null {
+            o.focusOrder = focusOrder
+        }
+        window.relayout()
+    }
+
+    pub fun clearOverrides() {
+        let e = live()
+        if e != 0 {
+            window.overrides.remove(e)
+            window.arena.set(e, F_HAS_OVERRIDE, false)
+            window.relayout()
+        }
+    }
+
+    internal fun ownLayer(): Override {
+        let e = live()
+        if e == 0 {
+            return Override()
+        }
+        let o = window.overrides[e]
+        if o != null {
+            return o
+        }
+        let n = Override()
+        window.overrides[e] = n
+        window.arena.set(e, F_HAS_OVERRIDE, true)
+        return n
+    }
+
+    /// Types `text` into a text field at the end of its text; the state
+    /// it is bound to changes with it.
+    pub fun type(text: String) {
+        let e = live()
+        if e == 0 or window.arena.kind(e) != K_FIELD or not window.isEnabled(e) {
+            return
+        }
+        window.focusElement(e, true)
+        let p = window.fields.get(window.arena.props(e))
+        let cs = window.synced(p)
+        p.caret = cs.count
+        p.anchor = cs.count
+        window.insertText(e, text)
+    }
+
+    /// Replaces the selection of a text field with `text`, the caret
+    /// after it.
+    pub fun insert(text: String) {
+        let e = live()
+        if e != 0 and window.arena.kind(e) == K_FIELD {
+            window.insertText(e, text)
+        }
+    }
+
+    /// The selection of a text field, in characters; a caret when empty.
+    pub get selection: TextRange? {
+        let e = live()
+        if e == 0 or window.arena.kind(e) != K_FIELD {
+            return null
+        }
+        let p = window.fields.get(window.arena.props(e))
+        window.synced(p)
+        return TextRange(min(p.anchor, p.caret), max(p.anchor, p.caret))
+    }
+
+    /// Where a text field draws the caret before character `index`, in dp:
+    /// a line's height, 2 dp wide. What a platform's input method needs to
+    /// place its candidates and its dictation cursor (iOS `caretRectForPosition:`).
+    pub fun caretRect(index: Int): Rect? {
+        let e = live()
+        if e == 0 or window.arena.kind(e) != K_FIELD {
+            return null
+        }
+        return window.caretRectOf(e, index)
+    }
+
+    /// Selects characters `start` to `end` of a text field (the caret at
+    /// `end`).
+    pub fun selectText(start: Int, end: Int) {
+        let e = live()
+        if e == 0 or window.arena.kind(e) != K_FIELD {
+            return
+        }
+        let p = window.fields.get(window.arena.props(e))
+        let cs = window.synced(p)
+        p.anchor = clamp(start, 0, cs.count)
+        p.caret = clamp(end, 0, cs.count)
+        window.needsPaint()
+    }
+
+    /// Replaces the text of a text field; the bound state changes with it.
+    pub fun setText(text: String) {
+        let e = live()
+        if e == 0 or window.arena.kind(e) != K_FIELD {
+            return
+        }
+        window.fields.get(window.arena.props(e)).value.value = text
+    }
+
+    /// Searches inside this element.
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
+        let e = live()
+        return Query(window, e, if e == 0 then u32(0) else window.arena.gen(e), f, reach)
+    }
+
+    /// The child at `index`, counting from 0.
+    pub fun item(index: Int): Handle? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        if window.arena.kind(e) == K_LAZY {
+            // Built, and scrolled into view, if it is not (30.10).
+            let item = window.reachLazy(e, index)
+            return if item == 0 then null else window.handle(item)
+        }
+        let kids = window.layoutKids(e)
+        return if index >= 0 and index < kids.count then window.handle(kids[index]) else null
+    }
+
+    /// The item of a lazy container whose key is `key`, built and scrolled
+    /// into view if it is not. Without an index by key this is a scan.
+    pub fun itemByKey<K: Hash>(key: K): Handle? {
+        let e = live()
+        if e == 0 or window.arena.kind(e) != K_LAZY {
+            return null
+        }
+        let p = window.lazies.get(window.arena.props(e))
+        let want = bitsOf(key.hash())
+        for i in 0..<p.count {
+            if p.keyAt(i) == want {
+                return item(i)
+            }
+        }
+        return null
+    }
+
+    /// Scrolls this element, a lazy container or a `Scroll`, by `delta` dp.
+    pub fun scrollBy(delta: f32) {
+        let e = live()
+        if e != 0 {
+            window.scrollElementBy(e, delta)
+            window.buildNow()
+        }
+    }
+
+    /// Scrolls a lazy container until item `index` is in view.
+    pub fun scrollTo(index: Int) {
+        let e = live()
+        if e != 0 and window.arena.kind(e) == K_LAZY {
+            window.reachLazy(e, index)
+        }
+    }
+
+    /// The cell of a grid at `row` and `column`, counting from 0; a
+    /// spanning cell answers for every track it covers.
+    pub fun cell(row: Int, column: Int): Handle? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        let g = window.gridOf(e)
+        if g == 0 {
+            let lz = window.lazyOf(e)
+            if lz == 0 or column < 0 {
+                return null
+            }
+            let p = window.lazies.get(window.arena.props(lz))
+            if p.columns < 2 or column >= p.columns {
+                return null
+            }
+            let item = window.reachLazy(lz, row * p.columns + column)
+            return if item == 0 then null else window.handle(item)
+        }
+        let found = window.gridCell(g, row, column)
+        return if found == 0 then null else window.handle(found)
+    }
+
+    /// One stored entry applied to every match inside this element, now
+    /// and later.
+    pub fun rule(f: Finder, enabled: Bool? = null, hidden: Bool? = null, label: String? = null): RuleHandle =
+        window.addRule(identity, f, enabled, hidden, label)
+}
+
+extend Window {
+    internal fun byIdentity(id: u64): Element = arena.withIdentity(id)
+
+    internal fun describe(e: Element): String {
+        let r = roleOf(e)
+        let l = labelOf(e)
+        return if l == null then r.name else "${r.name} \"$l\""
+    }
+
+    internal fun addRule(within: u64, f: Finder, enabled: Bool?, hidden: Bool?, label: String?): RuleHandle {
+        let o = Override()
+        o.enabled = enabled
+        o.hidden = hidden
+        o.label = label
+        ruleIds += 1
+        rules.add(Rule(ruleIds, within, f, o))
+        relayout()
+        return RuleHandle(self, ruleIds)
+    }
+
+    // Lays the window out again at the next frame.
+    internal fun relayout() {
+        needsLayout = true
+    }
+
+    // The grid an element is, or the grid its role says it is.
+    internal fun gridOf(e: Element): Element {
+        if arena.kind(e) == K_GRID {
+            return e
+        }
+        var k: Element = arena.first(e)
+        while k != 0 {
+            let g = gridOf(k)
+            if g != 0 {
+                return g
+            }
+            k = arena.next(k)
+        }
+        return 0
+    }
+
+    internal fun gridCell(g: Element, row: Int, column: Int): Element {
+        let p = grids.get(arena.props(g))
+        for k in layoutKids(g) {
+            let r = p.cellRow[k] ?? -1
+            let c = p.cellColumn[k] ?? -1
+            let m = modsOf(k)
+            let sr = if m == null then 1 else max(1, m.spanR)
+            let sc = if m == null then 1 else max(1, m.spanC)
+            if row >= r and row < r + sr and column >= c and column < c + sc {
+                return k
+            }
+        }
+        return 0
+    }
+}

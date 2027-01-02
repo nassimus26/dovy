@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc serve` (chapter 31.11), as `dovy serve`: runs `dovy-serve`, the
+// server of `.dovy` pages (`hosting/serve`), found through `DOVY_SERVE`,
+// beside this program or on `PATH`, with the same arguments. `dovyc
+// monitor` and `dovyc profile` (chapters 20.6 and 20.9) run `dovy-monitor`
+// (`tools/monitor`) in the same way, found through `DOVY_MONITOR`.
+
+import fs
+import os
+
+fun programFile(name: String): String =
+    if os.target().contains("windows") { "$name.exe" } else { name }
+
+// Where the program `name` is; the variable `variable` may say.
+fun findProgram(name: String, variable: String): String? {
+    let named = os.env(variable)
+    if named != null and named != "" {
+        return named
+    }
+    let exe = os.executablePath()
+    if exe != null {
+        let cut = max(exe.lastIndexOf("/")?.byte ?? -1, exe.lastIndexOf("\\")?.byte ?? -1)
+        let dir = if cut < 0 { "." } else { exe.__slice(0, cut) }
+        let beside = fs.join(dir, programFile(name))
+        if fs.exists(beside) {
+            return beside
+        }
+    }
+    let sep = if os.target().contains("windows") { ";" } else { ":" }
+    for d in (os.env("PATH") ?? "").split(sep) {
+        if d.isEmpty {
+            continue
+        }
+        let p = fs.join(d, programFile(name))
+        if fs.exists(p) and not fs.isDirectory(p) {
+            return p
+        }
+    }
+    return null
+}
+
+internal fun serveCommand(args: List<String>): Int =
+    runProgram("serve", "dovy-serve", "hosting/serve", "DOVY_SERVE", args.drop(1))
+
+internal fun monitorCommand(args: List<String>): Int =
+    runProgram(args[0], "dovy-monitor", "tools/monitor", "DOVY_MONITOR", args)
+
+// Runs the program `name`, whose source is `source`, for `dovyc COMMAND`.
+fun runProgram(
+    command: String,
+    name: String,
+    source: String,
+    variable: String,
+    args: List<String>,
+): Int {
+    let program = findProgram(name, variable) ?? {
+        if os.target().contains("windows") and source == "tools/monitor" {
+            printError("error: `dovyc $command` works on macOS and Linux, not on Windows yet")
+            return 1
+        }
+        printError(
+            "error: `dovyc $command` runs `${programFile(name)}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release $source -o ${programFile(name)}` (or set $variable to its path)",
+        )
+        return 1
+    }
+    return become(program, args)
+}
+
+@When(os != "windows")
+@Foreign("calloc")
+unsafe fun zeroedWords(count: c.Size, size: c.Size): Ptr<Int>?
+@When(os != "windows")
+@Foreign("execvp")
+unsafe fun replaceProcess(program: c.Str, args: Ptr<Int>): c.Int
+
+// Runs `program` in the place of this process: a signal sent to it is then
+// the program's own to answer, as `dovyc profile` does by writing its
+// recording. Returns only when it cannot be run.
+@When(os != "windows")
+fun become(program: String, args: List<String>): Int {
+    unsafe {
+        // The arguments' addresses, the program's name first, then a zero.
+        let words = zeroedWords(u64(args.count + 2), 8) ?? fail("no memory for the arguments")
+        words.write(program.toC().address)
+        for i in 0..<args.count {
+            words.offset(i + 1).write(args[i].toC().address)
+        }
+        _ = replaceProcess(program.toC(), words)
+    }
+    printError("error: cannot run $program")
+    return 1
+}
+
+// Windows has no such call, and no such signals.
+@When(os == "windows")
+fun become(program: String, args: List<String>): Int {
+    match os.run(program, args, inherit = true) {
+        Ok(out) -> return out.status
+        Err(e)  -> {
+            printError("error: cannot run $program: ${e.message}")
+            return 1
+        }
+    }
+}

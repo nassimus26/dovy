@@ -9,7 +9,7 @@ Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model
 `Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`. Arithmetic broadcasts like NumPy's, `@` is the matrix product, views such as `.t`, `slice` and `row` copy nothing, and reductions work on the whole tensor or along an axis. `.npy` files load and save with `loadNpy`, `openNpy` (row by row) and `saveNpy`.
 
 ```kotlin dovy
-import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
+import dovy.ai.tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
 
 fun main() {
     // f32, sizes past the lanes, with a ragged tail.
@@ -68,10 +68,28 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
-**Fused element-wise functions.** `x * w + bias` on tensors makes a new tensor for each operation. Mark a function `@Fused` and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+**Chains of operations.** An expression of several element-wise operations on `f32` tensors, such as `(x * w + bias).tanh() - x`, is computed in one pass: the compiler writes one function for it, and no tensor is made in between. On a device's tensors (`gpu.tensor`), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one. Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own.
 
 ```kotlin dovy
-import tensor.{Tensor, vector}
+import dovy.ai.tensor.{Tensor, vector}
+
+fun update(x: Tensor<f32>, w: Tensor<f32>, bias: f32): Tensor<f32> = (x * w + bias).relu() - x
+
+fun main() {
+    let x = vector([f32(1), f32(-2), f32(0.5)])
+    let w = vector([f32(2), f32(0.25), f32(-1)])
+    print(update(x, w, 0.5).toList())
+}
+```
+
+```text
+[1.5, 2, -0.5]
+```
+
+**Fused functions.** Mark a function `@Fused` and its whole body, its `let`s included, runs as one loop over the elements, for `f64` tensors too. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`) compiles the loop through MLIR into a kernel linked with the program. On Linux, `dovy toolchain mlir` downloads them for your version of `dovy`; elsewhere, install LLVM with MLIR. They are looked for in `DOVY_MLIR`, in that download, on `PATH` and beside clang. Other builds and the interpreter run the same operations as a loop written in Dovy. Both give the same bytes. Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, vector}
 
 @Fused
 fun gate(x: Tensor<f64>, w: Tensor<f64>, bias: f64): Tensor<f64> {
@@ -93,7 +111,7 @@ fun main() {
 A function that returns a tuple of tensors computes them all in that one loop, and what they share only once:
 
 ```kotlin dovy
-import tensor.{Tensor, vector}
+import dovy.ai.tensor.{Tensor, vector}
 
 @Fused
 fun rotated(x: Tensor<f64>, y: Tensor<f64>, angle: f64): (Tensor<f64>, Tensor<f64>) {
@@ -112,13 +130,78 @@ fun main() {
 [1, 0] [0, 2]
 ```
 
+A result may end in `sum()` or `mean()`, added up in the same loop. A loss is then one pass that makes no tensor but its result, a tensor of no dimension with the bits `tensor`'s own `sum()` gives:
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, vector}
+
+@Fused
+fun squaredError(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let d = x - y
+    return (d * d).mean()
+}
+
+fun main() {
+    print(squaredError(vector([1.0, 2.0]), vector([0.0, 4.0])).item())
+}
+```
+
+```text
+2.5
+```
+
+`sum` and `mean` also take an axis, written as a number, and `keep`: each row, or each column, is added up in the loop that computes its elements. All the sums of one function are along the same axis:
+
+```kotlin dovy
+import dovy.ai.tensor.{Tensor, matrix}
+
+@Fused
+fun distances(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+    let d = x - y
+    return (d * d).sum(-1)
+}
+
+fun main() {
+    let a = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let b = matrix([[0.0, 0.0], [3.0, 1.0]])
+    print(distances(a, b).toList())
+}
+```
+
+```text
+[5, 9]
+```
+
+The tensors may be ragged, all with the same rows. What is computed for each element is a ragged tensor, and `rowSums()` and `rowMeans()` give one value (or one item) for each row:
+
+```kotlin dovy
+import dovy.ai.tensor.{RaggedTensor, Tensor, ragged, vector}
+
+@Fused
+fun weighted(x: RaggedTensor<f64>, w: RaggedTensor<f64>): (RaggedTensor<f64>, Tensor<f64>) {
+    let p = x * w
+    return (p, p.rowSums())
+}
+
+fun main() {
+    let x = ragged([vector([1.0, 2.0, 3.0]), vector([4.0])])
+    let w = ragged([vector([0.5, 0.25, 0.0]), vector([2.0])])
+    let (products, sums) = weighted(x, w)
+    print("${products.lengths} ${products.values.toList()} ${sums.toList()}")
+}
+```
+
+```text
+[3, 1] [0.5, 0.5, 0, 8] [1, 8]
+```
+
 ## Neural networks: the ml package
 
 `ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `Conv3d` and the transposed convolutions, with dilation, groups, `padding = SAME` and the padding modes, `Unfold`, `Fold`, `PixelShuffle`, `PixelUnshuffle`, max, average, adaptive and power-average pooling in one to three dimensions, `MaxUnpool`, `Upsample` and `interpolate`, the padding layers, `BatchNorm1d/2d/3d`, `InstanceNorm1d/2d/3d`, `LayerNorm`, `GroupNorm`, `RMSNorm`, `LocalResponseNorm`, `Embedding` with `maxNorm` and sparse gradients for `SparseAdam`, `EmbeddingBag`, `MultiHeadAttention` with masks and cross-attention, `scaledDotProductAttention` with grouped-query heads, `GroupedQueryAttention` with rotary positions, sliding windows and a `KVCache` for generation, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `RNN`, `GRU` and `LSTM` with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, `Residual`, `Dropout`, the model tools `ModuleList`, `ModuleDict`, `Bilinear`, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions `normalize`, `cosineSimilarity`, `gridSample` and their kin, and the activations of `torch.nn` under their PyTorch names and arguments: `LeakyReLU(negativeSlope)`, `PReLU`, `ELU`, `SELU`, `Mish`, `Softplus`, `Hardswish`, `Softmax(dim)`, `LogSoftmax(dim)`, `GLU(dim)`, `SwiGLU`, `GeGLU` and the rest, each also a function, `leakyRelu(x)`, `logSoftmax(x, dim)`), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy` with class weights and label smoothing, `l1`, `smoothL1`, `nll`, `kl`, `binaryCrossEntropyWithLogits`, `ctc`, the margin losses, `focal`, `dice` and the rest of `torch.nn`'s, each giving the gradients of its inputs), optimizers (`SGD` with momentum, `Adam`, `AdamW`, `RMSprop`, `NAdam`, `RAdam`, `Lion`, `LAMB`, `LBFGS` and the rest of `torch.optim`, with its rate schedules: `StepLR`, `CosineAnnealingLR`, `OneCycleLR`, `ReduceLROnPlateau` and others), mixed precision with a loss scaler, and data loaders over files.
 
 ```kotlin dovy
-import tensor.{Tensor, tensor}
-import ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
+import dovy.ai.tensor.{Tensor, tensor}
+import dovy.ai.ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
 
 fun main() {
     let x: Tensor<f32> = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
@@ -169,8 +252,8 @@ true
 `forward` and `backward` keep a layer's last call only. To apply one layer several times before running back, as a step of a recurrence does, `apply` returns each call's output with its own pullback, and a `Tape` runs a chain of them back:
 
 ```kotlin dovy
-import ml.{Linear, Tanh, Sequential, Tape, mse}
-import tensor.{Tensor, tensor}
+import dovy.ai.ml.{Linear, Tanh, Sequential, Tape, mse}
+import dovy.ai.tensor.{Tensor, tensor}
 
 fun main() {
     let step = Sequential([Linear(2, 2, seed = 1), Tanh()])
@@ -195,9 +278,9 @@ fun main() {
 Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model.safetensors")`, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: `nn.MultiheadAttention` packs query, key and value into one `in_proj_weight`, which `loadTorch` splits:
 
 ```kotlin dovy
-import tensor.{Tensor, randn}
-import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
-import fs
+import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
+import dovy.fs
 
 fun main() {
     let packed = randn<f32>([12, 4], seed = 1)
@@ -260,8 +343,8 @@ true
 - Optimizers (`ml.SGD`, `ml.Adam`) update weights in place, and gradients are summed and cleared in place, so a training step allocates no new tensors for parameters, gradients or optimizer state.
 
 ```kotlin dovy
-import math.diff
-import math.diff.{grad, valueAndGrad}
+import dovy.math.diff
+import dovy.math.diff.{grad, valueAndGrad}
 
 @Differentiable
 fun square(x: f64): f64 = x * x
@@ -289,9 +372,9 @@ true
 Gradients of tensor functions work the same way. Below, a two-layer network learns XOR from the gradients `valueAndGrad` gives for its four weight tensors, with no backward pass written anywhere; a recurrent loop over a `var` is differentiated through its iterations; and a curve with one input and three outputs gets its derivative in forward mode with `jvp`, and its Jacobian:
 
 ```kotlin dovy
-import math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
-import tensor.{Tensor, tensor, vector, randn}
-import ml.{Sequential, Linear, Tanh}
+import dovy.math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
+import dovy.ai.tensor.{Tensor, tensor, vector, randn}
+import dovy.ai.ml.{Sequential, Linear, Tanh}
 
 // Two layers and a squared error: the compiler writes the gradient
 // with respect to all four weight tensors.
@@ -360,8 +443,8 @@ after 300 steps below 0.001: true
 A model's parameters can be grouped in a `value` whose fields are scalars, tensors or other such values. The gradient of a value parameter is then a value of the same type, field for field, and a value (or one of its value fields, or a constructor call) passes whole to another `@Differentiable` function:
 
 ```kotlin dovy
-import math.diff.{grad}
-import tensor.{Tensor, tensor, vector}
+import dovy.math.diff.{grad}
+import dovy.ai.tensor.{Tensor, tensor, vector}
 
 value Dense(weight: Tensor<f64>, bias: Tensor<f64>)
 
@@ -394,8 +477,8 @@ The other transforms take values too: `jvp(netLoss)(net, x, dnet, dx)` takes a t
 A network of any depth takes its layers' weights as a `List<Tensor>`. Its gradient is a list of the same length. In the body, such a list is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another `@Differentiable` function:
 
 ```kotlin dovy
-import math.diff.{grad}
-import tensor.{Tensor, tensor}
+import dovy.math.diff.{grad}
+import dovy.ai.tensor.{Tensor, tensor}
 
 @Differentiable
 fun deep(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
@@ -420,11 +503,11 @@ fun main() {
 `ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:
 
 ```kotlin dovy
-import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
-import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
-import math.diff.{jvp}
-import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
-import tensor.{Tensor, tensor, randn}
+import dovy.ai.ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
+import dovy.ai.ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
+import dovy.math.diff.{jvp}
+import dovy.ai.ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
+import dovy.ai.tensor.{Tensor, tensor, randn}
 
 @Differentiable
 fun twoLayers(x: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>, y: Tensor<f32>): f32 =
@@ -606,8 +689,8 @@ adam true true
 `Batches` cuts a dataset into batches; `each` gathers the next batches on a fiber while the body trains on the current one, so reading and decoding overlap the arithmetic. Tensors cross fibers like other values. `openNpy` and `FileBatches` read files larger than memory row by row.
 
 ```kotlin dovy
-import tensor.{Tensor, arange, randn}
-import ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
+import dovy.ai.tensor.{Tensor, arange, randn}
+import dovy.ai.ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
 
 fun train(prefetched: Bool): List<f32> {
     let steps: Tensor<f32> = arange(40)
@@ -663,8 +746,8 @@ true
 `layer.autocast(Precision.Bf16)` (or `F16`) runs a layer's matrix products on operands rounded to half precision, accumulates in `f32` and rounds the result once, while parameters and gradients stay `f32`. A `LossScaler` keeps small `f16` gradients from flushing to zero.
 
 ```kotlin dovy
-import tensor.{Tensor, randn}
-import ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
+import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
 
 fun largest(t: Tensor<f32>): f32 = t.map({ v -> if v < f32(0) { -v } else { v } }).max().item()
 
@@ -737,11 +820,11 @@ true
 `onDevice(model, dev)` copies a model's parameters to a GPU and gives the same model there. Its tensors are `DeviceTensor`s, a type of their own, so the compiler refuses to mix one with a `Tensor` on the CPU. A training step runs entirely on the device: the clipping (`maxNorm`) and the optimizer are kernels too, and only reading `loss.value` waits for the result.
 
 ```kotlin dovy
-import gpu.{Device}
-import gpu.tensor.{DeviceIds, crossEntropy}
-import ml.{Linear, ReLU, Sequential}
-import ml.device.{DeviceAdam, onDevice}
-import tensor.{Tensor, randn}
+import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{DeviceIds, crossEntropy}
+import dovy.ai.ml.{Linear, ReLU, Sequential}
+import dovy.ai.ml.device.{DeviceAdam, onDevice}
+import dovy.ai.tensor.{Tensor, randn}
 
 fun main(): Result<Unit> {
     let dev = Device.best()?                 // CUDA, ROCm, Metal, else the CPU
@@ -770,6 +853,30 @@ true
 
 Every layer of the chapter has a form there, recurrent ones, normalizations and convolutions of any kind included, but for quantization-aware training: `onDevice` gives an `Err` for a model that holds one. For a model whose parts you call yourself, put them in a `ModuleDict` and ask for each: `(net.part("decoder") as? DeviceDecoder)` has `decode(target, memory)`, and a `DeviceRecurrent` has `run(x, lengths = [7, 4])` for sequences of several lengths. `net.save("model.safetensors")` and `net.load(...)` write and read the same file as `ml.save` and `ml.load`, so a model trained on a GPU loads on the CPU and back.
 
+When a batch does not fit, `dev.useMixedPrecision(kept = true)` before training keeps what the backward pass reads in `bf16`, half the size. Parameters, gradients and the optimizer stay `f32`, the gradients change by less than 1%, and a step takes a little longer for the copies:
+
+```kotlin dovy
+import dovy.ai.gpu.{Device}
+import dovy.ai.ml.{Linear, ReLU, Sequential}
+import dovy.ai.ml.device.{onDevice}
+import dovy.ai.tensor.{Tensor, randn}
+
+fun main(): Result<Unit> {
+    let dev = Device.best()?
+    dev.useMixedPrecision(kept = true)
+    let net = onDevice(Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)]), dev)?
+    let x: Tensor<f32> = randn([16, 8], seed = 3)
+    let y = net.forwardFrom(x)               // the layers keep their inputs in bf16
+    net.backwardParameters(y)
+    print(dev.keepsBf16)
+    Ok(Unit)
+}
+```
+
+```text
+true
+```
+
 `x.to(dev)` (from `gpu.tensor`) copies a tensor of your own to the device, the operations of `Tensor` work on the copy, and `toCpu()` brings a result back. Without a GPU `Device.best()` is the CPU, where the kernels give the same results far slower than `Tensor` does: train with the model itself there. The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. `sh bench/ai/gpu/run.sh` times them on yours, beside PyTorch.
 
 ## Parallel and distributed training
@@ -777,7 +884,7 @@ Every layer of the chapter has a form there, recurrent ones, normalizations and 
 `dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster, and `ml.cluster.DataParallel` is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and `save` and `resume` checkpoint the run ([Parallel and distributed](../ai/docs/parallel-and-distributed.md)).
 
 ```kotlin dovy preview
-import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+import dovy.ai.ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
 
 fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
 
@@ -796,8 +903,8 @@ dataParallel({ -> net() }, { p, t -> mse(p, t) }, workers = 4) { dp ->
 The losses are the same as one model trained on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:
 
 ```kotlin dovy
-import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
-import tensor.{tensor}
+import dovy.ai.ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+import dovy.ai.tensor.{tensor}
 
 fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
 
@@ -941,7 +1048,7 @@ true
 `math` has `BigInt` for integers of any size and `Decimal` for exact decimal arithmetic (sums and products are exact, quotients carry 34 digits, with rounding modes), the types money and number theory need.
 
 ```kotlin dovy
-import math.{Decimal, Rounding}
+import dovy.math.{Decimal, Rounding}
 
 fun main() {
     let a = Decimal.parse("19.99") ?? return
@@ -993,7 +1100,7 @@ true
 `math.Random` gives numbers for simulations, sampling, games and tests. Given a seed, it gives the same numbers on every machine and in every build (it is xoshiro256**, a fixed algorithm); without one it draws a seed from the system and keeps it in `startSeed`, so a run that went wrong can be repeated. It is never for secrets: keys and tokens come from `crypto.random`.
 
 ```kotlin dovy
-import math.{Random}
+import dovy.math.{Random}
 
 fun main() {
     let dice = Random(seed = 7)

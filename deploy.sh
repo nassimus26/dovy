@@ -272,7 +272,7 @@ done
 # they stay in the repository.
 rm -f "$stage/spec/decisions.md" "$stage/spec/roadmap.md"
 # Each Ecosystem product's documentation, beside its pages.
-for pair in db:dovy-db cache:dovy-cache stream:dovy-broker ai:dovy-ai ui:dovy-ui packages/flow:dovy-flow; do
+for pair in products/db:dovy-db products/cache:dovy-cache products/broker:dovy-broker ai:dovy-ai products/ui:dovy-ui products/flow/flow:dovy-flow; do
     src="${pair%%:*}/docs"
     dst="$stage/${pair#*:}"
     if [ -d "$src" ]; then
@@ -284,7 +284,7 @@ done
 mkdir -p "$stage/docs/ai" "$stage/skills/dovy"
 cp docs/ai/*.md "$stage/docs/ai/"
 cp SPEC.md LICENSE-DOCS COMMERCIAL-LICENSE.md "$stage/"
-cp .claude/skills/dovy/SKILL.md "$stage/skills/dovy/"
+cp docs/ai/skill/SKILL.md "$stage/skills/dovy/"
 # The releases for the editor plugins and `dovy toolchain`, for networks
 # that block GitHub: releases/index.json, which points at GitHub's downloads
 # (DOVY_MIRROR_RELEASES=1 also copies the newest release's archives, more than

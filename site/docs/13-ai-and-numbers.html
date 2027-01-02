@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -139,7 +139,7 @@
 </div>
 <h2 id="tensors">Tensors</h2>
 <p><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>. Arithmetic broadcasts like NumPy's, <code>@</code> is the matrix product, views such as <code>.t</code>, <code>slice</code> and <code>row</code> copy nothing, and reductions work on the whole tensor or along an axis. <code>.npy</code> files load and save with <code>loadNpy</code>, <code>openNpy</code> (row by row) and <code>saveNpy</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}
 
 fun main() {
     // f32, sizes past the lanes, with a ragged tail.
@@ -193,12 +193,26 @@ Tensor[1]([0.9999999999999999])
 Tensor[2, 3]([[-3, -9, -1], [-7, -2, -8]])
 Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
-<p><strong>Fused element-wise functions.</strong> <code>x * w + bias</code> on tensors makes a new tensor for each operation. Mark a function <code>@Fused</code> and its body runs as one loop over the elements, with no tensor in between.</p>
+<p><strong>Chains of operations.</strong> An expression of several element-wise operations on <code>f32</code> tensors, such as <code>(x * w + bias).tanh() - x</code>, is computed in one pass: the compiler writes one function for it, and no tensor is made in between.</p>
 <details class="deep"><summary>Read more</summary>
+<p>On a device's tensors (<code>gpu.tensor</code>), the whole expression is one kernel, launched once. There is nothing to mark, and the results are those of the operations one by one.</p>
+<p>Write the chain as one expression: an intermediate result with a name of its own is a tensor of its own.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, vector}
+
+fun update(x: Tensor&lt;f32&gt;, w: Tensor&lt;f32&gt;, bias: f32): Tensor&lt;f32&gt; = (x * w + bias).relu() - x
+
+fun main() {
+    let x = vector([f32(1), f32(-2), f32(0.5)])
+    let w = vector([f32(2), f32(0.25), f32(-1)])
+    print(update(x, w, 0.5).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[1.5, 2, -0.5]</div></div>
+<p><strong>Fused functions.</strong> Mark a function <code>@Fused</code> and its whole body, its <code>let</code>s included, runs as one loop over the elements, for <code>f64</code> tensors too.</p>
 <p>Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>), and its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>.</p>
-<p>A build that finds MLIR's tools (<code>mlir-opt</code> and <code>mlir-translate</code>, in <code>DOVY_MLIR</code>, on <code>PATH</code> or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy.</p>
-<p>Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. <code>tanh</code> and <code>exp</code> are slower than the tensor methods for now, which compute them on vector polynomials.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, vector}
+<p>A build that finds MLIR's tools (<code>mlir-opt</code> and <code>mlir-translate</code>) compiles the loop through MLIR into a kernel linked with the program. On Linux, <code>dovy toolchain mlir</code> downloads them for your version of <code>dovy</code>; elsewhere, install LLVM with MLIR.</p>
+<p>They are looked for in <code>DOVY_MLIR</code>, in that download, on <code>PATH</code> and beside clang. Other builds and the interpreter run the same operations as a loop written in Dovy. Both give the same bytes.</p>
+<p>Compiled, a chain of arithmetic runs about four times faster than the tensor operations one by one; as a loop in Dovy it can be slower than they are.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, vector}
 
 @Fused
 fun gate(x: Tensor&lt;f64&gt;, w: Tensor&lt;f64&gt;, bias: f64): Tensor&lt;f64&gt; {
@@ -213,7 +227,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [2.5205212496559746, 0.25, 0.25]</div></div>
 <p>A function that returns a tuple of tensors computes them all in that one loop, and what they share only once:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, vector}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, vector}
 
 @Fused
 fun rotated(x: Tensor&lt;f64&gt;, y: Tensor&lt;f64&gt;, angle: f64): (Tensor&lt;f64&gt;, Tensor&lt;f64&gt;) {
@@ -227,12 +241,56 @@ fun main() {
     print("${x.toList()} ${y.toList()}")
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [1, 0] [0, 2]</div></div>
+<p>A result may end in <code>sum()</code> or <code>mean()</code>, added up in the same loop. A loss is then one pass that makes no tensor but its result, a tensor of no dimension with the bits <code>tensor</code>'s own <code>sum()</code> gives:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, vector}
+
+@Fused
+fun squaredError(x: Tensor&lt;f64&gt;, y: Tensor&lt;f64&gt;): Tensor&lt;f64&gt; {
+    let d = x - y
+    return (d * d).mean()
+}
+
+fun main() {
+    print(squaredError(vector([1.0, 2.0]), vector([0.0, 4.0])).item())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+2.5</div></div>
+<p><code>sum</code> and <code>mean</code> also take an axis, written as a number, and <code>keep</code>: each row, or each column, is added up in the loop that computes its elements. All the sums of one function are along the same axis:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, matrix}
+
+@Fused
+fun distances(x: Tensor&lt;f64&gt;, y: Tensor&lt;f64&gt;): Tensor&lt;f64&gt; {
+    let d = x - y
+    return (d * d).sum(-1)
+}
+
+fun main() {
+    let a = matrix([[1.0, 2.0], [3.0, 4.0]])
+    let b = matrix([[0.0, 0.0], [3.0, 1.0]])
+    print(distances(a, b).toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[5, 9]</div></div>
+<p>The tensors may be ragged, all with the same rows. What is computed for each element is a ragged tensor, and <code>rowSums()</code> and <code>rowMeans()</code> give one value (or one item) for each row:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{RaggedTensor, Tensor, ragged, vector}
+
+@Fused
+fun weighted(x: RaggedTensor&lt;f64&gt;, w: RaggedTensor&lt;f64&gt;): (RaggedTensor&lt;f64&gt;, Tensor&lt;f64&gt;) {
+    let p = x * w
+    return (p, p.rowSums())
+}
+
+fun main() {
+    let x = ragged([vector([1.0, 2.0, 3.0]), vector([4.0])])
+    let w = ragged([vector([0.5, 0.25, 0.0]), vector([2.0])])
+    let (products, sums) = weighted(x, w)
+    print("${products.lengths} ${products.values.toList()} ${sums.toList()}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[3, 1] [0.5, 0.5, 0, 8] [1, 8]</div></div>
 </details>
 <h2 id="neural-networks-the-ml-package">Neural networks: the ml package</h2>
 <p><code>ml</code> has layers (<code>Linear</code>, <code>Conv1d</code>, <code>Conv2d</code>, <code>Conv3d</code> and the transposed convolutions, with dilation, groups, <code>padding = SAME</code> and the padding modes, <code>Unfold</code>, <code>Fold</code>, <code>PixelShuffle</code>, <code>PixelUnshuffle</code>, max, average, adaptive and power-average pooling in one to three dimensions, <code>MaxUnpool</code>, <code>Upsample</code> and <code>interpolate</code>, the padding layers, <code>BatchNorm1d/2d/3d</code>, <code>InstanceNorm1d/2d/3d</code>, <code>LayerNorm</code>, <code>GroupNorm</code>, <code>RMSNorm</code>, <code>LocalResponseNorm</code>, <code>Embedding</code> with <code>maxNorm</code> and sparse gradients for <code>SparseAdam</code>, <code>EmbeddingBag</code>, <code>MultiHeadAttention</code> with masks and cross-attention, <code>scaledDotProductAttention</code> with grouped-query heads, <code>GroupedQueryAttention</code> with rotary positions, sliding windows and a <code>KVCache</code> for generation, <code>TransformerEncoderLayer</code> and <code>TransformerDecoderLayer</code>, <code>RNN</code>, <code>GRU</code> and <code>LSTM</code> with their cells, bidirectional and over packed sequences of different lengths, positional embeddings, <code>Residual</code>, <code>Dropout</code>, the model tools <code>ModuleList</code>, <code>ModuleDict</code>, <code>Bilinear</code>, freezing, hooks, weight averaging and pruning, int8, int4 and FP8 quantization, the functions <code>normalize</code>, <code>cosineSimilarity</code>, <code>gridSample</code> and their kin, and the activations of <code>torch.nn</code> under their PyTorch names and arguments: <code>LeakyReLU(negativeSlope)</code>, <code>PReLU</code>, <code>ELU</code>, <code>SELU</code>, <code>Mish</code>, <code>Softplus</code>, <code>Hardswish</code>, <code>Softmax(dim)</code>, <code>LogSoftmax(dim)</code>, <code>GLU(dim)</code>, <code>SwiGLU</code>, <code>GeGLU</code> and the rest, each also a function, <code>leakyRelu(x)</code>, <code>logSoftmax(x, dim)</code>), initializers (<code>xavierUniform</code>, <code>kaimingNormal</code>, <code>orthogonal</code> and others), losses (<code>mse</code>, <code>crossEntropy</code> with class weights and label smoothing, <code>l1</code>, <code>smoothL1</code>, <code>nll</code>, <code>kl</code>, <code>binaryCrossEntropyWithLogits</code>, <code>ctc</code>, the margin losses, <code>focal</code>, <code>dice</code> and the rest of <code>torch.nn</code>'s, each giving the gradients of its inputs), optimizers (<code>SGD</code> with momentum, <code>Adam</code>, <code>AdamW</code>, <code>RMSprop</code>, <code>NAdam</code>, <code>RAdam</code>, <code>Lion</code>, <code>LAMB</code>, <code>LBFGS</code> and the rest of <code>torch.optim</code>, with its rate schedules: <code>StepLR</code>, <code>CosineAnnealingLR</code>, <code>OneCycleLR</code>, <code>ReduceLROnPlateau</code> and others), mixed precision with a loss scaler, and data loaders over files.</p>
 <details class="deep"><summary>Read more</summary>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, tensor}
-import ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, tensor}
+import dovy.ai.ml.{Sequential, Linear, Tanh, ReLU, Adam, SGD, mse, crossEntropy}
 
 fun main() {
     let x: Tensor&lt;f32&gt; = tensor([f32(0), f32(0), f32(0), f32(1), f32(1), f32(0), f32(1), f32(1)], [4, 2])
@@ -276,8 +334,8 @@ true
 [0, 1, 1, 0]
 4</div></div>
 <p><code>forward</code> and <code>backward</code> keep a layer's last call only. To apply one layer several times before running back, as a step of a recurrence does, <code>apply</code> returns each call's output with its own pullback, and a <code>Tape</code> runs a chain of them back:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, Tanh, Sequential, Tape, mse}
-import tensor.{Tensor, tensor}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.ml.{Linear, Tanh, Sequential, Tape, mse}
+import dovy.ai.tensor.{Tensor, tensor}
 
 fun main() {
     let step = Sequential([Linear(2, 2, seed = 1), Tanh()])
@@ -296,9 +354,9 @@ fun main() {
 [2, 2]</div></div>
 <p>Weights saved by PyTorch load into a Dovy model with <code>ml.loadTorch(model, "model.safetensors")</code>, which maps PyTorch's parameter names to the layers'.</p>
 <p>Names that do not line up one to one are mapped too: <code>nn.MultiheadAttention</code> packs query, key and value into one <code>in_proj_weight</code>, which <code>loadTorch</code> splits:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
-import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
-import fs
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
+import dovy.fs
 
 fun main() {
     let packed = randn&lt;f32&gt;([12, 4], seed = 1)
@@ -358,8 +416,8 @@ true
 <li><code>@MemoryBudget(bytes = 50_000_000)</code> on a training function lets the compiler choose what to keep: the blocks slowest to recompute, as many as fit the budget.</li>
 <li>Optimizers (<code>ml.SGD</code>, <code>ml.Adam</code>) update weights in place, and gradients are summed and cleared in place, so a training step allocates no new tensors for parameters, gradients or optimizer state.</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff
-import math.diff.{grad, valueAndGrad}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.diff
+import dovy.math.diff.{grad, valueAndGrad}
 
 @Differentiable
 fun square(x: f64): f64 = x * x
@@ -385,9 +443,9 @@ true</div></div>
 <li>a recurrent loop over a <code>var</code> is differentiated through its iterations;</li>
 <li>and a curve with one input and three outputs gets its derivative in forward mode with <code>jvp</code>, and its Jacobian:</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
-import tensor.{Tensor, tensor, vector, randn}
-import ml.{Sequential, Linear, Tanh}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.diff.{grad, valueAndGrad, vjp, jacobian, jvp}
+import dovy.ai.tensor.{Tensor, tensor, vector, randn}
+import dovy.ai.ml.{Sequential, Linear, Tanh}
 
 // Two layers and a squared error: the compiler writes the gradient
 // with respect to all four weight tensors.
@@ -450,8 +508,8 @@ after 300 steps below 0.001: true
 [3] [3] [3]</div></div>
 <p>A model's parameters can be grouped in a <code>value</code> whose fields are scalars, tensors or other such values.</p>
 <p>The gradient of a value parameter is then a value of the same type, field for field, and a value (or one of its value fields, or a constructor call) passes whole to another <code>@Differentiable</code> function:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
-import tensor.{Tensor, tensor, vector}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.diff.{grad}
+import dovy.ai.tensor.{Tensor, tensor, vector}
 
 value Dense(weight: Tensor&lt;f64&gt;, bias: Tensor&lt;f64&gt;)
 
@@ -476,8 +534,8 @@ fun main() {
 [1]</div></div>
 <p>The other transforms take values too: <code>jvp(netLoss)(net, x, dnet, dx)</code> takes a tangent of type <code>Net</code>, <code>jacobian</code> of a function of one value gives a value whose fields are the jacobians by each field, and <code>valueAndStep(netLoss, opt, wrt = (0))</code> hands the optimizer the value's tensors in the order of its fields.</p>
 <p>A network of any depth takes its layers' weights as a <code>List&lt;Tensor&gt;</code>. Its gradient is a list of the same length. In the body, such a list is looped over (<code>for w in ws</code>), read by index (<code>ws[i]</code>) or passed whole to another <code>@Differentiable</code> function:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
-import tensor.{Tensor, tensor}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.diff.{grad}
+import dovy.ai.tensor.{Tensor, tensor}
 
 @Differentiable
 fun deep(ws: List&lt;Tensor&lt;f64&gt;&gt;, x: Tensor&lt;f64&gt;): f64 {
@@ -496,11 +554,11 @@ fun main() {
 3 [2, 1]</div></div>
 <p><code>ml</code>'s own layers are <code>@Differentiable</code> functions too, so a model can be written with them alone.</p>
 <p>The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with <code>linear</code>, <code>gelu</code> and <code>crossEntropyLoss</code>, and a small convolutional one whose <code>conv2d</code> and <code>maxPool2d</code> get their derivatives from <code>@Derivative</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
-import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
-import math.diff.{jvp}
-import ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
-import tensor.{Tensor, tensor, randn}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
+import dovy.ai.ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}
+import dovy.math.diff.{jvp}
+import dovy.ai.ml.{conv2d, maxPool2d, Conv2d, ReLU, MaxPool2d, Flatten, Parameter, Adam}
+import dovy.ai.tensor.{Tensor, tensor, randn}
 
 @Differentiable
 fun twoLayers(x: Tensor&lt;f32&gt;, w1: Tensor&lt;f32&gt;, b1: Tensor&lt;f32&gt;, w2: Tensor&lt;f32&gt;, b2: Tensor&lt;f32&gt;, y: Tensor&lt;f32&gt;): f32 =
@@ -675,8 +733,8 @@ adam true true</div></div>
 </details>
 <h2 id="loading-data">Loading data</h2>
 <p><code>Batches</code> cuts a dataset into batches; <code>each</code> gathers the next batches on a fiber while the body trains on the current one, so reading and decoding overlap the arithmetic. Tensors cross fibers like other values. <code>openNpy</code> and <code>FileBatches</code> read files larger than memory row by row.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, arange, randn}
-import ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, arange, randn}
+import dovy.ai.ml.{Sequential, Linear, Tanh, Adam, Batches, mse}
 
 fun train(prefetched: Bool): List&lt;f32&gt; {
     let steps: Tensor&lt;f32&gt; = arange(40)
@@ -724,8 +782,8 @@ true
 [16, 16]</div></div>
 <h2 id="mixed-precision">Mixed precision</h2>
 <p><code>layer.autocast(Precision.Bf16)</code> (or <code>F16</code>) runs a layer's matrix products on operands rounded to half precision, accumulates in <code>f32</code> and rounds the result once, while parameters and gradients stay <code>f32</code>. A <code>LossScaler</code> keeps small <code>f16</code> gradients from flushing to zero.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
-import ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.ml.{Sequential, Linear, ReLU, MultiHeadAttention, Conv2d, Adam, Precision, product, mse}
 
 fun largest(t: Tensor&lt;f32&gt;): f32 = t.map({ v -&gt; if v &lt; f32(0) { -v } else { v } }).max().item()
 
@@ -790,11 +848,11 @@ true
 [1, 2, 4, 4]</div></div>
 <h2 id="training-on-a-gpu">Training on a GPU</h2>
 <p><code>onDevice(model, dev)</code> copies a model's parameters to a GPU and gives the same model there. Its tensors are <code>DeviceTensor</code>s, a type of their own, so the compiler refuses to mix one with a <code>Tensor</code> on the CPU. A training step runs entirely on the device: the clipping (<code>maxNorm</code>) and the optimizer are kernels too, and only reading <code>loss.value</code> waits for the result.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device}
-import gpu.tensor.{DeviceIds, crossEntropy}
-import ml.{Linear, ReLU, Sequential}
-import ml.device.{DeviceAdam, onDevice}
-import tensor.{Tensor, randn}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{DeviceIds, crossEntropy}
+import dovy.ai.ml.{Linear, ReLU, Sequential}
+import dovy.ai.ml.device.{DeviceAdam, onDevice}
+import dovy.ai.tensor.{Tensor, randn}
 
 fun main(): Result&lt;Unit&gt; {
     let dev = Device.best()?                 // CUDA, ROCm, Metal, else the CPU
@@ -820,6 +878,24 @@ true
 <details class="deep"><summary>Read more</summary>
 <p>For a model whose parts you call yourself, put them in a <code>ModuleDict</code> and ask for each: <code>(net.part("decoder") as? DeviceDecoder)</code> has <code>decode(target, memory)</code>, and a <code>DeviceRecurrent</code> has <code>run(x, lengths = [7, 4])</code> for sequences of several lengths.</p>
 <p><code>net.save("model.safetensors")</code> and <code>net.load(...)</code> write and read the same file as <code>ml.save</code> and <code>ml.load</code>, so a model trained on a GPU loads on the CPU and back.</p>
+<p>When a batch does not fit, <code>dev.useMixedPrecision(kept = true)</code> before training keeps what the backward pass reads in <code>bf16</code>, half the size.</p>
+<p>Parameters, gradients and the optimizer stay <code>f32</code>, the gradients change by less than 1%, and a step takes a little longer for the copies:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.gpu.{Device}
+import dovy.ai.ml.{Linear, ReLU, Sequential}
+import dovy.ai.ml.device.{onDevice}
+import dovy.ai.tensor.{Tensor, randn}
+
+fun main(): Result&lt;Unit&gt; {
+    let dev = Device.best()?
+    dev.useMixedPrecision(kept = true)
+    let net = onDevice(Sequential([Linear(8, 32, seed = 1), ReLU(), Linear(32, 3, seed = 2)]), dev)?
+    let x: Tensor&lt;f32&gt; = randn([16, 8], seed = 3)
+    let y = net.forwardFrom(x)               // the layers keep their inputs in bf16
+    net.backwardParameters(y)
+    print(dev.keepsBf16)
+    Ok(Unit)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+true</div></div>
 <p><code>x.to(dev)</code> (from <code>gpu.tensor</code>) copies a tensor of your own to the device, the operations of <code>Tensor</code> work on the copy, and <code>toCpu()</code> brings a result back.</p>
 <p>Without a GPU <code>Device.best()</code> is the CPU, where the kernels give the same results far slower than <code>Tensor</code> does: train with the model itself there.</p>
 <p>The kernels run on Vulkan and through a stand-in for Metal in the tests; they have not been measured on a real GPU yet. <code>sh bench/ai/gpu/run.sh</code> times them on yours, beside PyTorch.</p>
@@ -829,7 +905,7 @@ true
 <details class="more"><summary>Read more</summary>
 <p>The <code>ml.distributed</code> package does the same across the nodes of a cluster, and <code>ml.cluster.DataParallel</code> is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and <code>save</code> and <code>resume</code> checkpoint the run (<a href="../dovy-ai/parallel-and-distributed.html">Parallel and distributed</a>).</p>
 </details>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
 
 fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
 
@@ -844,8 +920,8 @@ dataParallel({ -&gt; net() }, { p, t -&gt; mse(p, t) }, workers = 4) { dp -&gt;
     }
 }</code></pre></div>
 <p>The losses are the same as one model trained on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
-import tensor.{tensor}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
+import dovy.ai.tensor.{tensor}
 
 fun net(): any Layer = Sequential([Linear(3, 8, seed = 1), ReLU(), Linear(8, 1, seed = 2)])
 
@@ -973,7 +1049,7 @@ true
 [0, 1, 2, 3, 4]</div></div>
 <h2 id="exact-numbers">Exact numbers</h2>
 <p><code>math</code> has <code>BigInt</code> for integers of any size and <code>Decimal</code> for exact decimal arithmetic (sums and products are exact, quotients carry 34 digits, with rounding modes), the types money and number theory need.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Decimal, Rounding}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.{Decimal, Rounding}
 
 fun main() {
     let a = Decimal.parse("19.99") ?? return
@@ -1017,7 +1093,7 @@ true
 0.125</div></div>
 <h2 id="random-numbers">Random numbers</h2>
 <p><code>math.Random</code> gives numbers for simulations, sampling, games and tests. Given a seed, it gives the same numbers on every machine and in every build (it is xoshiro256**, a fixed algorithm); without one it draws a seed from the system and keeps it in <code>startSeed</code>, so a run that went wrong can be repeated. It is never for secrets: keys and tokens come from <code>crypto.random</code>.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Random}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.math.{Random}
 
 fun main() {
     let dice = Random(seed = 7)

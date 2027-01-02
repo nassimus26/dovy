@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -164,8 +164,8 @@
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import orders.Order                       // one name
 import orders.{Order, Invoice, price}     // several
 import storage.postgres as pg             // the package, under another name
-import http.Server as HttpServer          // one name, renamed
-import math.*                             // everything public
+import dovy.http.Server as HttpServer          // one name, renamed
+import dovy.math.*                             // everything public
 pub import orders.Order                   // import and re-export</code></pre></div>
 <ul>
 <li>Imports are at the top of a file, and apply to that file.</li>
@@ -175,10 +175,11 @@ pub import orders.Order                   // import and re-export</code></pre></
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>Imports go at the top of a file and apply to that file only.</li>
-<li>A project's own packages are named by their path under <code>src/</code>; its root package, by the project's name (<code>[package] name</code>), so a sub-package can import it: <code>import mongo</code> in <code>mongo/src/docs/</code>.<details class="more"><summary>Read more</summary>
+<li>A project's own packages are named by their path under <code>src/</code>; its root package, by the project's name (<code>[package] name</code>), so a sub-package can import it: <code>import dovy.mongo</code> in <code>mongo/src/docs/</code>.<details class="more"><summary>Read more</summary>
 <p>A dependency is named as in <code>dovy.toml</code>. A dependency may not have the same name as a top-level directory of the project.</p>
 </details></li>
 <li>An imported package name can qualify its members: <code>pg.connect(...)</code>.</li>
+<li>What Dovy publishes is imported under the root <code>dovy</code>: <code>import dovy.fs</code>, <code>import dovy.format.json</code>, <code>import dovy.postgres</code>, <code>import dovy.db.sql</code>. The root is read by the compiler and is no package: <a href="17-standard-library.html">chapter 17.2</a> lists the names. A project's own package named <code>dovy</code> comes first.</li>
 <li>An unused import is a warning. The formatter sorts imports.</li>
 <li>The standard prelude is imported everywhere: primitives, <code>String</code>, <code>List</code>, <code>Map</code>, <code>Set</code>, <code>Result</code>, <code>Error</code>, <code>print</code>, <code>require</code>, <code>fail</code> and the core traits.<details class="more"><summary>Read more</summary>
 <p>A name imported explicitly hides the prelude's name in that file, annotations included: after <code>import myorm.Repository</code>, <code>@Repository</code> is <code>myorm</code>'s.</p>
@@ -241,6 +242,9 @@ tracing = ["metrics/tracing"]
 lto = true
 debug = false
 
+[gpu]                                                          # kernels written for one vendor; 27.7
+sources = ["kernels/axpy.cu", "kernels/axpy.metal"]
+
 [lints]
 unproved-condition = "warn"                                    # or "allow", "deny"; 32.8
 
@@ -294,7 +298,7 @@ utils    = { path = "../utils" }</code></pre></div>
 <p>Choose a <code>version</code>, a <code>tag</code>, a <code>branch</code> or a <code>rev</code>. With none, you get the newest version.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><strong>The key is the import name.</strong> <code>import http</code> in the code; <code>dovy add</code> uses the repository name unless told otherwise.</li>
+<li><strong>The key is the import name.</strong> <code>import dovy.http</code> in the code; <code>dovy add</code> uses the repository name unless told otherwise.</li>
 <li><strong>Exactly one of</strong> <code>version</code>, <code>tag</code>, <code>branch</code> or <code>rev</code> selects what to build. With none, the newest version tag is used and written into the manifest.</li>
 <li><strong>Repository URLs.</strong> <code>github.com/owner/repo</code> is short for <code>https://github.com/owner/repo</code>. Any Git host works with a full <code>https://</code> or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain <code>http://</code> and <code>git://</code> are refused.</li>
 <li><strong>A repository may hold several packages.</strong> <code>dir</code> names the directory of the package's <code>dovy.toml</code>. The default is the repository root.</li>
@@ -427,7 +431,7 @@ checksum = "sha256:6f1e0c2a9d4b7e3f..."</code></pre></div>
 <ul>
 <li><strong>A bare version</strong>, <code>json = "1.2"</code>, means "the package <code>json</code> of the default registry". The long form names another registry or another package name: <code>serde = { registry = "acme", package = "json", version = "2" }</code>.</li>
 <li><strong>The index.</strong> The default registry's index is <code>github.com/nassimus26/dovy-index</code> (<code>DOVY_REGISTRY</code> replaces it).<details class="more"><summary>Read more</summary>
-<p>It holds one file per published version, <code>packages/&lt;ab&gt;/&lt;name&gt;/&lt;version&gt;.toml</code>, where <code>&lt;ab&gt;</code> is the name's first two characters, recording the repository, <code>dir</code>, tag, full commit hash and checksum, with the description, keywords and license.</p>
+<p>It holds one file per published version, <code>src/packages/&lt;ab&gt;/&lt;name&gt;/&lt;version&gt;.toml</code>, where <code>&lt;ab&gt;</code> is the name's first two characters, recording the repository, <code>dir</code>, tag, full commit hash and checksum, with the description, keywords and license.</p>
 <p>Resolution reads the package's files from the index's newest commit, fetched without history and cached like any repository, then resolves against the repository as above.</p>
 <p>Only published versions are chosen; a version whose tag has moved away from the recorded commit is skipped with a warning, and a checksum that differs from the recorded one stops the build.</p>
 </details></li>
@@ -490,7 +494,7 @@ members = ["api", "worker", "shared"]</code></pre></div>
 </details></li>
 <li><strong>It moves only when asked.</strong> Adding a member, or a dependency to a member, keeps every version already locked and adds what is new. <code>dovy update</code> in a member moves what that member depends on, as far as the other members' requirements allow.</li>
 <li><strong>It holds nothing unused.</strong> A package that no member depends on any more leaves the file the next time a member is built.</li>
-<li><strong>Local packages</strong> are written by their path from the workspace's root (<code>path+db/core</code>), whichever member names them.</li>
+<li><strong>Local packages</strong> are written by their path from the workspace's root (<code>path+products/db/core</code>), whichever member names them.</li>
 <li><strong>Foreign libraries</strong> (12.11) are locked for the member that declares them: their <code>[[foreign]]</code> entries carry <code>member = "apps/api"</code>, the member's path from the root, since two members may pin different interpreters or different versions of a C library.</li>
 <li><strong>Moving to it.</strong> The first build of a workspace whose members have lock files of their own starts from the versions those files pin, writes the workspace's file, and names the members' files, which can then be removed.</li>
 <li>A member built on a machine where the root is absent (its directory alone was copied) is a project of its own again, with a lock file of its own.</li>
@@ -499,12 +503,12 @@ members = ["api", "worker", "shared"]</code></pre></div>
 <p>Each member's outputs stay in its own <code>target/</code>; what the compiler keeps to build faster next time, the machine code of each function by its content, is kept once in <code>target/</code> at the workspace's root, so code that several members have in common, their shared packages and what they use of the standard library, is compiled once.</p>
 <p>Groups name sets of members, so one repository can hold a core and packages built only when asked for:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[workspace]
-members = ["packages/*", "db/*"]
+members = ["src/packages/*", "products/db/*"]
 
 [workspace.groups]
 drivers = ["packages/sql-postgres", "packages/sql-mysql", "packages/sql-sqlite"]
-kafka = ["packages/kafka"]
-db = ["db/*"]
+kafka = ["src/packages/kafka"]
+db = ["products/db/*"]
 default = ["drivers"]</code></pre></div>
 <p><code>dovy build --group drivers</code> builds, <code>dovy test --group kafka</code> tests and <code>dovy check --group db</code> checks the members of one group, <code>--group a,b</code> several, <code>--group all</code> every member, and <code>-p &lt;member&gt;</code> one member. A group lists members by path, and paths may end in <code>*</code>.</p>
 <p>Without <code>--group</code> or <code>-p</code>, a build covers <code>default</code> if it is declared, and every member otherwise.</p>
@@ -529,7 +533,7 @@ default = ["drivers"]</code></pre></div>
 <h2 id="127-features-and-conditional-compilation">12.7 Features and conditional compilation</h2>
 <p><code>@When</code> keeps a declaration only on some systems, or when an option is on:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@When(feature = "tracing")
-import metrics.trace
+import dovy.observe.metrics.trace
 
 @When(os = "linux")
 fun pollEvents(): List&lt;Event&gt; = epollWait()

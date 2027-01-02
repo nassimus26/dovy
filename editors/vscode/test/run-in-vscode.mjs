@@ -44,13 +44,33 @@ writeFileSync(
   path.join(project, "calc", "src", "main.dovy"),
   'fun add(a: Int, b: Int): Int = a + b\n\nfun main() {\n    print(add(1, 2))\n}\n\ntest "adds" {\n    assert(add(1, 2) == 3)\n}\n\ntest "fails" {\n    assert(add(1, 2) == 4)\n}\n',
 );
-// Outside Windows the editor runs dovy through a script that keeps its
-// standard error, shown when the tests fail.
+// Programs for Run with Profiling: one that computes for a while and ends,
+// and one that only Stop ends. It needs dovy-monitor beside dovy.
+const program = (name, text) => {
+  mkdirSync(path.join(project, name, "src"), { recursive: true });
+  writeFileSync(path.join(project, name, "dovy.toml"), `[package]\nname = "${name}"\nversion = "0.1.0"\n`);
+  writeFileSync(path.join(project, name, "src", "main.dovy"), text);
+};
+program(
+  "hot",
+  "fun hot(n: Int): Int {\n    var x = n\n    for i in 0..<200000000 {\n        x = (x * 1103515245 + 12345 + i) % 2147483647\n    }\n    return x\n}\n\nfun main() {\n    print(hot(hot(3)))\n}\n",
+);
+program("endless", "fun main() {\n    while true {\n        sleep(10ms)\n    }\n}\n");
+// A project with a package of its own, for Run Current File and Debug.
+program("packs", "import util\n\nfun main() {\n    print(util.two())\n}\n");
+mkdirSync(path.join(project, "packs", "src", "util"));
+writeFileSync(path.join(project, "packs", "src", "util", "two.dovy"), "pub fun two(): Int = 2\n");
+const monitor = process.env.DOVY_MONITOR ?? path.join(path.dirname(dovy), "dovy-monitor");
+const profiling = process.platform !== "win32" && existsSync(monitor);
+// Outside Windows the editor runs dovy through a script that also keeps its
+// standard error, shown when the tests fail. The extension reads it too: what
+// `dovy profile` can do, and why a build failed. `exec` keeps the process the
+// extension stops, and a Ctrl-C leaves the copying to end by itself.
 const log = path.join(project, "dovy-stderr.log");
 let binary = dovy;
 if (process.platform !== "win32") {
   binary = path.join(project, "dovy-logged");
-  writeFileSync(binary, `#!/bin/sh\nexec '${dovy}' "$@" 2>>'${log}'\n`);
+  writeFileSync(binary, `#!/bin/bash\nexec '${dovy}' "$@" 2> >(trap '' INT; exec tee -a '${log}' >&2)\n`);
   chmodSync(binary, 0o755);
 }
 writeFileSync(path.join(project, ".vscode", "settings.json"), JSON.stringify({ "dovy.path": binary }, null, 2));
@@ -71,6 +91,7 @@ try {
     version: process.env.VSCODE_VERSION ?? "stable",
     extensionDevelopmentPath: extension,
     extensionTestsPath: path.join(here, "in-vscode.cjs"),
+    extensionTestsEnv: { DOVY_TEST_PROFILING: profiling ? "1" : "0" },
     launchArgs: [project, "--disable-extensions", "--disable-workspace-trust", "--skip-welcome"],
   });
 } catch (e) {

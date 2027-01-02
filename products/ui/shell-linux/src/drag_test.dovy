@@ -1,0 +1,432 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drags out of the window to other programs (30.1): on X11 by the pointer
+// of the X server (XTest) to a second client that takes XDND's drops, and
+// between two windows of the toolkit; on Wayland under sway, by a virtual
+// pointer, between two clients of the compositor. Without a display, or
+// without sway, they say so and pass.
+
+import json
+import os
+import ui.{byText, byLabel, View, Column, Button, Text, Modifier, Dp, Dropped, Screen}
+
+@View
+fun Shelf(clicks: Clicks, drops: Got, big: String) {
+    Column(gap = Dp(8), modifier = Modifier.padding(Dp(8))) {
+        Button(
+            "Book",
+            modifier = Modifier.onDrag { Dropped(text = "a book, « un livre »") },
+        ) { clicks.n += 1 }
+        Button(
+            "Files",
+            modifier = Modifier.onDrag { Dropped(files = ["/tmp/a report.txt", "/tmp/café.png"]) },
+        ) { clicks.n += 1 }
+        Button("Library", modifier = Modifier.onDrag { Dropped(text = big) }) { clicks.n += 1 }
+        let take = Modifier.onDrop { d -> drops.text = "${d.files.join(",")}|${d.text}" }
+        Column(modifier = Modifier.size(Dp(200), Dp(60)) + Modifier.label("Inbox") + take) {
+            Text("Drop here")
+        }
+    }
+}
+
+// The middle of the element labelled `label`, in the window's pixels.
+fun middleOf(app: AppWindow, label: String): (Int, Int) {
+    let b = Screen(app.window).find(byLabel(label)).first()?.bounds ?? fail("no $label")
+    return (Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+}
+
+fun shelfOn(
+    backend: Backend,
+    title: String,
+    clicks: Clicks,
+    drops: Got,
+    big: String = "books",
+): AppWindow? =
+    openWindow(title, 400, 300, scale = 1, backend = backend) { Shelf(clicks, drops, big) }.ok()
+
+// Pumps two windows until `done` holds.
+fun bothUntil(a: AppWindow, b: AppWindow, done: () -> Bool): Bool {
+    for _ in 0..<300 {
+        a.pump()
+        b.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+// Pumps the window and the program it drags to until `done` holds.
+fun withTarget(app: AppWindow, t: DropTarget, done: () -> Bool): Bool {
+    for _ in 0..<200 {
+        app.pump()
+        t.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+// Presses the element labelled `label` and moves the pointer until its
+// drag has begun.
+fun startDragOf(app: AppWindow, d: Driver, label: String) {
+    let (x, y) = middleOf(app, label)
+    d.pressAt(x, y)
+    d.moveTo(x + 3, y + 1)
+    d.moveTo(x + 9, y + 3)
+    assert(until(app) { app.drag?.moving == true })
+}
+
+@Serial
+test "an element dragged to another program over XDND gives it its text or its files" {
+    let clicks = Clicks()
+    let app = shelfOn(Backend.X11, "shelf", clicks, Got())
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    let t = dropTarget(500, 50, 200, 200, "UTF8_STRING") ?? fail("no target")
+    startDragOf(app, d, "Book")
+    d.moveTo(560, 90)
+    assert(withTarget(app, t) { app.drag?.accepted == true })
+    assert(t.offered == ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "STRING"])
+    d.moveTo(570, 110)
+    assert(withTarget(app, t) { t.at == (570, 110) })
+    d.release()
+    assert(withTarget(app, t) { app.drag?.carried == null })
+    assert(t.got == "a book, « un livre »")
+    assert(t.seen == ["XdndEnter", "XdndPosition", "XdndDrop"])
+    assert(app.drag?.taken == true)
+    // The press went to the drag: nothing was clicked, and the pointer is
+    // the desktop's again.
+    assert(clicks.n == 0)
+    let (bx, by) = middleOf(app, "Book")
+    d.click(bx, by)
+    assert(until(app) { clicks.n == 1 })
+    t.close()
+    // Files, as a list of URIs.
+    let f = dropTarget(500, 50, 200, 200, "text/uri-list") ?? fail("no target")
+    startDragOf(app, d, "Files")
+    d.moveTo(560, 90)
+    assert(withTarget(app, f) { app.drag?.accepted == true })
+    assert(f.offered.first == "text/uri-list")
+    d.release()
+    assert(withTarget(app, f) { app.drag?.carried == null })
+    assert(f.got == "file:///tmp/a%20report.txt\r\nfile:///tmp/caf%C3%A9.png\r\n")
+    f.close()
+    d.close()
+    app.close()
+}
+
+@Serial
+test "a drag over XDND that is refused, given up, or left by its target ends with no drop" {
+    let clicks = Clicks()
+    let app = shelfOn(Backend.X11, "refused", clicks, Got())
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    let t = dropTarget(500, 50, 200, 200, "UTF8_STRING") ?? fail("no target")
+    // A program that does not take it hears that it left.
+    t.takes = false
+    startDragOf(app, d, "Book")
+    d.moveTo(560, 90)
+    assert(withTarget(app, t) { t.seen.last == "XdndPosition" and app.drag?.asked == false })
+    d.release()
+    assert(withTarget(app, t) { t.seen.last == "XdndLeave" })
+    assert(app.drag?.carried == null and app.drag?.taken == false)
+    // Escape.
+    t.takes = true
+    startDragOf(app, d, "Book")
+    d.moveTo(560, 90)
+    assert(withTarget(app, t) { app.drag?.accepted == true })
+    d.key(0xff1b)
+    assert(withTarget(app, t) { app.drag?.carried == null and t.seen.last == "XdndLeave" })
+    d.release()
+    // Off the target, over the empty screen.
+    startDragOf(app, d, "Book")
+    d.moveTo(560, 90)
+    assert(withTarget(app, t) { app.drag?.accepted == true })
+    d.moveTo(560, 600)
+    assert(withTarget(app, t) { app.drag?.target == 0 and t.seen.last == "XdndLeave" })
+    d.release()
+    assert(until(app) { app.drag?.carried == null })
+    // A program that answers nothing, then ends in the middle of the drag.
+    t.answers = false
+    startDragOf(app, d, "Book")
+    d.moveTo(560, 90)
+    assert(withTarget(app, t) { t.seen.last == "XdndPosition" })
+    t.close()
+    d.moveTo(570, 95)
+    d.moveTo(600, 100)
+    d.release()
+    assert(until(app) { app.drag?.carried == null })
+    assert(app.open and clicks.n == 0)
+    // One that answers nothing and stays is waited for, not for ever.
+    let mute = dropTarget(500, 50, 200, 200, "UTF8_STRING") ?? fail("no target")
+    mute.answers = false
+    startDragOf(app, d, "Book")
+    d.moveTo(560, 90)
+    assert(withTarget(app, mute) { mute.seen.last == "XdndPosition" })
+    d.release()
+    assert(withTarget(app, mute) { app.drag?.moving == false })
+    let _ = app.runFor(3200ms)
+    assert(app.drag?.carried == null)
+    mute.close()
+    d.close()
+    app.close()
+}
+
+@Serial
+test "a drag inside the window on X11 stays its own, and the element's picture follows the pointer" {
+    let clicks = Clicks()
+    let drops = Got()
+    let app = shelfOn(Backend.X11, "inside", clicks, drops)
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    startDragOf(app, d, "Book")
+    // Over the empty screen the picture is the button's own pixels.
+    d.moveTo(600, 500)
+    assert(until(app) { app.drag?.rootX == 600 })
+    let still = app.window.drawn(1).rgba()
+    let b = Screen(app.window).find(byText("Book")).first()?.bounds ?? fail("no button")
+    unsafe {
+        XSync(app.display, 0)
+        let shot = XGetImage(app.display, app.drag?.ghost ?? 0, 0, 0, u32(Int(b.w)), u32(Int(b.h)), 0xffffffff, Z_PIXMAP) ?? fail("no picture")
+        let data = shot.offset(16).cast<Ptr<u8>>().read()
+        let line = intAt(shot, 44)
+        for (x, y) in [(6, 6), (Int(b.w) / 2, Int(b.h) / 2), (12, Int(b.h) / 2)] {
+            let i = ((Int(b.y) + y) * 400 + Int(b.x) + x) * 4
+            assert(data.offset(y * line + x * 4 + 2).read() == still[i])
+            assert(data.offset(y * line + x * 4).read() == still[i + 2])
+        }
+        free(data)
+        XFree(shot)
+    }
+    let (x, y) = middleOf(app, "Inbox")
+    d.moveTo(x, y)
+    assert(until(app) { app.drag?.inside == true and app.drag?.accepted == true })
+    d.release()
+    assert(until(app) { drops.text != "" })
+    assert(drops.text == "|a book, « un livre »" and clicks.n == 0)
+    assert(app.drag?.ghost == 0)
+    d.close()
+    app.close()
+}
+
+@Serial
+test "between two windows of the toolkit on X11, files dragged from one are dropped in the other" {
+    let drops = Got()
+    let app = shelfOn(Backend.X11, "from", Clicks(), Got())
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let other = shelfOn(Backend.X11, "to", Clicks(), drops) ?? fail("no second window")
+    unsafe {
+        XMoveResizeWindow(other.display, other.xid, 500, 50, 400, 300)
+        XSync(other.display, 0)
+    }
+    let d = driver() ?? fail("no driver")
+    startDragOf(app, d, "Files")
+    let (x, y) = middleOf(other, "Inbox")
+    d.moveTo(500 + x, 50 + y)
+    assert(bothUntil(app, other) { app.drag?.accepted == true })
+    d.release()
+    assert(bothUntil(app, other) { drops.text != "" and app.drag?.carried == null })
+    assert(drops.text == "/tmp/a report.txt,/tmp/café.png|")
+    d.close()
+    other.close()
+    app.close()
+}
+
+// A pointer of the seat's, moved by a test: a client of the compositor
+// speaking wlr-virtual-pointer-unstable-v1, as remote desktops do.
+class VirtualPointer {
+    var im: ImClient = ImClient()
+    var pointer: Ptr<u8>? = null
+    var time: u32 = 1
+
+    fun flush() {
+        unsafe {
+            wl_proxy_marshal_flags(pointer, 4, null, 1, 0)
+        }
+        im.roundtrip()
+        time += 10
+    }
+
+    // To (x, y) of an output 1280 by 720.
+    fun moveTo(x: Int, y: Int) {
+        unsafe {
+            wl_proxy_marshal_flags(pointer, 1, null, 1, 0, time, u32(x), u32(y), u32(1280), u32(720))
+        }
+        self.flush()
+    }
+
+    // One step of the wheel down.
+    fun wheelDown() {
+        unsafe {
+            wl_proxy_marshal_flags(pointer, 3, null, 1, 0, time, u32(0), i32(2560))
+        }
+        self.flush()
+    }
+
+    fun button(down: Bool) {
+        unsafe {
+            wl_proxy_marshal_flags(pointer, 2, null, 1, 0, time, u32(0x110), u32(if down then 1 else 0))
+        }
+        self.flush()
+    }
+
+    fun close() {
+        unsafe {
+            wl_proxy_marshal_flags(pointer, 8, null, 1, WL_MARSHAL_FLAG_DESTROY)
+        }
+        im.roundtrip()
+        unsafe {
+            wl_display_disconnect(im.display)
+        }
+    }
+}
+
+// Null where the compositor has no virtual pointers (Weston).
+fun virtualPointer(): VirtualPointer? {
+    let v = VirtualPointer()
+    let im = v.im
+    unsafe {
+        im.display = wl_display_connect(null)
+        if im.display == null {
+            return null
+        }
+        im.registry = wl_proxy_marshal_flags(im.display, 1, coreInterface("registry"), 1, 0, NULL)
+        wl_proxy_add_dispatcher(im.registry, imDispatch, null, null)
+    }
+    im.roundtrip()
+    let name = im.names["zwlr_virtual_pointer_manager_v1"]
+    if name == null {
+        unsafe {
+            wl_display_disconnect(im.display)
+        }
+        return null
+    }
+    unsafe {
+        let nulls = calloc(16, 8) ?? fail("out of memory")
+        let manager = iface("zwlr_virtual_pointer_manager_v1", 1, [("create_virtual_pointer", "?on"), ("destroy", "")], [], nulls)
+        let pointer = iface(
+            "zwlr_virtual_pointer_v1",
+            1,
+            [
+                ("motion", "uff"),
+                ("motion_absolute", "uuuuu"),
+                ("button", "uuu"),
+                ("axis", "uuf"),
+                ("frame", ""),
+                ("axis_source", "u"),
+                ("axis_stop", "uu"),
+                ("axis_discrete", "uufi"),
+                ("destroy", ""),
+            ],
+            [],
+            nulls,
+        )
+        let m = wl_proxy_marshal_flags(im.registry, 0, manager, 1, 0, name, "zwlr_virtual_pointer_manager_v1".toC(), u32(1), NULL)
+        v.pointer = wl_proxy_marshal_flags(m, 0, pointer, 1, 0, NULL, NULL)
+    }
+    im.roundtrip()
+    return v
+}
+
+// Where sway shows the window titled `title`, on its output.
+fun placeOf(title: String): (Int, Int)? {
+    let sock = swaySocket() ?? return null
+    let tree = os.run("swaymsg", ["-s", sock, "-t", "get_tree"], timeout = 5s).ok() ?? return null
+    let view = findView(json.parse(tree.stdout).ok() ?? return null, title) ?? return null
+    let rect = view.get("rect") ?? return null
+    let inner = view.get("window_rect") ?? return null
+    return (intOf(rect.get("x")) + intOf(inner.get("x")), intOf(rect.get("y")) + intOf(inner.get("y")))
+}
+
+// A test's two windows side by side on sway, `app` at `at`, `other` at
+// `otherAt`, and the pointer.
+class SwayPair(var app: AppWindow, var other: AppWindow, var at: (Int, Int), var otherAt: (Int, Int), var v: VirtualPointer) {
+    fun until(done: () -> Bool): Bool = bothUntil(app, other, done)
+
+    // Drags the element labelled `label` of `app` until the compositor has it.
+    fun drag(label: String) {
+        let way = app.wl ?? fail("not on Wayland")
+        let (x, y) = middleOf(app, label)
+        v.moveTo(at.0 + x, at.1 + y)
+        assert(self.until { way.pointerX == f32(x) and way.pointerY == f32(y) })
+        v.button(true)
+        v.moveTo(at.0 + x + 9, at.1 + y + 3)
+        assert(self.until { way.dragSource != null })
+    }
+
+    // Moves the drag over the inbox of `w`, which is at `place`.
+    fun over(w: AppWindow, place: (Int, Int)) {
+        let way = w.wl ?? fail("not on Wayland")
+        let (x, y) = middleOf(w, "Inbox")
+        v.moveTo(place.0 + x - 2, place.1 + y)
+        v.moveTo(place.0 + x, place.1 + y)
+        assert(self.until { way.dragOffer != null and way.dragX == f32(x) and way.dragY == f32(y) and app.wl?.dragAccepted == true })
+    }
+}
+
+@Serial
+test "on Wayland, elements dragged from one program are dropped in another, whatever their size" {
+    if swaySocket() == null {
+        print("no sway here: test skipped")
+        return Ok(())
+    }
+    // More than a pipe holds: 200 KB of text.
+    let big = "0123456789abcdefghijklmnopqrstuvwxyz é\n".repeat(5000)
+    let clicks = Clicks()
+    let drops = Got()
+    let here = Got()
+    let app = shelfOn(Backend.Wayland, "wayland from", clicks, here, big) ?? fail("no window on sway")
+    let other = shelfOn(Backend.Wayland, "wayland to", Clicks(), drops, big) ?? fail("no second window")
+    let v = virtualPointer() ?? fail("sway has no virtual pointers")
+    let way = app.wl ?? fail("not on Wayland")
+    assert(bothUntil(app, other) { app.presented > 0 and other.presented > 0 and way.pointer != null and way.dataDevice != null })
+    // sway tiles the two windows, a moment after each is shown.
+    assert(bothUntil(app, other) { app.window.width < 700 and other.window.width < 700 })
+    let pair = SwayPair(app, other, placeOf("wayland from") ?? fail("not in sway's tree"), placeOf("wayland to") ?? fail("not in sway's tree"), v)
+    pair.drag("Files")
+    pair.over(other, pair.otherAt)
+    v.button(false)
+    assert(pair.until { drops.text != "" and way.dragSource == null })
+    assert(drops.text == "/tmp/a report.txt,/tmp/café.png|")
+    assert(way.dragDropped and way.dragTaken and way.dragIcon == null)
+    // A long text, read by the other program while this one goes on.
+    drops.text = ""
+    pair.drag("Library")
+    pair.over(other, pair.otherAt)
+    v.button(false)
+    assert(pair.until { drops.text != "" and way.dragSource == null })
+    assert(drops.text == "|$big")
+    // In the window itself: the same way, and nothing was clicked.
+    pair.drag("Book")
+    pair.over(app, pair.at)
+    v.button(false)
+    assert(pair.until { here.text != "" and way.dragSource == null })
+    assert(here.text == "|a book, « un livre »")
+    // Let go over what takes no drop.
+    here.text = ""
+    pair.drag("Book")
+    v.moveTo(pair.at.0 + 380, pair.at.1 + 600)
+    v.button(false)
+    assert(pair.until { way.dragSource == null })
+    assert(not way.dragTaken and here.text == "" and clicks.n == 0)
+    v.close()
+    other.close()
+    app.close()
+}

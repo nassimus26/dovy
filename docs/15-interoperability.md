@@ -28,7 +28,7 @@ This guide covers choosing a bridge, calling Python, Python dependencies and thr
 import py "math"
 import py "json"
 import py "statistics" as stats
-import python
+import dovy.interop.python
 
 // A Python exception becomes an error that `?` passes on.
 fun root(x: f64): Result<f64> {
@@ -109,8 +109,8 @@ How values cross:
 - Any other NumPy error, such as shapes that do not broadcast, fails the program with NumPy's own message (`numpy.add: ValueError: operands could not be broadcast together...`), as a `Tensor` does. `numpy.ready()` checks that NumPy can be imported, and `a.py` gives the array as a `dyn` for the rest of NumPy.
 
 ```kotlin dovy preview
-import python.numpy
-import tensor.{Tensor, matrix}
+import dovy.interop.python.numpy
+import dovy.ai.tensor.{Tensor, matrix}
 
 fun main() {
     // Dovy's buffer, lent to NumPy: no copy, read-only.
@@ -174,7 +174,7 @@ numpy = ">=2.0"
 
 Packages are installed into a private environment of the project, pinned with their hashes in `dovy.lock`, resolved per target, and shipped next to the executable by release builds, so the program runs on a machine with no Python installed. `dovy python` runs the project's interpreter in that environment.
 
-Imports are typed whenever a source of types exists. A stub in the project's `stubs/` directory comes first, then the package's own stubs, typeshed's `types-*` package, which `dovy add` takes by itself, and last the package's source, which `dovy` reads without running it: annotations, `bool` and `str` defaults, docstrings, and the signatures that compiled functions hold as text. What none of them types is `dyn`, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: `generate-stubs = false` on the dependency leaves that package untyped. The bindings under `python.` (`import python.numpy`) are typed by hand and go further.
+Imports are typed whenever a source of types exists. A stub in the project's `stubs/` directory comes first, then the package's own stubs, typeshed's `types-*` package, which `dovy add` takes by itself, and last the package's source, which `dovy` reads without running it: annotations, `bool` and `str` defaults, docstrings, and the signatures that compiled functions hold as text. What none of them types is `dyn`, as is a function whose source gives no type at all. A type read from the source of a package that does not declare itself typed may be narrower than what it accepts: `generate-stubs = false` on the dependency leaves that package untyped. The bindings under `python.` (`import dovy.interop.python.numpy`) are typed by hand and go further.
 
 ## Writing Python modules in Dovy
 
@@ -684,7 +684,7 @@ scikit-learn is served this way. Import it as you would from Python:
 
 ```kotlin dovy
 import py "sklearn" as sk
-import tensor.{tensor}
+import dovy.ai.tensor.{tensor}
 
 fun main() {
     let size = tensor([50.0, 60.0, 80.0, 110.0], [4, 1])
@@ -749,7 +749,7 @@ scikit-learn: `learn`, as learn.compat.sklearn
 
 ```kotlin dovy
 import py "requests"
-import http.{Response, Router, Server}
+import dovy.http.{Response, Router, Server}
 
 fun main(): Result<Unit> {
     let router = Router().get("/api") { req -> Response.jsonText("{\"page\":${req.queryParam("page") ?? "1"}}") }

@@ -1,0 +1,2402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc build PATH -o OUT [--release] [--offline]`: a program built from its sources
+// by this compiler alone, as `dovy build` builds it. The driver loads the
+// unit (the file or project and the standard library), lowering makes its
+// MIR, the passes of chapter 27 optimize it, the backend writes LLVM IR
+// and runs `clang` on it, and the object is linked with the runtime
+// library.
+//
+// Dev builds go through LLVM too, unoptimized (`-O0`) and split into
+// parts compiled at once, one per core (codegen/quick.dovy), until this
+// compiler has a quick code generator of its own; the programs behave the
+// same either way. `DOVY_TIMINGS` prints how long each step took.
+//
+// Where things are found: the standard library's sources with `--std
+// DIR`, the prelude's with `--prelude DIR` (src/compiler-rs/dovy_hir/src), and the
+// runtime library with `--runtime DIR`, the directory holding
+// `libdovy_runtime.a` (`dovy_runtime.lib` on Windows), which `dovy build`
+// writes beside its objects. `DOVY_STD`, `DOVY_PRELUDE` and
+// `DOVY_RUNTIME_DIR` stand for the options, and the repository's layout
+// around the executable is the default.
+//
+// The program is checked first, and its warnings and errors are printed
+// as `dovy` prints them (driver/diag.dovy).
+//
+// A program using Python links the interpreter (`python3-config`, or the
+// one `[python] version` pins), and a release build ships its packages
+// and pinned interpreter beside the executable (driver/pyenv.dovy).
+//
+// `--explain` writes what the optimizer did beside the executable, and
+// `--pgo record|PATH` records or follows a profile (chapter 27.3). On
+// Windows, MSVC's linker is found without a Visual Studio prompt
+// (driver/msvc.dovy).
+
+import codegen.{isWasm, buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, cpuFlag, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
+import driver.{linkWasm, objectsLocked, prerenderPage, fusedObjects, fusedTools, pythonTypes, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, projectOf, allSwitches, shownOf, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, buildJavaAar, jniLibraryOf, jdkBin, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, rsBridgeAgain, settleWorkspace, BuildUnit, Fetching}
+import fs
+import check.{clusterManifest, CostPart, costLine, costsText, factsText, Session}
+import lower.{checkUnitProgram, Checked, LiveCell}
+import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
+import hir.{publishedTo, collectedProject, expandedWrappers, expansion, wrapperList, routeList, annotationList, Quoted, Switch}
+import syntax
+import driver.{addProbes, compatibilityReport, summariesWithPaths, render, renderWarning, colored, importForExamples, Diagnostic, shownErrors}
+import hir.Problem
+import syntax.{Kind, Tree}
+import mir.{countsReport, cover, hexOf, optimize, readMir, writeMir, Program, SourceFile, textOf}
+import gpucode.{embedKernels, embedSources, offsetAt, sourcesRead, throughMlir, GpuSources}
+import os
+
+// The system this compiler runs on, which it builds for.
+internal const WINDOWS: Bool = Target.os() == "windows"
+// The main thread's stack on Windows, as link.rs asks for it.
+const MAIN_STACK: Int = 8 * 1024 * 1024
+
+// What `dovyc build` was asked.
+internal class BuildRequest(pub var path: String) {
+    pub var output: String = ""
+    // Whether `-o` named the output.
+    pub var outputGiven = false
+    pub var release = false
+    // `--offline`: only the cache and `vendor/`.
+    pub var offline = false
+    // `--target`: the triple to build for, or empty for this machine's.
+    pub var target: String = ""
+    // `--explain`: what the optimizer did, written beside the executable.
+    pub var explain = false
+    // `--prerender[=WIDTHxHEIGHT]`: the first frame in the page (30.7).
+    pub var prerender: String = ""
+    // `--pgo record` or `--pgo PATH` (release builds, chapter 27.3).
+    pub var pgo: String = ""
+    // `--sbom FORMAT` (chapter 18.12): `cyclonedx`, `spdx` or `none`;
+    // empty when not given, and release builds then write CycloneDX.
+    pub var sbom: String = ""
+    // `--provenance`: `<output>.provenance.json`.
+    pub var provenance = false
+    // The words of the command, as the provenance records them.
+    pub var command: List<String> = []
+    // Whether the build writes its records: `dovyc build` does, a build
+    // made to run or to test does not.
+    pub var record = false
+    // Whether the program is built for `dovyc dap` to debug.
+    pub var debugger = false
+    // `--size-report` (chapter 23.7) and `--timings` (21.3).
+    pub var sizeReport = false
+    pub var timings = false
+    // `--cpu` (chapter 23.4): `native`, an x86-64 level or a processor's
+    // name; empty for the target's baseline.
+    pub var cpu: String = ""
+    // `--cluster-manifest` (chapter 29.8): `<output>.cluster-manifest`.
+    pub var clusterManifest = false
+    // `--group` and `-p`: the members of a workspace to build (12.6).
+    pub var group: String? = null
+    pub var package: String? = null
+    // `--jobs`: how many members are worked on at once; below zero when
+    // not given. `--member`: the member this `dovyc` was started for by
+    // the `dovyc` working on the workspace.
+    pub var jobs = -1
+    pub var member: String? = null
+    // What the build wrote: the executable, or a library's files.
+    pub var outputs: List<String> = []
+    // The cluster manifest of the program checked.
+    pub var manifest: String = ""
+    // The files its annotations emitted (chapter 13.9).
+    pub var emitted: List<String> = []
+    // Whether the program is built to be run (`dovyc run`).
+    pub var forRun = false
+    pub var std: String = ""
+    pub var prelude: String = ""
+    pub var runtime: String = ""
+    // A cell of a notebook, built as a library of its session, or the
+    // session's process (chapter 18.7, jupyterlive.dovy).
+    pub var live: LiveCell? = null
+    pub var host = false
+    // `dovyc run --record` and `dovyc replay` (chapter 33.4): the program
+    // is built for a recorded run, and the build says what names it in a
+    // recording.
+    pub var recorded = false
+    pub var identity: String = ""
+    // Set by a build of a program: whether it gave warnings.
+    pub var warned = false
+}
+
+// The request of `dovyc build ARGS`, or why it is wrong.
+internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
+    var path: String? = null
+    var output = ""
+    var release = false
+    var offline = false
+    var explain = false
+    var prerender = ""
+    var pgo = ""
+    var sbom = ""
+    var provenance = false
+    var sizeReport = false
+    var timings = false
+    var cpu = ""
+    var clusterManifest = false
+    var group: String? = null
+    var package: String? = null
+    var jobs = -1
+    var member: String? = null
+    var target = ""
+    var std = os.env("DOVY_STD") ?? ""
+    var prelude = os.env("DOVY_PRELUDE") ?? ""
+    var runtime = os.env("DOVY_RUNTIME_DIR") ?? ""
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        let value = if i + 1 < args.count then args[i + 1] else ""
+        if a == "--release" {
+            release = true
+        } else if a == "--offline" {
+            offline = true
+        } else if a == "--explain" {
+            explain = true
+        } else if a == "--prerender" {
+            prerender = "1280x800"
+        } else if a.startsWith("--prerender=") {
+            prerender = a.drop(12)
+        } else if a == "--provenance" {
+            provenance = true
+        } else if a == "--size-report" {
+            sizeReport = true
+        } else if a == "--timings" {
+            timings = true
+        } else if a == "--cluster-manifest" {
+            clusterManifest = true
+        } else if a.startsWith("--sbom=") {
+            sbom = billFormat(a.drop(7))?
+        } else if a == "--sbom" {
+            // The format may follow; alone, it is CycloneDX.
+            if i + 1 < args.count and not value.startsWith("-") {
+                sbom = billFormat(value)?
+                i += 1
+            } else {
+                sbom = "cyclonedx"
+            }
+        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" or a == "--cpu" or a == "--group" or a == "-p" or a == "--package" or a == "-j" or a == "--jobs" or a == "--member" {
+            if i + 1 >= args.count {
+                return Err("`$a` needs a value")
+            }
+            if a == "-j" or a == "--jobs" {
+                let n = value.toInt(10) ?? -1
+                if n < 0 {
+                    return Err("`--jobs` takes a number, not `$value`")
+                }
+                jobs = n
+            } else if a == "--member" {
+                member = value
+            } else if a == "-o" {
+                output = value
+            } else if a == "--target" {
+                target = targetTriple(value)?
+            } else if a == "--pgo" {
+                pgo = value
+            } else if a == "--cpu" {
+                cpu = value
+            } else if a == "--group" {
+                group = value
+            } else if a == "-p" or a == "--package" {
+                package = value
+            } else if a == "--std" {
+                std = value
+            } else if a == "--prelude" {
+                prelude = value
+            } else {
+                runtime = value
+            }
+            i += 1
+        } else if a.startsWith("-") {
+            return Err("unknown option `$a`")
+        } else if path == null {
+            path = a
+        } else {
+            return Err("one program at a time: `$a`")
+        }
+        i += 1
+    }
+    if prerender != "" and targetName(target) != "wasm32-web" {
+        return Err("`--prerender` is for a page: add `--target wasm32-web`")
+    }
+    // Without a path, the project of the working directory, as `dovy build`.
+    let p = path ?? "."
+    // The repository around the executable: compiler/... beside src/std/ and crates/.
+    let home = repositoryHome()
+    var r = BuildRequest(p)
+    r.output = if output != "" then output else if isWasm(target) then "${defaultOutput(p)}.wasm" else defaultOutput(p)
+    r.outputGiven = output != ""
+    r.release = release
+    r.offline = offline
+    r.target = target
+    r.explain = explain
+    r.prerender = prerender
+    r.pgo = pgo
+    r.sbom = sbom
+    r.provenance = provenance
+    r.sizeReport = sizeReport
+    r.cpu = cpu
+    r.timings = timings
+    r.clusterManifest = clusterManifest
+    r.group = group
+    r.package = package
+    r.jobs = jobs
+    r.member = member
+    r.command = args
+    r.std = if std != "" then std else fs.join(home, "src/std")
+    r.prelude = if prelude != "" then prelude else fs.join(home, "src/compiler-rs/dovy_hir/src")
+    r.runtime = runtime
+    return Ok(r)
+}
+
+// The directory above the executable's that holds `src/std/`, or the working
+// directory.
+fun repositoryHome(): String {
+    var dir = parentOf(os.executablePath() ?? "")
+    var depth = 0
+    while dir != "" and depth < 6 {
+        if fs.exists(fs.join(dir, "src/std")) and fs.exists(fs.join(dir, "src/compiler-rs/dovy_hir/src/prelude.dovy")) {
+            return dir
+        }
+        dir = parentOf(dir)
+        depth += 1
+    }
+    return "."
+}
+
+internal fun parentOf(path: String): String {
+    var i = path.byteCount - 1
+    while i > 0 {
+        let b = path.__byte(i)
+        if b == 47 or b == 92 {
+            return path.__slice(0, i)
+        }
+        i -= 1
+    }
+    return ""
+}
+
+// `hello.dovy` builds `hello` (`hello.exe` on Windows); a project, its
+// directory's name.
+fun defaultOutput(path: String): String {
+    var name = path
+    while name.endsWith("/") {
+        name = name.__slice(0, name.byteCount - 1)
+    }
+    let slash = parentOf(name)
+    if slash != "" {
+        name = name.__slice(slash.byteCount + 1, name.byteCount)
+    }
+    if name.endsWith(".dovy") {
+        name = name.__slice(0, name.byteCount - 5)
+    }
+    return if WINDOWS then "$name.exe" else name
+}
+
+// `dovyc build ARGS`: the exit status.
+// How a command fetches dependencies under `--offline`.
+internal fun fetching(offline: Bool, target: String = ""): Fetching {
+    let how = Fetching()
+    how.offline = offline
+    how.target = target
+    return how
+}
+
+// `dovyc update [--offline] [NAMES]`, in the project around the current
+// directory.
+internal fun updateCommand(args: List<String>): Int {
+    var names: List<String> = []
+    var offline = false
+    for a in args.drop(1) {
+        if a == "--offline" {
+            offline = true
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            names.add(a)
+        }
+    }
+    match updateProject(".", names, offline) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// `dovyc fetch [--target T]... [--offline]`: the exit status.
+internal fun fetchCommand(args: List<String>): Int {
+    var targets: List<String> = []
+    var offline = false
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--offline" {
+            offline = true
+        } else if a == "--target" and i + 1 < args.count {
+            targets.add(args[i + 1])
+            i += 1
+        } else if a.startsWith("--target=") {
+            targets.add(a.drop(9))
+        } else if a.startsWith("-") {
+            printError("error: unknown option `$a`")
+            return 2
+        } else {
+            printError("error: `dovyc fetch` takes no path; run it in the project")
+            return 2
+        }
+        i += 1
+    }
+    match fetchProject(".", targets, offline) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+internal fun buildCommand(args: List<String>): Int {
+    let request = match buildRequest(args) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: $e")
+            return 2
+        }
+    }
+    match buildSelected(request, args) {
+        Ok(outputs) -> {
+            for out in outputs {
+                printError("Built $out")
+            }
+            return 0
+        }
+        Err(e)      -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+// `dovyc build`: one project or file, or the selected members of a
+// workspace, each built as if by `dovyc build MEMBER` (`build_selected`
+// of src/compiler-rs/dovy_cli/src/main.rs). What was written.
+fun buildSelected(request: BuildRequest, args: List<String>): Result<List<String>, String> {
+    // One member, for the `dovyc` building the workspace.
+    let alone = request.member
+    if alone != null {
+        return buildMember(alone, args)
+    }
+    let members = workspaceMembers(request.path, request.group, request.package)? ?? return buildRecorded(request)
+    if request.outputGiven and members.count > 1 {
+        return Err("`-o` names one output; build one member with `-p`")
+    }
+    settleWorkspace(members, fetching(request.offline, request.target))
+    let jobs = memberJobs(request.jobs, members.count)
+    if jobs > 1 {
+        // Each member says what it built.
+        return if membersEach(members, jobs, args, "")? then Ok([]) else Err("")
+    }
+    // Each member says what it built when it is done, so the output is
+    // the same however many are built at once.
+    var ok = true
+    for m in members {
+        match buildMember(m, args) {
+            Ok(written) -> {
+                for out in written {
+                    printError("Built $out")
+                }
+            }
+            Err(_)      -> {
+                ok = false
+            }
+        }
+    }
+    return if ok then Ok([]) else Err("")
+}
+
+// The member `m` built as if alone; its failure is reported here.
+fun buildMember(m: String, args: List<String>): Result<List<String>, String> {
+    let one = buildRequest(args)?
+    one.path = m
+    one.group = null
+    one.package = null
+    one.member = null
+    match buildRecorded(one) {
+        Ok(written) -> return Ok(written)
+        Err(e)      -> {
+            if e != "" {
+                printError("error: $m: $e")
+            }
+            return Err("")
+        }
+    }
+}
+
+// One build with its records, and the cluster manifest beside each
+// output when asked.
+fun buildRecorded(request: BuildRequest): Result<List<String>, String> {
+    request.record = true
+    buildProgram(request)?
+    if request.clusterManifest {
+        for out in request.outputs {
+            match fs.writeText("$out.cluster-manifest", request.manifest) {
+                Ok(_)  -> {}
+                Err(e) -> return Err("cannot write the cluster manifest: ${e.message}")
+            }
+        }
+    }
+    // The files annotations emitted (13.9).
+    if request.outputs.count > 0 and request.outputs[0] != "" {
+        for e in request.emitted {
+            request.outputs.add(e)
+        }
+    }
+    return Ok(request.outputs)
+}
+
+// With `DOVY_TIMINGS` set, how long each step of a build took, on
+// standard error.
+internal class Timings {
+    var on = os.env("DOVY_TIMINGS") != null
+    var last = __monotonicNanos()
+    // `--timings`: the phases in the order they first ran, with the
+    // nanoseconds of each.
+    internal var kept = false
+    var phases: List<String> = []
+    var spent: List<Int> = []
+
+    // The time since the step before, as the end of `step`.
+    internal fun mark(step: String) {
+        let now = __monotonicNanos()
+        if on {
+            printError("${step}: ${(now - last) / 1000000} ms")
+        }
+        if kept {
+            // The phases `dovy build --timings` names; checking and
+            // lowering are one step here, counted as `check`.
+            let phase = match step {
+                "load"             -> "load"
+                "check and lower"  -> "check"
+                "MIR text"         -> "lower"
+                "optimize"         -> "lower"
+                "link"             -> "link"
+                "link (unchanged)" -> "link"
+                else               -> "codegen"
+            }
+            var at = -1
+            for i in 0..<phases.count {
+                if phases[i] == phase {
+                    at = i
+                }
+            }
+            if at < 0 {
+                phases.add(phase)
+                spent.add(now - last)
+            } else {
+                spent[at] += now - last
+            }
+        }
+        last = now
+    }
+
+    // The phases and their total, as `dovy build --timings` writes them
+    // (timings.rs); empty when they were not kept.
+    internal fun report(name: String): String {
+        if not kept {
+            return ""
+        }
+        var total = 0
+        for n in spent {
+            total += n
+        }
+        let out = StringBuilder()
+        out.append("Timings of `$name`:\n")
+        var names = phases.take(phases.count)
+        var times = spent.take(spent.count)
+        names.add("total")
+        times.add(total)
+        for i in 0..<names.count {
+            let share = if total == 0 then 0.0 else f64(times[i]) / f64(total) * 100.0
+            out.append("  ${names[i].padEnd(8)} ${"${f64(times[i]) / 1000000.0:.1}".padStart(9)} ms  ${"${share:.1}".padStart(5)}%\n")
+        }
+        return out.build()
+    }
+}
+
+// Build the program `request` names.
+// Build what `request` names and give the executable's path. With
+// `runDir`, for `dovyc run` without `-o`: a project's executable goes
+// where `dovy build` puts it (`target/dev`), a single file's into
+// `runDir` with its objects.
+internal fun buildProgram(request: BuildRequest, runDir: String = ""): Result<String, String> {
+    if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
+        return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
+    }
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    var times = Timings()
+    times.kept = request.timings
+    // The tools of another machine are looked for before any work
+    // (chapter 23.4).
+    if request.target != "" {
+        toolchainFor(request.target)?
+        if request.cpu == "native" and request.target != os.target() {
+            return Err("`--cpu native` is this machine's processor; name one for another target")
+        }
+    }
+    let how = fetching(request.offline, request.target)
+    let placed = runDir != "" and not request.outputGiven
+    how.profile = if runDir != "" then "dev" else ""
+    if request.outputGiven {
+        let beside = parentOf(request.output)
+        how.singleOut = if beside == "" then "." else beside
+    } else if placed and request.path.endsWith(".dovy") {
+        request.output = fs.join(runDir, defaultOutput(request.path))
+        how.singleOut = runDir
+    } else if request.path.endsWith(".dovy") {
+        // A single file's program goes into the working directory, a
+        // release build into `release` there, as `dovy build` puts them.
+        let here = os.currentDir() ?? "."
+        request.output = fs.join(if request.release then fs.join(here, "release") else here, if isWasm(request.target) then "${defaultOutput(request.path)}.wasm" else defaultOutput(request.path))
+    }
+    let unit = loadUnit(request.path, request.std, false, how)?
+    times.mark("load")
+    request.outputs = []
+    request.forRun = runDir != ""
+    // A package without `src/main.dovy` is checked: it has nothing to
+    // link (chapter 12.5).
+    if unit.packageOnly {
+        checkProgram(request, unit)?
+        if request.forRun {
+            return Err("`${unit.name}` is a package without src/main.dovy, which has nothing to run")
+        }
+        printError("Checked package `${unit.name}`")
+        return Ok("")
+    }
+    // A project's executable goes into its `target` directory, as
+    // `dovy build` puts it.
+    if not request.outputGiven and unit.root != "" {
+        request.output = fs.join(releaseDir(unit.outDir, request.release), if isWasm(unit.target) then "${unit.name}.wasm" else if WINDOWS then "${unit.name}.exe" else unit.name)
+    }
+    buildUnit(request, unit, null, times)?
+    if request.outputs.isEmpty {
+        request.outputs = [request.output]
+    }
+    printErrorText(times.report(unit.name))
+    // `[profile.release] size-budget` (chapter 23.7).
+    let budget = unit.sizeBudget
+    if request.record and request.release and budget != null and not unit.library and not unit.pythonModule {
+        let size = fs.size(request.output).ok() ?? 0
+        if size > budget {
+            return Err("`${unit.name}` is $size bytes, over its size budget of $budget bytes ([profile.release] size-budget); `dovy build --release --size-report` shows what it holds")
+        }
+    }
+    return Ok(request.output)
+}
+
+// How `dovyc test` builds a unit: as the test view, starting at the
+// runner it wrote, the file `runner`.
+internal class TestBuild(internal runner: Int) {
+    // With `--coverage`: the files of the unit whose lines are recorded.
+    internal var cover: List<Bool> = []
+}
+
+// Build `unit` into `request.output`.
+internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?, timings: Timings): Result<Unit, String> {
+    if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
+        return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
+    }
+    var times = timings
+    var texts: List<String> = []
+    var crypto = false
+    // The libraries of `[c-dependencies]` and the shims of `import c`.
+    var libs: List<String> = []
+    // The kernels of `@Fused` functions (27.6).
+    let wide = { -> request.release and cpuFeatures(if request.cpu == "" then null else request.cpu, unit.target).contains("avx512f") }
+    let processor = if request.release and request.cpu != "" then request.cpu else null
+    for o in fusedObjects(unit, wide, cpuFlag(processor, targetTriple(unit.target)?))? {
+        libs.add(o)
+    }
+    for l in unit.cLibs.link {
+        libs.add(l)
+    }
+    // The Python interpreter, when the program uses it (chapter 15.3).
+    for l in pythonLinkLibs(unit)? {
+        libs.add(l)
+    }
+    for f in unit.files {
+        texts.add(f.text)
+        // `tensor` calls the C math library, separate from libc on Linux.
+        // The native code generator's fused multiply-adds call it too.
+        if unit.target.contains("linux") and not libs.contains("-lm") {
+            libs.add("-lm")
+        }
+        for p in ["std.crypto", "std.net.tls"] {
+            if f.package == p or f.package.startsWith("$p.") {
+                crypto = true
+            }
+        }
+    }
+    let triple = unit.target
+    let windows = triple.contains("windows-msvc")
+    let wasm = isWasm(triple)
+    if wasm {
+        // The runtime there answers that they are not supported.
+        crypto = false
+    }
+    // A runtime that is missing is said once the program has been
+    // checked, as `dovy` finds its own only to link: the program's errors
+    // come first. No build is kept under the empty path.
+    let runtimeFound = runtimeLibrary(request, crypto, windows, triple)
+    let runtime = runtimeFound.ok() ?? ""
+    // A Python extension module is written into a directory: the one `-o`
+    // names, else the build directory (chapter 15.3).
+    // A C library too (chapter 15.2).
+    let cLibrary = unit.library and not unit.pythonModule and tests == null
+    let extension = if not unit.pythonModule and not cLibrary then "" else if request.outputGiven then request.output else releaseDir(unit.outDir, request.release)
+    // The executable's directory is made when missing, as `dovy build -o` does.
+    let outDir = if extension != "" then extension else parentOf(request.output)
+    if outDir != "" {
+        match fs.createDir(outDir, parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot create $outDir: ${e.message}")
+        }
+    }
+    // Where the objects go: beside the executable, or in the module's directory.
+    let base = if extension != "" then fs.join(extension, unit.name) else request.output
+    // `--pgo` and `--explain` (chapter 27.3): a profile recorded or used,
+    // and the report's file, beside the executable.
+    let profile = profileOf(request, unit)?
+    let recording = profile.0
+    let explain = if request.explain then fs.join(if parentOf(request.output) == "" then "." else parentOf(request.output), "${unit.name}.explain.txt") else null
+    if recording != null and (unit.library or extension != "") {
+        return Err("`--pgo record` records a program's runs; a C library has none of its own")
+    }
+    let live = request.live
+    let finish = { objects: List<String>, lowered: Program ->
+        if request.host then linkHost(objects, runtime, request.output, libs) else if live != null then linkCell(objects, request.output, libs) else if recording != null and extension == "" then linkRecording(objects, runtime, request.output, triple, libs) else linkOrExtension(request, unit, lowered, objects, runtime, if cLibrary then "" else extension, if cLibrary then extension else "", triple, libs)
+    }
+    // What a build that explains or follows a profile says when it is done.
+    let done = { ->
+        if explain != null {
+            printError("explain: $explain")
+        }
+        if recording != null {
+            printError("pgo: each run writes its profile into $recording; then build with `--release --pgo $recording`")
+        }
+    }
+    // The records of the build (chapter 18.12): a program's bill of
+    // materials, written by release builds unless `--sbom` says otherwise,
+    // its provenance, and the bill inside it (`[build] embed-sbom`).
+    let program_ = tests == null and not unit.library and extension == ""
+    let billed = if not request.record or not program_ then "none" else if request.sbom != "" then request.sbom else if request.release then "cyclonedx" else "none"
+    let provenance = request.record and program_ and request.provenance
+    let embed = program_ and unit.embedSbom and recording == null
+    let billOptions = BillOptions(request.release, triple)
+    billOptions.pgo = request.pgo
+    billOptions.cpu = request.cpu
+    let cpu = if request.cpu != "" then request.cpu else null
+    // The build cache: a build whose inputs are those of the last build
+    // of the same output links that build's objects again, and nothing
+    // else is done.
+    let layoutText = unitLayout(unit)
+    // A build that explains itself or follows a profile is made afresh:
+    // the report is written by the build, and the profile is not part of
+    // the cache's keys.
+    let cache = if wasm or os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(cacheDir(unit), "dovyc-cache"))
+    var fingerprint = ""
+    var stampPath = ""
+    if cache.on {
+        cache.salt = compilerIdentity(cache)
+    }
+    if request.recorded {
+        request.identity = recordedAs(cache, request, unit, layoutText, runtime, libs, triple)
+    }
+    // An extension module is linked again each time: the record names
+    // an executable.
+    // A notebook's cell is a library, and what it needs is not all in its
+    // text.
+    if cache.on and extension == "" and live == null and not request.host {
+        fingerprint = unitFingerprint(cache, request, unit, tests, layoutText, runtime, libs, triple)
+        // The configuration files are checked by the build (24.3).
+        var settings = configTexts(unit)
+        if settings.count > 0 {
+            settings.insert(0, fingerprint)
+            fingerprint = cacheKey(settings)
+        }
+        // The records name what the bill lists of each package, the lock
+        // file, the command and the date given.
+        if billed != "none" or provenance {
+            var recorded = [fingerprint, billed, "$provenance", request.command.join("\n"), os.env("SOURCE_DATE_EPOCH") ?? "-", readLockOf(unit.root) ?? "-"]
+            for scope in unit.scopes {
+                recorded.add("${scope.declared} ${scope.version} ${scope.source} ${scope.commit} ${scope.checksum} ${scope.license}")
+            }
+            fingerprint = cacheKey(recorded)
+        }
+        stampPath = cache.path(cacheKey(["output", absolutePath(request.output), "${request.release}"]) + ".stamp")
+        // A program that holds its bill is linked twice, by the build.
+        let again = not embed and not (program_ and request.record and (request.sizeReport or request.clusterManifest)) and objectsLocked(unit.outDir, unit.name) { linkedAgain(cache, stampPath, fingerprint, runtime, request.output, triple, libs, request.debugger) } and recordsCurrent(request.output, billed, provenance) and (tests != null or emittedKept(request, base))
+        if again {
+            // The warnings of the build that made the objects.
+            printErrorText(fs.readText("$stampPath.warnings.stamp").ok() ?? "")
+            times.mark("link (unchanged)")
+            return Ok(Unit)
+        }
+    }
+    let saved = savedUnit(request.prelude, layoutText, texts, unit.migrationTexts)
+    // `@When(profile = "release")` (chapter 12.7).
+    saved.layout.release = request.release
+    saved.layout.recorded = request.recorded
+    saved.layout.vectorBytes = vectorBytes(triple, request.cpu)
+    // `Target.cpuHas(name)` (chapter 23.4): the baseline of `--cpu` in
+    // release builds, nothing in dev builds.
+    saved.layout.cpuFeatures = if request.release then cpuFeatures(cpu, triple) else []
+    if tests != null {
+        // Test code sees every declaration of its project, each `test`
+        // block is a function, and the program starts at the runner.
+        saved.layout.tests = true
+        saved.layout.runner = tests.runner
+        saved.layout.testFiles[tests.runner] = true
+    }
+    // The program is checked, its warnings and errors printed as `dovy`
+    // prints them, and it is lowered when nothing is wrong.
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, true, live)
+    times.mark("check and lower")
+    // Built again without the values it cannot keep.
+    if live != null and live.refused.count > 0 {
+        return Err("")
+    }
+    // The warnings shown are kept with the cache's record of the build,
+    // to be shown again when it is linked again unchanged.
+    var warned = StringBuilder()
+    if not reported(checked, unit, saved.files, saved.displays, warned, live) {
+        return Err("")
+    }
+    if not configReported(checked, unit, warned) {
+        return Err("")
+    }
+    match runtimeFound {
+        Err(e) -> return Err(e)
+        else   -> {}
+    }
+    let warnings = warned.build()
+    request.warned = warnings != ""
+    let checker = checked.checker
+    if request.clusterManifest and checker != null {
+        request.manifest = clusterManifest(checker)
+    }
+    if tests == null and live == null and not request.host and checker != null {
+        writeEmitted(request, base, checker.program.resources)?
+    }
+    // `DOVY_MIR_TEXT=1` goes through the MIR's text, as the tests compare it.
+    var program = checked.program ?? return Err("the program was not lowered")
+    // A generic Rust function used at types the bridge does not have:
+    // once more, with the bridge made for them (chapter 15.4).
+    if live == null and rsBridgeAgain(unit, functionNames(program))? {
+        return buildUnit(request, unit, tests, timings)
+    }
+    // What lowering could not do (a program with errors, or a part of the
+    // language not lowered yet) stops the build, as the compiler written
+    // in Rust reports it, instead of failing when it runs.
+    var gaps: List<String> = []
+    for f in program.functions {
+        let name = textOf(f.name)
+        if name.startsWith("!unported ") {
+            gaps.add(name.drop(10))
+        }
+    }
+    if not gaps.isEmpty {
+        let shown = if gaps.count > 20 then gaps.take(20) else gaps
+        let more = if gaps.count > 20 then "\n... and ${gaps.count - 20} more" else ""
+        return Err("the program cannot be compiled:\n${shown.join("\n")}$more")
+    }
+    if tests == null and unit.library and request.forRun {
+        return Err("`${unit.name}` is a C library, which has nothing to run; build it with `dovy build`, or test it with `dovy test`")
+    }
+    if os.env("DOVY_MIR_TEXT") != null {
+        program = readMir(writeMir(program))
+        times.mark("MIR text")
+    }
+    // Lowering names each file as messages show it; the debug information
+    // names the program's own files by their full paths, as the compiler
+    // written in Rust does (the standard library's stay `<std>/...`).
+    var i = 0
+    while i < unit.files.count and i < program.files.count {
+        let display = textOf(program.files[i].display)
+        if not display.startsWith("<") {
+            program.files[i] = SourceFile(program.files[i].display, hexOf(unit.files[i].path))
+        }
+        i += 1
+    }
+    program.hosted = live != null
+    program.recorder = unit.recorder
+    program.recorded = request.recorded
+    optimize(program)
+    // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in the
+    // program, as the compiler written in Rust does: after the passes
+    // over the MIR, which it runs as it lowers.
+    let refused = embedKernels(program, request.prelude, if throughMlir() then fusedTools() else null)
+    if not refused.isEmpty {
+        let color = colored()
+        for r in refused {
+            let file = if r.loc.file < saved.files.count then r.loc.file else saved.files.count - 1
+            let text = saved.files[file].text
+            let start = offsetAt(text, r.loc.line, r.loc.col)
+            let path = if file < saved.displays.count then saved.displays[file] else PRELUDE_NAME
+            printRendered(render(Diagnostic(path, text, start, start, r.message, "a kernel uses numbers, value types, `GpuSlice`, `math` and branches (chapter 27.7)"), color))
+        }
+        printError("error: could not compile `${unit.name}`: ${refused.count} error${if refused.count == 1 then "" else "s"}")
+        return Err("")
+    }
+    // The kernels of `[gpu] sources`, by the vendor's compilers.
+    embedSources(program, gpuSourcesOf(unit), request.prelude)?
+    times.mark("kernels")
+    if tests != null and tests.cover.count > 0 {
+        // The files of the program are the unit's, in order.
+        cover(program, tests.cover)
+    }
+    times.mark("optimize")
+    let made = program
+    // Link, then link again with the bill inside when asked, and write
+    // the records beside the program.
+    let finishAll = { objects: List<String> ->
+        finishRecorded(finish, objects, unit, made, request, base, embed, billed, billOptions, provenance)
+    }
+    // Only LLVM writes WebAssembly, in both build modes (21.8).
+    if not request.release and not wasm {
+        // Dev builds: the native code generator, and clang without
+        // optimization on every core for what it leaves (which asks clang
+        // for the processor's dot product instructions, when it is run).
+        let optimized = optimizedFunctions(unit, program)
+        let report = explain
+        if report != null and not optimized.contains(true) {
+            if fs.writeText(report, "The dev build of `${unit.name}` compiled nothing with LLVM, so there is nothing to explain.\nBuild with --release, or mark the functions to optimize @Optimize (chapter 21.8).\n").ok() == null {
+                return Err("cannot write $report")
+            }
+        }
+        let quick = buildQuick(program, triple, null, unit.name, os.cpuCount(), optimized, cache, explain, cpu)?
+        times.mark("objects")
+        let linked = objectsLocked(unit.outDir, unit.name) { finishAll(quick.objects) }
+        times.mark("link")
+        if linked.isOk() {
+            remember(cache, stampPath, fingerprint, quick.objects, warnings)
+            done()
+        }
+        quick.remove()
+        return linked
+    }
+    let dot = dotFeatures(cpu, triple)
+    // A profile and the report need the program whole, as in `dovy`.
+    let parts = if wasm or explain != null or profile.0 != null or profile.1 != null then null else releaseParts(program, os.cpuCount())
+    if parts != null {
+        // A large program: its parts compiled at once, one per core.
+        var irs: List<String> = []
+        var index = 0
+        for functions in parts {
+            irs.add(emitPart(program, triple, dot, SplitPart(index, functions, true))?)
+            index += 1
+        }
+        times.mark("LLVM IR")
+        let objects = buildParts(program, irs, triple, unit.name, cpu, cache)?
+        times.mark("objects")
+        var paths: List<String> = []
+        index = 0
+        for _ in objects {
+            paths.add("$base.$index.${if windows then "obj" else "o"}")
+            index += 1
+        }
+        let linked = objectsLocked(unit.outDir, unit.name) {
+            linkWritten(paths, objects, finishAll) { remember(cache, stampPath, fingerprint, paths, warnings) }
+        }
+        times.mark("link")
+        if linked.ok() != null and extension == "" {
+            shipPython(unit, request.output)?
+        }
+        return linked
+    }
+    let ir = emitIr(program, triple, dot)?
+    times.mark("LLVM IR")
+    let key = if cache.on then cacheKey(["whole", triple, request.cpu, "recorder ${program.recorder}", ir]) else ""
+    let cached = cache.find(key)
+    var object = Bytes.empty()
+    if cached != null {
+        object = fs.readBytes(cached).ok() ?? Bytes.empty()
+    }
+    if object.count == 0 {
+        var options = BuildOptions(unit.name)
+        options.release = request.release
+        options.explain = explain
+        options.cpu = cpu
+        options.profileRecord = profile.0
+        options.profileUse = profile.1
+        object = buildObject(program, ir, triple, options)?
+        cache.put(key, object)
+    }
+    times.mark("object")
+    let objectPath = base + (if windows then ".obj" else ".o")
+    let linked = objectsLocked(unit.outDir, unit.name) {
+        linkWritten([objectPath], [object], finishAll) { remember(cache, stampPath, fingerprint, [objectPath], warnings) }
+    }
+    times.mark("link")
+    if linked.ok() != null {
+        done()
+    }
+    if linked.ok() != null and extension == "" {
+        shipPython(unit, request.output)?
+    }
+    return linked
+}
+
+// Writes `bytes` as the file `path`; false when it cannot. On Windows it
+// tries again for some seconds: the old file, deleted or not, refuses a new
+// one while a virus scanner has it open.
+fun replaced(path: String, bytes: Bytes): Bool {
+    var left = if WINDOWS then 25 else 0
+    while fs.writeBytes(path, bytes).ok() == null {
+        if left == 0 {
+            return false
+        }
+        left -= 1
+        sleep(200ms)
+    }
+    return true
+}
+
+// Write `objects` at `paths`, link them with `finish`, have them kept
+// when that went well, and remove them.
+fun linkWritten(paths: List<String>, objects: List<Bytes>, finish: (List<String>) -> Result<Unit, String>, keep: () -> Unit): Result<Unit, String> {
+    for i in 0..<paths.count {
+        if not replaced(paths[i], objects[i]) {
+            return Err("cannot write ${paths[i]}")
+        }
+    }
+    let linked = finish(paths)
+    if linked.isOk() {
+        keep()
+    }
+    if os.env("DOVY_KEEP_LLVM") == null {
+        for path in paths {
+            let _ = fs.remove(path)
+        }
+    }
+    return linked
+}
+
+// Link `objects` with `finish`; with `embed`, link them again with the
+// bill of the program as linked in a section of its own; then write the
+// bill `billed` names and the provenance beside the program.
+fun finishRecorded(finish: (List<String>, Program) -> Result<Unit, String>, objects: List<String>, unit: BuildUnit, program: Program, request: BuildRequest, base: String, embed: Bool, billed: String, opts: BillOptions, provenance: Bool): Result<Unit, String> {
+    finish(objects, program)?
+    if embed {
+        let section = billObject(unit, program, request.output, opts, base)?
+        var all: List<String> = []
+        all.addAll(objects)
+        all.add(section)
+        let linked = finish(all, program)
+        if os.env("DOVY_KEEP_LLVM") == null {
+            for ending in ["gz", "s", "o"] {
+                let _ = fs.remove("$base.sbom.$ending")
+            }
+        }
+        linked?
+    }
+    recordBuild(unit, program, request.output, billed, opts, if provenance then request.command else null)?
+    // `--size-report`: what the program holds, from its symbols.
+    if request.record and request.sizeReport and unit.outputIsProgram() {
+        var packages: List<String> = []
+        for f in unit.files {
+            packages.add(f.package)
+        }
+        let report = sizeReport(request.output, program, unit.name, packages)?
+        let _ = fs.stdout().write(report.0)
+    }
+    return Ok(Unit)
+}
+
+// The native files of the Java library for the other target `t`
+// (`cross_natives` of java.rs): this compiler builds them there, with the
+// same standard library and the target's runtime from `<runtime>/<t>`,
+// into `<library>/targets/<t>`, and they are read from there.
+fun crossJavaNatives(request: BuildRequest, name: String, t: String, library: String): Result<List<String>, String> {
+    let triple = targetTriple(t)?
+    let exe = os.executablePath() ?? return Err("cannot find dovyc itself")
+    let out = fs.join(fs.join(library, "targets"), t)
+    var args = ["build", request.path, "-o", out, "--target", t, "--std", request.std, "--prelude", request.prelude, "--runtime", fs.join(request.runtime, t)]
+    if request.release {
+        args.add("--release")
+    }
+    let done = match os.run(exe, args, env = ["DOVY_JAVA_NATIVE_ONLY": "1"]) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot build for $t: ${e.message}")
+    }
+    if not done.success {
+        return Err("building the Java library's native library for $t failed\n${done.stderr.trimEnd()}")
+    }
+    let apple = triple.contains("apple")
+    let windows = triple.contains("windows")
+    let lib = if apple then "lib$name.dylib" else if windows then "$name.dll" else "lib$name.so"
+    let glue = if apple then "lib${name}_jni.dylib" else if windows then "${name}_jni.dll" else "lib${name}_jni.so"
+    var files = [fs.join(out, lib)]
+    if not fs.exists(files[0]) {
+        return Err("building for $t wrote no ${files[0]}")
+    }
+    if fs.exists(fs.join(out, glue)) {
+        files.add(fs.join(out, glue))
+    }
+    return Ok(files)
+}
+
+// Link `objects` into the executable `output`, into the Python extension
+// module of `unit` in the directory `extension` when given, or into its
+// C library in the directory `library`; what was written is noted in
+// the request.
+fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, objects: List<String>, runtime: String, extension: String, library: String, triple: String, libs: List<String>): Result<Unit, String> {
+    if library != "" {
+        var written = buildCLibrary(unit, program, objects, runtime, library, libs)?
+        if unit.javaRelease > 0 {
+            // The jar holds the shared library, the second file written.
+            if written.count < 2 {
+                return Err("the C library of the Java library was not written")
+            }
+            let native = written[1]
+            var files = [native]
+            if unit.javaJni != "" {
+                let javaDir = fs.join(library, "java")
+                match fs.createDir(javaDir, parents = true) {
+                    Ok(_)  -> {}
+                    Err(e) -> return Err("cannot create $javaDir: ${e.message}")
+                }
+                let glue = jniLibraryOf(unit, native, jdkBin(unit.javaRelease)?, javaDir)?
+                files.add(glue)
+                written.add(glue)
+            }
+            // A build for another target of the jar stops here.
+            if os.env("DOVY_JAVA_NATIVE_ONLY") != null {
+                request.outputs = written
+                return Ok(Unit)
+            }
+            let host = targetName(triple)
+            var natives: List<(String, List<String>)> = [(host, files)]
+            for t in unit.javaTargets {
+                var seen = false
+                for n in natives {
+                    if n.0 == t {
+                        seen = true
+                    }
+                }
+                if not seen {
+                    natives.add((t, crossJavaNatives(request, unit.name, t, library)?))
+                }
+            }
+            // Android's libraries go in the AAR, the others in the jar.
+            var android: List<(String, List<String>)> = []
+            var desktop: List<(String, List<String>)> = []
+            for n in natives {
+                if n.0.startsWith("android-") {
+                    android.add(n)
+                } else {
+                    desktop.add(n)
+                }
+            }
+            written.addAll(buildJavaJar(unit, desktop, library)?)
+            if android.count > 0 {
+                written.add(buildJavaAar(unit, android, library)?)
+            }
+            request.outputs = written
+            return Ok(Unit)
+        }
+        for g in goPackageOfLibrary(unit.root, unit.name, written, library, libs)? {
+            written.add(g)
+        }
+        request.outputs = written
+        return Ok(Unit)
+    }
+    if extension == "" and isWasm(triple) {
+        linkWasm(program, unit.name, objects, runtime, request.output, triple, request.release)?
+        if request.prerender != "" {
+            let build = [request.path, "--std", request.std, "--prelude", request.prelude, "--runtime", hostRuntime(request.runtime, targetName(triple))]
+            prerenderPage(build, request.prerender, if unit.outDir == "" then "." else unit.outDir, request.output)?
+        }
+        request.outputs = [request.output]
+        return Ok(Unit)
+    }
+    if extension == "" {
+        link(objects, runtime, request.output, triple, libs, debugger = request.debugger)?
+        request.outputs = [request.output]
+        return Ok(Unit)
+    }
+    request.outputs = buildPythonExtension(unit, objects, runtime, extension, libs)?
+    return Ok(Unit)
+}
+
+// Where release builds go beside dev builds (`release_paths`):
+// `target/release` in a project, `target/<target>/release` for another
+// target, a `release` folder for a single file.
+fun releaseDir(outDir: String, release: Bool): String {
+    if not release {
+        return outDir
+    }
+    let above = parentOf(parentOf(outDir))
+    let crossed = outDir.endsWith("/dev") and (above == "target" or above.endsWith("/target"))
+    if outDir.endsWith("target/dev") or crossed {
+        return outDir.__slice(0, outDir.byteCount - 3) + "release"
+    }
+    return fs.join(outDir, "release")
+}
+
+// The functions a dev build optimizes, as `optimized_functions` in
+// src/compiler-rs/dovy_cli/src/main.rs picks them: `@Optimize` ones, and with
+// `[profile.dev] deps = "release"` those of the dependencies and the
+// standard library. `DOVY_MIXED=0` optimizes none, `DOVY_MIXED=deps` acts
+// as `deps = "release"`.
+fun optimizedFunctions(unit: BuildUnit, program: Program): List<Bool> {
+    let mixed = os.env("DOVY_MIXED") ?? ""
+    if mixed == "0" {
+        var none: List<Bool> = []
+        for f in program.functions {
+            none.add(false)
+        }
+        return none
+    }
+    let releaseDeps = mixed == "deps" or unit.releaseDeps
+    let scopes = unit.fileScope
+    let files = unit.files.count
+    return mixedFunctions(program, releaseDeps, { file: Int -> isLibrary(file, files, scopes) })
+}
+
+// Whether file `file` is a dependency's or the standard library's.
+fun isLibrary(file: Int, files: Int, scopes: List<Int>): Bool = file >= files or (file < scopes.count and scopes[file] != 0)
+
+// Where the runtime of this machine is, when `runtime` holds the one of
+// the target `name`: `DOVY_HOST_RUNTIME_DIR`, or the directory above.
+fun hostRuntime(runtime: String, name: String): String {
+    let given = os.env("DOVY_HOST_RUNTIME_DIR")
+    if given != null {
+        return given
+    }
+    return if runtime.endsWith(name) then parentOf(runtime) else runtime
+}
+
+// The runtime library to link: with AWS-LC for programs using `crypto`
+// or `net.tls`.
+fun runtimeLibrary(request: BuildRequest, crypto: Bool, windows: Bool, triple: String): Result<String, String> {
+    if crypto and triple != os.target() {
+        return Err("the `crypto` and `tls` packages are available when building for the machine dovy runs on, not yet for ${targetName(triple)}")
+    }
+    let flavour = if crypto then "dovy_runtime_crypto" else "dovy_runtime"
+    let file = if windows then "$flavour.lib" else "lib$flavour.a"
+    if request.runtime == "" {
+        return Err("no runtime library: give the directory holding $file with --runtime DIR or DOVY_RUNTIME_DIR")
+    }
+    let path = fs.join(request.runtime, file)
+    if not fs.exists(path) {
+        return Err("no $file in ${request.runtime}")
+    }
+    return Ok(path)
+}
+
+// Link `objects` with `runtime` into the executable `output`, as
+// src/compiler-rs/dovy_cli/src/link.rs does: `cc` with unreachable sections left
+// out, or MSVC's `link.exe` on Windows (`DOVY_LINKER` names another),
+// then the C libraries `libs`.
+//
+// For a `debugger` on macOS, the debug information, which stays in the
+// objects there, is collected beside the executable (`<output>.dSYM`).
+fun link(objects: List<String>, runtime: String, output: String, triple: String, libs: List<String>, debugger: Bool = false): Result<Unit, String> {
+    let linker = os.env("DOVY_LINKER")
+    var program = ""
+    var args: List<String> = []
+    // The libraries after the program's own.
+    var tail: List<String> = []
+    if triple != os.target() {
+        // For another machine: `clang` for the target with `lld`
+        // (chapter 23.4), then the libraries the runtime needs.
+        let tc = toolchainFor(triple)?
+        program = linker ?? tc.clang
+        if linker == null {
+            args.addAll(tc.targetFlags())
+            args.addAll(tc.linkFlags())
+        }
+        args.addAll(objects)
+        args.addAll([runtime, "-o", output])
+        if not triple.contains("apple") and not triple.contains("windows") {
+            args.add("-Wl,--gc-sections")
+        }
+        if triple.contains("windows") and not triple.contains("msvc") {
+            args.add("-Wl,--stack,$MAIN_STACK")
+        }
+        if triple.contains("msvc") {
+            args.add("-Wl,/STACK:$MAIN_STACK,/SUBSYSTEM:CONSOLE")
+        }
+        for l in tc.systemLibs() {
+            if not libs.contains(l) {
+                tail.add(l)
+            }
+        }
+    } else if triple.contains("-windows-msvc") {
+        // The same bytes from the same objects: no time stamp, and the
+        // debug file named without its folder.
+        args = ["/NOLOGO", "/SUBSYSTEM:CONSOLE", "/DEBUG", "/INCREMENTAL:NO", "/OPT:REF", "/Brepro", "/PDBALTPATH:%_PDB%", "/STACK:$MAIN_STACK", "/OUT:$output"]
+        // Outside a Visual Studio prompt, the linker and the system's
+        // libraries are found where Visual Studio installed them.
+        if linker != null {
+            program = linker
+        } else {
+            let msvc = msvcLinker(triple)?
+            program = msvc.program
+            args.addAll(msvc.libPaths)
+        }
+        args.addAll(objects)
+        args.addAll([
+            runtime,
+            "kernel32.lib",
+            "ws2_32.lib",
+            "advapi32.lib",
+            "bcrypt.lib",
+            "winmm.lib",
+            "msvcrt.lib",
+            "ucrt.lib",
+            "vcruntime.lib",
+            // `printf` and the rest of stdio as functions, for C headers
+            // read without the CRT's inline definitions.
+            "legacy_stdio_definitions.lib",
+        ])
+    } else {
+        program = linker ?? "cc"
+        args = objects
+        args.addAll([runtime, "-o", output, if triple.contains("-apple-") then "-Wl,-dead_strip" else "-Wl,--gc-sections"])
+        // On macOS the debug map names the objects by their path in the
+        // build's scratch directory, and their time: removed with them
+        // after the build, they leave the map pointing nowhere and the
+        // executable different at each build. `DOVY_KEEP_LLVM` keeps both.
+        if triple.contains("-apple-") and os.env("DOVY_KEEP_LLVM") == null and not debugger {
+            args.add("-Wl,-S")
+        }
+    }
+    for l in libs {
+        // MSVC's linker spells `-L dir` and `-l name` its own way.
+        if triple.contains("windows-msvc") and l.startsWith("-L") {
+            args.add("/LIBPATH:${l.drop(2)}")
+        } else if triple.contains("windows-msvc") and l.startsWith("-l") {
+            args.add("${l.drop(2)}.lib")
+        } else {
+            args.add(l)
+        }
+    }
+    args.addAll(tail)
+    var out = match os.run(program, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    // Windows refuses to write an executable that is open, and a virus
+    // scanner opens the one that the last build wrote: it is soon done. A
+    // program that still runs is refused after the wait. Windows says there
+    // is no such file while the old one, deleted, is still open.
+    var left = 25
+    // The executable, and what the linker writes beside it.
+    let written = if output.endsWith(".exe") then output.dropLast(4) else output
+    while left > 0 and not out.success and triple.contains("windows") and (out.stdout.contains("LNK1104") or out.stdout.contains("LNK1201")) and out.stdout.contains(written) {
+        left -= 1
+        sleep(200ms)
+        out = match os.run(program, args) {
+            Ok(o)  -> o
+            Err(e) -> return Err("cannot run $program: ${e.message}")
+        }
+    }
+    if not out.success {
+        return Err("linking failed\n  command: $program ${args.join(" ")}\n${out.stdout}${out.stderr}")
+    }
+    if debugger and triple.contains("-apple-") {
+        // Without it the program still runs, its lines unknown.
+        let _ = os.run("dsymutil", [output])
+    }
+    return Ok(Unit)
+}
+
+// What a build of `unit` is made from, as a key: this compiler, the
+// request, the target, the runtime library and the C libraries linked,
+// the prelude, the unit's layout (its packages, scopes, features and
+// embedded files) and every file's path and text. The environment
+// variables that change what is built are part of it.
+fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, tests: TestBuild?, layout: String, runtime: String, libs: List<String>, triple: String): String {
+    var parts: List<String> = ["dovyc build cache 1", triple, "cpu ${request.cpu}", "${request.release}", "recorder ${unit.recorder}", request.prelude, runtime, "${fs.size(runtime).ok() ?? -1}", libs.join(" "), layout]
+    // This compiler: a build by another one is not reused.
+    parts.add(cache.salt)
+    for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG"] {
+        parts.add("$name=${os.env(name) ?? "-"}")
+    }
+    if request.recorded {
+        // Its atomics are calls (chapter 33.4).
+        parts.add("recorded build")
+    }
+    if tests != null {
+        parts.add("tests ${tests.runner} ${tests.cover}")
+    }
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy", "doubles.dovy", "reflection.dovy"] {
+        parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
+    }
+    for m in unit.migrationTexts {
+        parts.add(m)
+    }
+    for f in unit.files {
+        parts.add(f.path)
+        parts.add(f.text)
+    }
+    parts.addAll(sourcesRead(gpuSourcesOf(unit)))
+    return cacheKey(parts)
+}
+
+fun gpuSourcesOf(unit: BuildUnit): List<GpuSources> =
+    unit.gpu.map { (package, root, g) -> GpuSources(package, root, g.sources, g.include, g.cuda, g.rocm) }
+
+// What names the build of `unit` in a recording (chapter 33.4): what it is
+// made from, without where its files go, which `dovyc run` of a single file
+// changes at every run. `dovyc replay` refuses a recording of another one.
+fun recordedAs(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, layout: String, runtime: String, libs: List<String>, triple: String): String {
+    let anywhere = { text: String -> if unit.outDir == "" or unit.root != "" then text else text.replace(unit.outDir, "") }
+    var parts = [unitFingerprint(cache, request, unit, null, anywhere(layout), runtime, libs.map(anywhere), triple)]
+    if not cache.on {
+        // No salt names this compiler then.
+        let me = os.executablePath() ?? ""
+        parts.add("$me ${fs.size(me).ok() ?? -1} ${fs.modified(me).ok() ?? -1}")
+    }
+    parts.addAll(configTexts(unit))
+    return cacheKey(parts)
+}
+
+// This compiler, as a key: the hash of its executable, part of every key
+// of the cache. Hashing tens of megabytes at each build costs a few
+// tenths of a second, so the hash is kept with the executable's path,
+// size and time, and read back while they have not changed.
+fun compilerIdentity(cache: ObjectCache): String {
+    let exe = os.executablePath() ?? ""
+    if exe == "" {
+        return ""
+    }
+    let identity = { -> bytesKey(fs.readBytes(exe).ok() ?? Bytes.empty()) }
+    // Where the time cannot be read, the executable is hashed each time.
+    let time = fs.modified(exe).ok() ?? return identity()
+    let seen = "$exe ${fs.size(exe).ok() ?? -1} $time"
+    let record = cache.path(cacheKey(["compiler", exe]) + ".stamp")
+    let lines = (fs.readText(record).ok() ?? "").split("\n")
+    if lines.count >= 2 and lines[0] == seen and lines[1].byteCount == 64 {
+        return lines[1]
+    }
+    let hash = identity()
+    let tmp = "$record.tmp${__wallNanos()}"
+    if fs.writeText(tmp, "$seen\n$hash\n").ok() != null {
+        let _ = fs.rename(tmp, record)
+    }
+    return hash
+}
+
+// Link `output` again from the objects of its last build, when that
+// build's inputs had the fingerprint `fingerprint` and the cache still
+// holds them all.
+fun linkedAgain(cache: ObjectCache, stampPath: String, fingerprint: String, runtime: String, output: String, triple: String, libs: List<String>, debugger: Bool): Bool {
+    let stamp = fs.readText(stampPath).ok() ?? return false
+    let lines = stamp.split("\n")
+    if lines.count < 2 or lines[0] != fingerprint {
+        return false
+    }
+    var objects: List<String> = []
+    for entry in lines.drop(1) {
+        if entry == "" {
+            continue
+        }
+        let at = cache.path(entry)
+        if not fs.exists(at) {
+            return false
+        }
+        objects.add(at)
+    }
+    return link(objects, runtime, output, triple, libs, debugger = debugger).isOk()
+}
+
+// Keep the objects an output was linked from in the cache, with the
+// record of the build that made them, then keep the cache under its
+// limit.
+fun remember(cache: ObjectCache, stampPath: String, fingerprint: String, objects: List<String>, warnings: String) {
+    if not cache.on or stampPath == "" {
+        return
+    }
+    var entries: List<String> = []
+    for path in objects {
+        var at = path
+        if not path.startsWith(cache.dir) {
+            let bytes = fs.readBytes(path).ok() ?? return
+            at = cache.keep(bytesKey(bytes), path)
+            if not at.startsWith(cache.dir) {
+                return
+            }
+        }
+        entries.add(at.__slice(cache.dir.byteCount + 1, at.byteCount))
+    }
+    if fs.writeText("$stampPath.warnings.stamp", warnings).ok() == null or fs.writeText(stampPath, "$fingerprint\n${entries.join("\n")}\n").ok() == null {
+        return
+    }
+    // What every output's record names stays.
+    var kept: Set<String> = []
+    for name in fs.list(cache.dir).ok() ?? [] {
+        if name.endsWith(".stamp") {
+            for line in (fs.readText(cache.path(name)).ok() ?? "").split("\n").drop(1) {
+                kept.add(line)
+            }
+        }
+    }
+    prune(cache, kept, CACHE_LIMIT_BYTES)
+}
+
+// `path` from the root, as the working directory makes it.
+internal fun absolutePath(path: String): String {
+    if path.startsWith("/") or (path.byteCount > 1 and path.__byte(1) == 58) {
+        return path
+    }
+    return fs.join(os.currentDir() ?? ".", path)
+}
+
+// `text` on standard error as it is, unless it is empty.
+fun printErrorText(text: String) {
+    if text != "" {
+        printError(if text.endsWith("\n") then text.__slice(0, text.byteCount - 1) else text)
+    }
+}
+
+// The name and the symbol of each generic function's instances.
+fun functionNames(program: Program): List<(String, String)> {
+    var names: List<(String, String)> = []
+    for f in program.functions {
+        let name = textOf(f.name)
+        if name.contains("<") {
+            names.add((name, textOf(f.symbol)))
+        }
+    }
+    return names
+}
+
+// What `dovyc check` is asked to say of the functions of a name:
+// `--effects NAME`, `--costs NAME` with `--deep` and `--counts`, and `--facts [NAME]`.
+internal value Reports(internal effectsOf: String = "", internal costsOf: String = "", internal deep: Bool = false, internal counts: Bool = false, internal factsOf: String? = null, internal json: Bool = false)
+
+// Whether `file` writes `@NoFail`, on a function or in a function type. Its
+// name in a string or a comment asks for no proof.
+fun marksNoFail(file: Tree): Bool {
+    if not file.text.contains("NoFail") {
+        return false
+    }
+    for i in 0..<file.count {
+        if file.kinds[i] == Kind.ANNOTATION and file.textOf(i).contains("NoFail") {
+            return true
+        }
+    }
+    return false
+}
+
+// Check `unit` without lowering it, printing what checking found, as
+// `dovy test` checks the program without its tests first.
+internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = false, asked: Reports = Reports(), types: Bool = false): Result<Unit, String> {
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+    // `@When(profile = "release")` (chapter 12.7).
+    saved.layout.release = request.release
+    saved.layout.effectsOf = asked.effectsOf
+    saved.layout.costsOf = asked.costsOf
+    saved.layout.costsDeep = asked.deep
+    if asked.costsOf != "" {
+        saved.layout.asWritten = saved.files.map { t -> t.text }
+    }
+    saved.layout.factsOf = asked.factsOf
+    // Nothing is made to run: what cannot fail is found only for what tells
+    // it, `@NoFail` and the listings of effects and costs.
+    saved.layout.onlyChecked = asked.effectsOf == "" and asked.costsOf == "" and not saved.files.any { marksNoFail(it) }
+    saved.layout.costsCounts = asked.counts
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, lower)
+    // `--effects NAME`: what the lock proofs found, when they ran.
+    let effects = checked.checker?.effectsReport?.text()
+    if effects != null {
+        var paths: List<String> = []
+        if asked.effectsOf == "=" {
+            for f in unit.files {
+                paths.add(f.path)
+            }
+        }
+        let _ = fs.stdout().write(if asked.effectsOf == "=" then summariesWithPaths(effects, unit.root, paths) else effects)
+    }
+    // The warnings shown are kept with the cache's record of the build,
+    // to be shown again when it is linked again unchanged.
+    var warned = StringBuilder()
+    if not reported(checked, unit, saved.files, saved.displays, warned) {
+        return Err("")
+    }
+    if not configReported(checked, unit, warned) {
+        return Err("")
+    }
+    let warnings = warned.build()
+    let program = checked.program
+    if program != null and rsBridgeAgain(unit, functionNames(program))? {
+        return checkProgram(request, unit, lower, asked, types)
+    }
+    // `--costs NAME`: what each line costs, of a program without errors.
+    let costs = checked.checker?.costsReport
+    if costs != null {
+        let counted = { p: CostPart ->
+            var out = ""
+            if asked.counts and program != null and p.file < saved.files.count {
+                let lines = saved.files[p.file].text.split("\n")
+                out = countsReport(program, p.name, p.file, p.line, { l -> costLine(if l >= 1 and l <= lines.count then lines[l - 1] else "") })
+            }
+            out
+        }
+        let _ = fs.stdout().write(costsText(costs, saved.displays, asked.costsOf, counted))
+    }
+    // `--facts [NAME]`: which conditions are proved, and by what.
+    let factsOf = asked.factsOf
+    if factsOf != null {
+        var names: List<String> = []
+        for f in unit.files {
+            names.add(shownOf(f))
+        }
+        let found = checked.checker?.factsListed ?? []
+        let _ = fs.stdout().write(if asked.json then factsJson(found, names, texts) else factsText(found, names, texts, factsOf))
+    }
+    if types {
+        var texts: List<(String, String)> = []
+        for f in unit.files {
+            texts.add((shownOf(f), f.text))
+        }
+        let _ = fs.stdout().write(pythonTypes(unit.root, texts, checked.checker?.pythonUsed ?? []))
+    }
+    return Ok(Unit)
+}
+
+// `dovyc explain wrappers FILE`, as `dovy explain wrappers` (13.6).
+internal fun explainCommand(args: List<String>): Int {
+    let what = if args.count >= 2 then args[1] else ""
+    if not ["wrappers", "security", "annotations"].contains(what) {
+        printError("error: `dovy explain` explains `wrappers`, `security` or `annotations`, not `$what`")
+        return 1
+    }
+    if what == "wrappers" and args.count == 2 {
+        printError("error: `dovy explain wrappers` takes a file: `dovy explain wrappers src/main.dovy`")
+        return 1
+    }
+    var rest = ["expand"]
+    var i = 2
+    while i < args.count {
+        rest.add(args[i])
+        i += 1
+    }
+    return expandCommand(rest, args[1])
+}
+
+// `dovyc expand FILE`, as `dovy expand`: the file in its project, with
+// the members its annotations generated (13.9); with `explain`, the
+// wrapped functions (`wrappers`), the routes (`security`) or the facts it
+// trusts (`audit`) instead.
+internal fun expandCommand(args: List<String>, explain: String = ""): Int {
+    var build = ["build"]
+    var path = ""
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        build.add(a)
+        if ["--std", "--prelude", "--runtime", "--target"].contains(a) and i + 1 < args.count {
+            i += 1
+            build.add(args[i])
+        } else if not a.startsWith("-") {
+            path = a
+        }
+        i += 1
+    }
+    if path == "" and explain != "" {
+        path = "."
+        build.add(path)
+    }
+    if path == "" {
+        printError("error: usage: dovyc expand FILE")
+        return 2
+    }
+    let request = match buildRequest(build) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: ${e.replace("usage: dovyc build PATH -o OUT", "usage: dovyc expand FILE")}")
+            return 2
+        }
+    }
+    let how = fetching(request.offline, request.target)
+    how.singleOut = os.tempDir()
+    how.profile = if explain != "" then "dev" else ""
+    // A source of a project is read with the project, whose packages,
+    // dependencies and configuration it uses; any other file by itself.
+    let unit = match loadUnit(projectOf(path) ?? request.path, request.std, false, how) {
+        Ok(u)  -> u
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+    let cx = collectedProject(saved.files, saved.layout)
+    let wanted = if path.startsWith("./") then path.__slice(2, path.byteCount) else path
+    var at = 0
+    var k = 0
+    while k < unit.files.count {
+        let p = unit.files[k].path
+        if p == wanted or p.endsWith("/$wanted") {
+            at = k
+            break
+        }
+        k += 1
+    }
+    if at >= unit.files.count {
+        printError("error: $path has no code")
+        return 1
+    }
+    if explain == "annotations" {
+        var shown: List<String> = []
+        var own: List<Bool> = []
+        for (i, f) in unit.files.indexed() {
+            shown.add(shownOf(f))
+            own.add(i >= unit.fileScope.count or unit.fileScope[i] == 0)
+        }
+        var all: List<Switch> = []
+        if unit.root != "" {
+            match allSwitches(unit.root) {
+                Ok(found) -> {
+                    for x in found {
+                        all.add(Switch(x.0, x.1, x.2, x.3))
+                    }
+                }
+                Err(e)    -> {
+                    printError("error: $e")
+                    return 1
+                }
+            }
+        }
+        let _ = fs.stdout().write(annotationList(cx.program, shown, own, all))
+        return 0
+    }
+    if explain == "audit" {
+        let _ = fs.stdout().write(cx.trustedFacts(unit.files.map { f -> shownOf(f) }))
+        return 0
+    }
+    if explain == "security" {
+        var mine: List<Bool> = []
+        for f in unit.files {
+            mine.add(f.package != "std" and not f.package.startsWith("std.") and not f.package.contains(".std."))
+        }
+        let _ = fs.stdout().write(routeList(cx.program, mine))
+        return 0
+    }
+    if explain == "wrappers" {
+        let _ = fs.stdout().write(wrapperList(cx.program, at))
+        return 0
+    }
+    var mine: List<Quoted> = []
+    for q in cx.program.quoted {
+        if q.file == at {
+            mine.add(q)
+        }
+    }
+    let text = expansion(unit.files[at].text, at, mine, cx.program)
+    let wrapped = expandedWrappers(cx.program, at)
+    let gap = if wrapped != "" and not text.endsWith("\n") then "\n" else ""
+    let _ = fs.stdout().write("$text$gap$wrapped")
+    return 0
+}
+
+// `dovyc check [PATH]`, as `dovy check`: the program is loaded, checked
+// and lowered, what that finds is printed, and nothing is built. The exit
+// status. (`--json` is `checkJsonCommand`.)
+internal fun checkCommand(args: List<String>): Int {
+    var build = ["build"]
+    var named = false
+    var asked = Reports()
+    var watching = false
+    var types = false
+    // `--compatibility TAG` (33.5).
+    var compatibility = ""
+    var pathAt = 1
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--summaries" {
+            asked.effectsOf = "="
+            i += 1
+            continue
+        }
+        if a == "--compatibility" or a.startsWith("--compatibility=") {
+            if a.contains("=") {
+                compatibility = a.__slice(16, a.byteCount)
+            } else if i + 1 < args.count {
+                i += 1
+                compatibility = args[i]
+            }
+            if compatibility == "" {
+                printError("error: usage: dovyc check [PATH] --compatibility TAG")
+                return 2
+            }
+            i += 1
+            continue
+        }
+        if a == "--python-types" {
+            types = true
+            i += 1
+            continue
+        }
+        if a == "--watch" {
+            watching = true
+            i += 1
+            continue
+        }
+        if a == "--json" {
+            asked.json = true
+            i += 1
+            continue
+        }
+        if a == "--deep" {
+            asked.deep = true
+            i += 1
+            continue
+        }
+        if a == "--counts" {
+            asked.counts = true
+            i += 1
+            continue
+        }
+        if a == "--facts" or a.startsWith("--facts=") {
+            var name = ""
+            if a.contains("=") {
+                name = a.__slice(8, a.byteCount)
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
+                i += 1
+                name = args[i]
+            }
+            asked.factsOf = name
+            i += 1
+            continue
+        }
+        if a == "--effects" or a.startsWith("--effects=") or a == "--costs" or a.startsWith("--costs=") {
+            let costs = a.startsWith("--costs")
+            var name = ""
+            if a.contains("=") {
+                name = a.__slice(if costs then 8 else 10, a.byteCount)
+            } else if i + 1 < args.count and not args[i + 1].startsWith("-") {
+                i += 1
+                name = args[i]
+            }
+            // Every function of the project, with no name.
+            if name == "" and not costs {
+                name = "*"
+            }
+            if name == "" {
+                printError("error: usage: dovyc check [PATH] [--effects NAME] [--costs NAME [--deep] [--counts]] [--facts [NAME] [--json]]")
+                return 2
+            }
+            if costs {
+                asked.costsOf = name
+            } else {
+                asked.effectsOf = name
+            }
+            i += 1
+            continue
+        }
+        build.add(a)
+        if ["--std", "--prelude", "--runtime", "--target", "--group", "-p", "--package", "-j", "--jobs", "--member"].contains(a) and i + 1 < args.count {
+            i += 1
+            build.add(args[i])
+        } else if not a.startsWith("-") {
+            named = true
+            pathAt = build.count - 1
+        }
+        i += 1
+    }
+    if compatibility != "" {
+        let path = if named then build[pathAt] else "."
+        build.removeAt(0)
+        if named {
+            build.removeAt(pathAt - 1)
+        }
+        match compatibilityReport(path, compatibility, build) {
+            Ok(text) -> {
+                let _ = fs.stdout().write(text)
+                return 0
+            }
+            Err(e)   -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    if not named {
+        build.insert(1, ".")
+    }
+    let request = match buildRequest(build) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: ${e.replace("usage: dovyc build PATH -o OUT", "usage: dovyc check [PATH]")}")
+            return 2
+        }
+    }
+    // One member, for the `dovyc` checking the workspace.
+    let alone = request.member
+    if alone != null {
+        request.path = alone
+        return if checkedMember(request, asked, types) then 0 else 1
+    }
+    // The members of a workspace (12.6), each checked as if alone and
+    // named before its problems. `--watch` follows one program.
+    let members = match workspaceMembers(request.path, request.group, request.package) {
+        Ok(m)  -> m
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    if members != null {
+        let all = members
+        if all.count == 1 {
+            request.path = all[0]
+        } else if watching or asked.json {
+            printError("error: `dovy check ${if watching then "--watch" else "--json"}` follows one program; choose a member of the workspace with `-p`")
+            return 1
+        } else {
+            settleWorkspace(all, fetching(request.offline, request.target))
+            let jobs = memberJobs(request.jobs, all.count)
+            if jobs > 1 {
+                match membersEach(all, jobs, args, "Checking") {
+                    Ok(ok) -> return if ok then 0 else 1
+                    Err(e) -> {
+                        printError("error: $e")
+                        return 1
+                    }
+                }
+            }
+            var ok = true
+            for m in all {
+                printError("Checking $m")
+                var one = build
+                one[pathAt] = m
+                let each = match buildRequest(one) {
+                    Ok(r)  -> r
+                    Err(e) -> {
+                        printError("error: $e")
+                        return 2
+                    }
+                }
+                if not checkedMember(each, asked, types) {
+                    ok = false
+                }
+            }
+            return if ok then 0 else 1
+        }
+    }
+    request.group = null
+    request.package = null
+    if watching {
+        match watched(request) {
+            Ok(_)  -> return 0
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
+    }
+    match checkedAlone(request, asked, types) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+// Where a build keeps what later builds reuse: the folder of its
+// outputs, and for a member of a workspace the same folder under the
+// workspace's root, so that members share what they have in common
+// (12.6). The cache is keyed by content and written by renaming, so
+// members built at once share it safely.
+fun cacheDir(unit: BuildUnit): String {
+    if unit.root == "" or not unit.outDir.startsWith(unit.root) {
+        return unit.outDir
+    }
+    let shared = workspaceRootOf(unit.root) ?? return unit.outDir
+    return shared + unit.outDir.__slice(unit.root.byteCount, unit.outDir.byteCount)
+}
+
+// `request`'s program checked as one member of a workspace: its failure
+// is reported with the member's path. Whether it passed.
+fun checkedMember(request: BuildRequest, asked: Reports, types: Bool): Bool {
+    let m = request.path
+    request.group = null
+    request.package = null
+    request.member = null
+    match checkedAlone(request, asked, types) {
+        Ok(_)  -> return true
+        Err(e) -> {
+            if e != "" {
+                printError("error: $m: $e")
+            }
+            return false
+        }
+    }
+}
+
+// The unit `request` names as it is on disk now, for what watches it
+// (`run --watch`, and `test --watch` with the test code and the
+// development dependencies).
+internal fun watchedUnit(request: BuildRequest, tests: Bool): Result<BuildUnit, String> {
+    let how = fetching(request.offline, request.target)
+    how.singleOut = os.tempDir()
+    how.profile = "dev"
+    return loadUnit(request.path, request.std, tests, how)
+}
+
+fun checkedAlone(request: BuildRequest, asked: Reports, types: Bool): Result<Unit, String> {
+    if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
+        return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
+    }
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    let how = fetching(request.offline, request.target)
+    // What a single file needs built (its C shims) goes to the system's
+    // temporary directory, as `dovy check` puts it.
+    how.singleOut = os.tempDir()
+    let unit = loadUnit(request.path, request.std, false, how)?
+    if asked.effectsOf == "=" {
+        addProbes(unit)
+    }
+    return checkProgram(request, unit, true, asked, types)
+}
+
+// `dovyc check --watch`, as `watch` of src/compiler-rs/dovy_cli/src/main.rs: check,
+// then check again after each change, with one incremental session
+// (chapter 21.3), until interrupted or the project no longer loads.
+fun watched(request: BuildRequest): Result<Unit, String> {
+    if not fs.exists(fs.join(request.prelude, "prelude.dovy")) {
+        return Err("no prelude.dovy in ${request.prelude}: give its directory with --prelude DIR or DOVY_PRELUDE")
+    }
+    if not fs.exists(request.std) {
+        return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
+    }
+    let how = fetching(request.offline, request.target)
+    how.singleOut = os.tempDir()
+    let session = Session()
+    var last: List<String>? = null
+    let color = colored()
+    while true {
+        let unit = loadUnit(request.path, request.std, false, how)?
+        var texts: List<String> = []
+        for f in unit.files {
+            texts.add(f.text)
+        }
+        if last == null or last != texts {
+            let start = __monotonicNanos()
+            let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+            saved.layout.release = request.release
+            saved.layout.onlyChecked = true
+            let _ = session.unitBodies(saved.files, saved.layout)
+            let took = __monotonicNanos() - start
+            let errors = session.errors
+            var i = 0
+            while i < errors.count and i < SHOWN_ERRORS {
+                let p = errors[i]
+                let path = if p.file < saved.displays.count then saved.displays[p.file] else PRELUDE_NAME
+                let tree = saved.files[if p.file < saved.files.count then p.file else saved.files.count - 1]
+                let end = if p.end >= 0 then p.end else spanEnd(tree, p.start)
+                printRendered(render(Diagnostic(path, tree.text, p.start, end, p.message, p.help), color))
+                i += 1
+            }
+            let verdict = if errors.count == 0 then "no errors" else if errors.count == 1 then "1 error" else "${errors.count} errors"
+            let st = session.stats
+            let bodies = if st.checked == 1 then "1 body" else "${st.checked} bodies"
+            let ms = f64(took) / 1000000.0
+            printError("[${unit.name}] $verdict; $bodies checked, ${st.reused} reused, in ${ms:.1} ms")
+            last = texts
+        }
+        sleep(250ms)
+    }
+    return Ok(Unit)
+}
+
+// How many errors are shown; the others are counted.
+const SHOWN_ERRORS: Int = 200
+
+// How the prelude's file is named in messages.
+const PRELUDE_NAME: String = "<prelude>"
+
+// Print what checking found, as `check_and_lower` of
+// src/compiler-rs/dovy_cli/src/main.rs does: the warnings outside generated files
+// when there is no error, else the errors and how many there are.
+// Whether the unit has no error.
+internal fun reported(checked: Checked, unit: BuildUnit, trees: List<Tree>, displays: List<String>, shown: StringBuilder = StringBuilder(), live: LiveCell? = null): Bool {
+    let color = colored()
+    let diagnostic = { p: Problem ->
+        let path = if p.file < displays.count then displays[p.file] else PRELUDE_NAME
+        let tree = trees[if p.file < trees.count then p.file else trees.count - 1]
+        let end = if p.end >= 0 then p.end else spanEnd(tree, p.start)
+        Diagnostic(path, tree.text, p.start, end, p.message, p.help)
+    }
+    if checked.errors.isEmpty {
+        for w in checked.warnings {
+            if w.file < unit.files.count and unit.files[w.file].generated {
+                continue
+            }
+            // An import that only the file's documentation examples use
+            // is used (18.6).
+            if w.file < unit.files.count and importForExamples(unit.files[w.file].text, w.message) {
+                continue
+            }
+            if live != null and not live.shows(w) {
+                continue
+            }
+            let text = renderWarning(diagnostic(w), color)
+            shown.append(text)
+            printRendered(text)
+        }
+        return true
+    }
+    let errors = checked.errors.count
+    var i = 0
+    let most = shownErrors(SHOWN_ERRORS)
+    while i < errors and i < most {
+        printRendered(render(diagnostic(checked.errors[i]), color))
+        i += 1
+    }
+    if errors > most {
+        printError("... and ${errors - most} more")
+    }
+    printError("error: could not compile `${unit.name}`: $errors error${if errors == 1 then "" else "s"}")
+    return false
+}
+
+// The paths and texts of the project's configuration files.
+fun configTexts(unit: BuildUnit): List<String> {
+    var out: List<String> = []
+    if unit.root != "" {
+        for path in projectFiles(unit.root) {
+            out.add(path)
+            out.add(fs.readText(path).ok() ?? "")
+        }
+    }
+    return out
+}
+
+// Check the project's configuration files against its configuration
+// types (24.3) and print their problems, as `config_problems` of
+// src/compiler-rs/dovy_cli/src/main.rs does; the warnings are added to `shown`.
+// Whether they have no error.
+internal fun configReported(checked: Checked, unit: BuildUnit, shown: StringBuilder = StringBuilder()): Bool {
+    let checker = checked.checker ?? return true
+    if unit.root == "" {
+        return true
+    }
+    // The switches of annotations (13.6).
+    for p in checker.program.switchProblems {
+        printError("error: $p")
+    }
+    if checker.program.switchProblems.count > 0 {
+        return false
+    }
+    let color = colored()
+    var errors = 0
+    for file in checkProject(checker.cx.configMeta(), unit.root) {
+        let prefix = if unit.root.endsWith("/") then unit.root else unit.root + "/"
+        let path = if file.path.startsWith(prefix) then file.path.__slice(prefix.byteCount, file.path.byteCount) else file.path
+        for p in file.problems {
+            let d = Diagnostic(path, file.text, p.start, p.end, p.message, p.help)
+            if p.severity == Severity.Error {
+                errors += 1
+                printRendered(render(d, color))
+            } else {
+                let text = renderWarning(d, color)
+                shown.append(text)
+                printRendered(text)
+            }
+        }
+    }
+    // Each database a `@Published` type of the project names in `to` is
+    // listed in its configuration (24.6).
+    let listed = listedSubscribers(unit.root)
+    let ownText = StringBuilder()
+    for (i, f) in unit.files.indexed() {
+        if (if i < unit.fileScope.count then unit.fileScope[i] else 0) == 0 {
+            ownText.append(f.text)
+            ownText.append("\n")
+        }
+    }
+    let owned = ownText.build()
+    for (i, f) in unit.files.indexed() {
+        // A dependency's type is this project's publication when its code
+        // creates it (`<type>Publication()`), as main.rs checks.
+        let own = (if i < unit.fileScope.count then unit.fileScope[i] else 0) == 0
+        if f.generated or not f.text.contains("@Published") {
+            continue
+        }
+        let prefix = if unit.root.endsWith("/") then unit.root else unit.root + "/"
+        let path = if f.path.startsWith(prefix) then f.path.__slice(prefix.byteCount, f.path.byteCount) else f.path
+        for p in publishedTo(syntax.parse(f.text)) {
+            let fname = if p.ty == "" then "" else p.ty.__slice(0, 1).lower() + p.ty.__slice(1, p.ty.byteCount)
+            if not own and not owned.contains("${fname}Publication(") {
+                continue
+            }
+            for n in p.to {
+                let (message, help) = unlistedSubscriber(p.ty, p.name, p.version, n, listed) ?? continue
+                errors += 1
+                printRendered(render(Diagnostic(path, f.text, p.start, p.end, message, help), color))
+            }
+        }
+    }
+    if errors > 0 {
+        printError("error: the configuration files have $errors error${if errors == 1 then "" else "s"}")
+    }
+    return errors == 0
+}
+
+// Print a rendered diagnostic, which ends its last line, on standard error.
+fun printRendered(text: String) {
+    printError(if text.endsWith("\n") then text.__slice(0, text.byteCount - 1) else text)
+}
+
+// Where the span of an error that says only where it starts ends: the
+// syntax node starting there.
+fun spanEnd(tree: Tree, start: Int): Int {
+    var i = 1
+    while i < tree.count {
+        if tree.starts[i] == start and not tree.isToken(i) {
+            return tree.ends[i]
+        }
+        i += 1
+    }
+    i = 0
+    while i < tree.count {
+        if tree.starts[i] == start {
+            return tree.ends[i]
+        }
+        i += 1
+    }
+    return start
+}
+
+// What `--pgo` asks for, as `dovy` reads it: the directory a recording
+// program writes its profiles into (`target/pgo` in a project,
+// `NAME.pgo` beside a single file), or the merged profile to optimize
+// with (a recording or a raw profile merged into the build directory).
+fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?), String> {
+    if request.pgo == "" {
+        return Ok((null, null))
+    }
+    if not request.release {
+        return Err("`--pgo` is for release builds: add `--release`")
+    }
+    if request.pgo == "record" {
+        let dir = absolutePath(if unit.root != "" then fs.join(unit.root, "target/pgo") else fs.join(parentOf(request.path), "${unit.name}.pgo"))
+        match fs.createDir(dir, parents = true) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot create $dir: ${e.message}")
+        }
+        return Ok((dir, null))
+    }
+    if request.pgo == "auto" {
+        return Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; until then, build with `--pgo record`, run the program on typical work, and build with the recording")
+    }
+    let out = if unit.outDir != "" then unit.outDir else "."
+    match fs.createDir(out, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $out: ${e.message}")
+    }
+    let merged = mergeProfiles(absolutePath(request.pgo), absolutePath(fs.join(out, "${unit.name}.profdata")))?
+    return Ok((null, merged))
+}
+
+// The profile to optimize with, from what `--pgo` names: a merged
+// `.profdata` as it is, or raw profiles (a `.profraw`, or a directory of
+// them) merged into `merged` by `llvm-profdata`.
+fun mergeProfiles(path: String, merged: String): Result<String, String> {
+    if not fs.exists(path) {
+        return Err("no profile at $path")
+    }
+    let directory = fs.isDirectory(path)
+    if not directory and not path.endsWith(".profraw") {
+        return Ok(path)
+    }
+    var raw: List<String> = []
+    if directory {
+        for name in fs.list(path).ok() ?? [] {
+            if name.endsWith(".profraw") {
+                raw.add(fs.join(path, name))
+            }
+        }
+        raw.sort()
+        if raw.isEmpty {
+            return Err("$path holds no profile: run the program built with `--pgo record` first, then build with `--pgo $path`")
+        }
+    } else {
+        raw.add(path)
+    }
+    let tool = findProfdata()?
+    var args = tool.drop(1)
+    args.addAll(["merge", "-o", merged])
+    args.addAll(raw)
+    let out = match os.run(tool[0], args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run ${tool.join(" ")}: ${e.message}")
+    }
+    if not out.success {
+        return Err("merging the profile failed (${tool.join(" ")}):\n${out.stderr}")
+    }
+    return Ok(merged)
+}
+
+// `llvm-profdata` from the same LLVM as clang: `DOVY_PROFDATA`, beside
+// clang, through `xcrun` on macOS, then by clang's major version.
+fun findProfdata(): Result<List<String>, String> {
+    let given = os.env("DOVY_PROFDATA")
+    if given != null {
+        return Ok([given])
+    }
+    let clang = findClang()?
+    var candidates: List<List<String>> = []
+    let dir = parentOf(clang)
+    if dir != "" {
+        candidates.add([fs.join(dir, "llvm-profdata")])
+    }
+    if os.target().contains("apple") {
+        candidates.add(["xcrun", "llvm-profdata"])
+    }
+    let version = (os.run(clang, ["--version"]).ok()?.stdout) ?? ""
+    let words = version.split(" ")
+    var i = 0
+    while i + 1 < words.count {
+        if words[i] == "version" {
+            let major = words[i + 1].split(".")[0]
+            if major.toInt() != null {
+                candidates.add(["llvm-profdata-$major"])
+            }
+            break
+        }
+        i += 1
+    }
+    candidates.add(["llvm-profdata"])
+    for c in candidates {
+        var args = c.drop(1)
+        args.add("--version")
+        let ok = os.run(c[0], args).ok()?.success ?? false
+        if ok {
+            return Ok(c)
+        }
+    }
+    return Err("profile-guided builds need `llvm-profdata` from the same LLVM as clang; install it, or set DOVY_PROFDATA")
+}
+
+// Link a program that records its profile when it runs: clang links it
+// with LLVM's profile runtime (`-fprofile-generate`), as `dovy` does.
+fun linkRecording(objects: List<String>, runtime: String, output: String, triple: String, libs: List<String>): Result<Unit, String> {
+    if triple.contains("windows") {
+        return Err("`--pgo record` is not supported on Windows yet")
+    }
+    let program = os.env("DOVY_LINKER") ?? findClang()?
+    var args = ["-fprofile-generate"]
+    args.addAll(objects)
+    args.addAll([runtime, "-o", output])
+    args.addAll(libs)
+    let out = match os.run(program, args) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $program: ${e.message}")
+    }
+    if not out.success {
+        return Err("linking failed ($program):\n${out.stderr}")
+    }
+    return Ok(Unit)
+}
+
+// The bytes of `Simd<T, auto>` (27.5) on `triple` with `--cpu`: 64 where
+// AVX-512 runs at full speed, 32 where the processor has AVX2, 16 for
+// SSE and NEON (`vector_bytes` of src/compiler-rs/dovy_cli/src/main.rs).
+fun vectorBytes(triple: String, cpu: String): Int {
+    if cpu == "" or (not triple.contains("x64") and not triple.contains("x86_64")) {
+        return 16
+    }
+    let native = if cpu == "native" then nativeDefines() else Set<String>()
+    // AMD's Zen 4 and later, Intel's from Sapphire Rapids (with AVX-512
+    // FP16), and `x86-64-v4`, which asks for AVX-512 by name.
+    let wide = ["x86-64-v4", "znver4", "znver5", "sapphirerapids", "emeraldrapids", "graniterapids", "graniterapids-d", "diamondrapids"]
+    let avx512 = if cpu == "native" then native.contains("__AVX512F__") and native.contains("__AVX512BW__") and (native.contains("__AVX512FP16__") or (fs.readText("/proc/cpuinfo").ok() ?? "").contains("AuthenticAMD")) else wide.contains(cpu)
+    if avx512 {
+        return 64
+    }
+    let avx2 = [
+        "x86-64-v3",
+        "x86-64-v4",
+        "haswell",
+        "core-avx2",
+        "broadwell",
+        "skylake",
+        "skylake-avx512",
+        "skx",
+        "cascadelake",
+        "cooperlake",
+        "cannonlake",
+        "icelake-client",
+        "icelake-server",
+        "rocketlake",
+        "tigerlake",
+        "sapphirerapids",
+        "alderlake",
+        "raptorlake",
+        "meteorlake",
+        "arrowlake",
+        "arrowlake-s",
+        "lunarlake",
+        "pantherlake",
+        "graniterapids",
+        "graniterapids-d",
+        "emeraldrapids",
+        "sierraforest",
+        "grandridge",
+        "clearwaterforest",
+        "gracemont",
+        "bdver4",
+        "znver1",
+        "znver2",
+        "znver3",
+        "znver4",
+        "znver5",
+    ]
+    let has = if cpu == "native" then native.contains("__AVX2__") and native.contains("__FMA__") else avx2.contains(cpu)
+    return if has then 32 else 16
+}
+
+// What clang defines for this machine's processor (`-march=native`):
+// the instructions it has. Nothing if clang cannot be asked.
+fun nativeDefines(): Set<String> {
+    var defined: Set<String> = Set()
+    let clang = findClang().ok() ?? return defined
+    let text = os.run(clang, ["-march=native", "-E", "-dM", "-x", "c", if WINDOWS then "NUL" else "/dev/null"]).ok()?.stdout ?? ""
+    for line in text.lines() {
+        let words = line.split(" ").filter { it != "" }
+        if words.count > 1 {
+            defined.add(words[1])
+        }
+    }
+    return defined
+}

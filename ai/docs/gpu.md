@@ -27,7 +27,7 @@ fun main(): Result<Unit> {
 
 ## How it is built
 
-- **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR, to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan; for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
+- **One kernel language, every vendor.** A `@Kernel` function is compiled to PTX for CUDA, AMDGPU code for ROCm and SPIR-V for Vulkan (for CUDA and ROCm through MLIR with `DOVY_KERNELS=mlir`); for Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
 - **No hidden slow path.** A kernel may use value types, `Simd`, `Array`, the mathematical functions of `f32` and `f64`, `GpuSlice` and shared memory; allocation, class references, fibers and I/O are compile errors inside it.
 - **Control.** Thread, block and grid indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, streams.
 - **Launch graphs.** `dev.capture { step(batch) }` records a training step's kernels, copies and collectives once, and `graph.replay(...)` runs them again with one call, through CUDA graphs or Metal indirect command buffers.
@@ -87,6 +87,17 @@ fun main(): Result<Unit, GpuError> {
 ```
 
 The arguments are bound in the order the kernel declares them. Nothing checks them against the kernel, and nothing keeps it within its buffers: a `@Kernel` does both.
+
+### Built with the program
+
+Sources in a vendor's language can also be compiled with the program. List them in `dovy.toml`:
+
+```toml
+[gpu]
+sources = ["kernels/axpy.cu", "kernels/axpy.hip", "kernels/axpy.metal"]
+```
+
+and load the one for the device by the package's name and the file's: `dev.built("shop.axpy")?.launch("axpy", args, blocks = 16, block = 256)?`. `.cu` files go through `nvcc`, or `clang` where it is not installed; `.hip` files through `clang`; a `.metal` file is compiled on the Mac that runs it. An error in a source stops the build. Without a compiler for a file the program still builds, and `built` gives an `Err` that says what was missing. The [specification](../../spec/27-performance.md) lists the other keys.
 
 ## Mathematical functions in kernels
 
@@ -234,6 +245,8 @@ fun main() {
 reference twiceHopper
 42
 ```
+
+Under `dovy test --device cuda,metal,cpu` each launch of a kernel with variants runs the portable kernel and then every variant the device can run, on the same contents, and gives an `Err` when one differs, naming the element. Floating-point numbers may be off by a thousandth; `dev.compareVariants(within = 1e-5)` in a program asks for the same with another tolerance.
 
 ## Order of work
 

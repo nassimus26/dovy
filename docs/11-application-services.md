@@ -7,7 +7,7 @@ Services need the same things again and again: configuration, wiring, validation
 `json.encode(value)` and `json.decode<T>(text)` work on any value type, with code the compiler writes for that type. Annotations rename fields (`@Name`, `@Naming(Snake)`), leave them out (`@Skip`) or refuse unknown fields (`@Strict`), and errors give the path of what is wrong. `yaml`, `toml`, `xml` and `csv` read the same annotations.
 
 ```kotlin dovy preview
-import json
+import dovy.format.json
 
 @Naming(Snake)
 value Line(pub productName: String, pub unitPrice: f64, pub qty: i32 = 1)
@@ -20,7 +20,7 @@ let doc = json.parse(text)                      // a JsonValue, for documents of
 A field can also be left out of some formats, or in one direction only:
 
 ```kotlin dovy
-import json
+import dovy.format.json
 
 value User(
     name: String,
@@ -49,9 +49,9 @@ Err($.password: missing)
 Between programs, on disk or on Kafka, a compact format is several times smaller. Name it in `@Derive`, and the compiler checks at the type that every field can be written in it:
 
 ```kotlin dovy
-import avro
-import encoding.binary
-import json
+import dovy.format.avro
+import dovy.encoding.binary
+import dovy.format.json
 
 @Derive(Json, Binary, Avro)
 value Line(sku: String, qty: Int)
@@ -80,8 +80,8 @@ Err(BinaryError(reason=a length of 3 is more than the data left))
 Protocol Buffers is for services in other languages. `proto.schemaOf<T>()` writes the `.proto` file they compile, and `@Id` fixes each field's number, so that the type can change without breaking them:
 
 ```kotlin dovy
-import encoding.binary.{Id}
-import proto
+import dovy.encoding.binary.{Id}
+import dovy.format.proto
 
 enum Status { Open, Paid }
 
@@ -131,9 +131,9 @@ When another team owns the schema, start from its file instead: `import proto "s
 A controller speaks every format its types derive. It answers in the one the request's `Accept` asks for, and reads a `@Body` in the one of `Content-Type`; JSON is the default. `@Produces(Format.Csv)` on a route fixes the format. In your own code, `encoding` takes the format as a value:
 
 ```kotlin dovy
-import encoding
-import http.{Headers, Request}
-import web
+import dovy.encoding
+import dovy.http.{Headers, Request}
+import dovy.web
 
 @Derive(Json, Csv, Avro)
 value Sale(day: String, amount: Int)
@@ -168,8 +168,8 @@ A format that the type does not derive is an `Err` here, a 415 for a body, and a
 Dates, durations, decimals and UUIDs are written as text, and read from it: `"2026-12-25"`, `"PT1H30M"`, `"12.5"`. A type of your own is too with `@EncodedAs(String)`, when it has `show()` and a public static `parse`:
 
 ```kotlin dovy
-import json
-import time.{Date}
+import dovy.format.json
+import dovy.time.{Date}
 
 @EncodedAs(String)
 value Sku(shelf: String, number: Int) {
@@ -203,9 +203,9 @@ Err($.sku: `A7` is not a `Sku`)
 When the text is not enough, a type has a `Codec<T>` of its own, which writes and reads it in every format. `@Codec` names it on the type, or on one field, for every format or for one:
 
 ```kotlin dovy
-import avro
-import encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
-import json
+import dovy.format.avro
+import dovy.encoding.codec.{Codec, CodecError, Reader, Writer, Shape}
+import dovy.format.json
 
 value MoneyCodec() : Codec<Money> {
     fun encode(x: Money, out: Writer) = out.text("${x.cents} ${x.currency}")
@@ -273,8 +273,8 @@ Err($.total: `free` is not an amount and a currency)
 The whole round trip, with renamed and skipped fields, defaults and nulls, a strict type refusing an unknown field, the path of what is missing or wrong, and a document of any shape:
 
 ```kotlin dovy
-import json
-import json.{JsonValue}
+import dovy.format.json
+import dovy.format.json.{JsonValue}
 
 enum Status {
     Open
@@ -409,10 +409,10 @@ line 1, column 8: a high surrogate must be followed by a low one
 Constraints are annotations on fields: `@Length`, `@Range`, `@NotBlank`, `@Pattern`, `@Email`, `@Url` and the others [below](#every-constraint). A value always meets its constraints: they are checked wherever one is made or changed. In code, a broken constraint is a bug, and the constructor [fails](#constraints-hold-for-the-life-of-a-value). For input that may be wrong, `SignUp.checked(...)` takes the same arguments and returns every violation with its path, and every decoder (JSON, CSV, XML, config, HTTP bodies) gives an error instead of the value.
 
 ```kotlin dovy
-import csv
-import json
-import validation
-import xml
+import dovy.format.csv
+import dovy.format.json
+import dovy.validation
+import dovy.format.xml
 
 value Address(@NotBlank pub city: String, @Pattern("[0-9]{5}") pub zip: String)
 
@@ -488,8 +488,8 @@ true false true false
 A constraint on a `T?` field applies only when there is a value. The bounds of `@Range` are written in the type of the field: `0.5..1.5` for an `f64`, `0.01..99.99` for a `Decimal`, `1s..5min` for a `Duration`.
 
 ```kotlin dovy
-import math.{Decimal}
-import time.{Date}
+import dovy.math.{Decimal}
+import dovy.time.{Date}
 
 value Product(
     @Uuid pub id: String,
@@ -558,7 +558,7 @@ The constructor checks the constraints once `init` has run, and so does `copy`. 
 `check(condition, "message", field = "name")` in an `init` block states a rule over several fields. It is checked with the constraints, by the constructor, `checked` and every decoder. A field that such a rule reads cannot be assigned on its own: `copy(...)` changes what must change together and checks the rule once.
 
 ```kotlin dovy
-import json
+import dovy.format.json
 
 value Booking(
     @Length(3..40) pub guest: String,
@@ -700,7 +700,7 @@ team: length must be at most 4
 **With a rule of its own.** An annotation declared as `Constraint<T>` says what a valid `T` is in `isValid`, which reads the annotation's arguments by name. `message` is `"is not valid"` unless you write one:
 
 ```kotlin dovy
-import validation.Constraint
+import dovy.validation.Constraint
 
 annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
     comptime fun apply(target: Decl) {
@@ -731,7 +731,7 @@ Err(bottles: must be a multiple of 6; sizes[1]: must be a multiple of 250)
 **On a whole type.** For a rule that several types share, name a trait. The constraint is written on types that implement it, and `field` says which field it reports against:
 
 ```kotlin dovy
-import validation.Constraint
+import dovy.validation.Constraint
 
 trait HasPeriod {
     fun start(): Int
@@ -771,10 +771,10 @@ The fields of such a type cannot be assigned one at a time, as with a `check` in
 Each `Violation` says where (`path`), which rule (`code`, such as `length.min`), what it says (`message`), the constraint's arguments (`args`) and the value refused as text (`rejected`). A program tells errors apart by code and shows people the message:
 
 ```kotlin dovy
-import i18n
-import i18n.Locale
-import json
-import web
+import dovy.i18n
+import dovy.i18n.Locale
+import dovy.format.json
+import dovy.web
 
 value SignUp(
     @Length(3..30, message = "between {min} and {max} characters") pub username: String,
@@ -851,8 +851,8 @@ password length.min (not shown)
 A form may serve to create and to update, with rules that differ by a field. A group names the action, and a constraint with `groups` is checked only for it:
 
 ```kotlin dovy
-import json
-import validation
+import dovy.format.json
+import dovy.validation
 
 const OnCreate: Group = Group("create")
 const OnUpdate: Group = Group("update")
@@ -891,7 +891,7 @@ Err($.id: must be at least 1)
 A constraint written on a parameter is checked when the function is called, before its body runs, and one written before the result's type is checked when it returns:
 
 ```kotlin dovy
-import validation.ValidationErrors
+import dovy.validation.ValidationErrors
 
 fun split(@Positive total: Int, @Range(2..10) people: Int): @NotEmpty List<Int> {
     let part = total / people
@@ -934,9 +934,9 @@ Err(to: must be an email address; names[1]: must not be blank)
 That a user name is free, or that a product exists, cannot be read from the value. Such a rule is a `Check<T>`, a component like any other, with what it needs injected:
 
 ```kotlin dovy
-import validation
-import validation.{Check, ValidationErrors}
-import web
+import dovy.validation
+import dovy.validation.{Check, ValidationErrors}
+import dovy.web
 
 value SignUp(@Length(3..30) pub username: String, @Email pub email: String)
 
@@ -992,9 +992,9 @@ Err(username: is already taken)
 `validation.rules<T>()` lists what the constraints of a type ask, so that a form can say it before anything is typed. `json.schemaOf<T>()` writes them as a JSON Schema, which editors and other languages check JSON with:
 
 ```kotlin dovy
-import json
-import validation
-import validation.Constraint
+import dovy.format.json
+import dovy.validation
+import dovy.validation.Constraint
 
 annotation MultipleOf(n: Int) on Field, TypeArgument : Constraint<Int> {
     fun isValid(value: Int): Bool = value % n == 0
@@ -1078,11 +1078,11 @@ What depends on a country changes when the country changes it, so it is in a pac
 
 ```toml
 [dependencies]
-validators = { path = "../dovy/packages/validators" }
+validators = "0.5"
 ```
 
 ```kotlin
-import validators.{Iban, Phone, PostalCode, VatId}
+import dovy.validators.{Iban, Phone, PostalCode, VatId}
 
 value Supplier(
     @Iban pub account: String,
@@ -1152,9 +1152,9 @@ value Supplier(
 `config.load<T>()` fills a value type from defaults, the files of the active profile (`app.toml`, `app.dev.toml`), a `.env` file, environment variables and command-line options, each overriding the one before. `config.explain<T>()` says where each setting came from, `@Hidden` masks secrets, and every problem is reported with its source.
 
 ```kotlin dovy
-import config
-import config.{Sources}
-import fs
+import dovy.config
+import dovy.config.{Sources}
+import dovy.fs
 
 value PoolConfig(@Range(1..500) pub maxSize: Int = 20, pub idle: String = "5min")
 
@@ -1244,12 +1244,12 @@ help: did you mean `max-size`?
 
 ### Feature flags
 
-The `flags` package (`packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
+The `flags` package (`src/packages/flags`) turns features on from the configuration. Declare the features as an enum, and the flags as a map of your settings:
 
 ```kotlin dovy preview
-import config
-import flags
-import flags.{Flag}
+import dovy.config
+import dovy.flags
+import dovy.flags.{Flag}
 
 enum Feature { NewCheckout, DarkMode }
 
@@ -1404,11 +1404,11 @@ There are no pointcut expressions: an aspect only reaches code that names it, di
 
 - **Logs**: `log.info("…", [field("orderId", 42)])` writes structured records, as text or JSON lines. Levels are set per logger, as `DOVY_LOG=warn,orders=debug` sets them, and a message is only built when its level is on.
 - **Metrics**: `metrics.counter`, `gauge` and `histogram`, `metrics.timed { }`, and `@Timed` on a method; `metrics.summary` gives quantiles over the last ten minutes, `metrics.nativeHistogram` needs no bounds, and `metrics.info` says something by its labels. `metrics.render()` writes the Prometheus format, and `/metrics` answers in OpenMetrics or protobuf to a scraper that asks for it. An observation made inside a span keeps that span's trace id as an exemplar, so a point of a Grafana chart opens its trace.
-- **Batch jobs**: a program that ends before it is scraped sends its metrics to a Pushgateway with `push.push("http://gateway:9091", job = "nightly")` (`import metrics.push`).
+- **Batch jobs**: a program that ends before it is scraped sends its metrics to a Pushgateway with `push.push("http://gateway:9091", job = "nightly")` (`import dovy.observe.metrics.push`).
 - **Runtime metrics**: `metrics.runtime()` publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard `process_*` names, and under `dovy_*` names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, the time in foreign calls, waits by kind (lock, channel, condition, task) and bytes read and written. `Server(metrics = true)` includes them and serves `/metrics`; `tools/monitoring/` in the repository holds a Grafana dashboard and Prometheus alert rules for them.
 
 ```kotlin dovy preview
-import http.{Server, Router, Response}
+import dovy.http.{Server, Router, Response}
 
 let router = Router().get("/hello") { _ -> Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
@@ -1419,10 +1419,10 @@ server.serve(router)
 - **Continuous profiling**: `otel.install("http://collector:4318", serviceName = "orders", profiles = true)` also sends what the flight recorder saw since the last send: where the program ran, what it waited for and where it allocated, as OpenTelemetry profiles. These are not stable in OpenTelemetry yet, so the collector must accept `/v1development/profiles`.
 
 ```kotlin dovy preview
-import log
-import log.{field}
-import metrics
-import trace
+import dovy.observe.log
+import dovy.observe.log.{field}
+import dovy.observe.metrics
+import dovy.observe.trace
 
 let orders = log.logger("orders")
 orders.debug("order placed", [field("orderId", 42), field("total", 9.5)])
@@ -1438,11 +1438,11 @@ let total = trace.span("checkout") { s ->
 Levels per logger, lazy messages, JSON lines, the three kinds of metric and a trace continued from a `traceparent` header, as one program:
 
 ```kotlin dovy
-import log
-import log.{Level, Format, Record, field}
-import metrics
-import trace
-import sync.{CopyOnWriteList}
+import dovy.observe.log
+import dovy.observe.log.{Level, Format, Record, field}
+import dovy.observe.metrics
+import dovy.observe.trace
+import dovy.sync.{CopyOnWriteList}
 
 value Failed(pub why: String) : Error {
     pub get message: String = why
@@ -1601,8 +1601,8 @@ true
 The `resilience` package wraps calls that may fail: `retry` with back-off for transient errors, `withTimeout`, a circuit `Breaker` that opens after repeated failures and half-opens after a delay, a `RateLimiter` that refuses or waits, and a `Bulkhead` that limits concurrent calls.
 
 ```kotlin dovy preview
-import resilience
-import resilience.{Breaker, RateLimiter}
+import dovy.resilience
+import dovy.resilience.{Breaker, RateLimiter}
 
 let r = resilience.retry(times = 4, delay = 100ms) { fetchPrices() }   // transient errors are retried
 
@@ -1616,8 +1616,8 @@ let answer = limiter.call { callPartner() }
 Every policy at work: a transient error retried and a permanent one not, a time limit, a breaker going open, half-open and closed again, a rate limiter refusing and waiting, and a bulkhead running two calls, queueing one and refusing the next:
 
 ```kotlin dovy
-import resilience
-import resilience.{ResilienceError, ResilienceErrorKind, Breaker, RateLimiter, Bulkhead}
+import dovy.resilience
+import dovy.resilience.{ResilienceError, ResilienceErrorKind, Breaker, RateLimiter, Bulkhead}
 
 value Flaky(pub transient: Bool) : Error {
     pub get message: String = if transient { "flaky" } else { "broken" }
@@ -1775,23 +1775,23 @@ Only errors whose `isTransient` is true are retried, unless you name the kinds t
 `CronExpression.parse("30 9 * * MON-FRI")` reads cron expressions, including names, steps and `@hourly`, and gives their next times across time-zone changes. A `Scheduler` runs jobs on fibers at a fixed rate, once after a delay, or on a cron expression; failures are counted and logged, and overlapping runs are skipped.
 
 ```kotlin dovy preview
-import schedule.{Scheduler}
+import dovy.schedule.{Scheduler}
 
 var s = Scheduler()
 s.every(5min, name = "refresh") { refreshRates() }
 s.after(10s, name = "warm-up") { warmCaches() }
 ```
 
-A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../packages/flow/docs/jobs.md): Dovy-Flow, the `dovyflow` package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
+A `Scheduler` runs in each process and forgets what it was doing when the process stops. For work that must happen once whatever crashes (an email, an invoice), use [background jobs](../products/flow/flow/docs/jobs.md): Dovy-Flow, the `dovyflow` package, keeps them in Dovy-DB, added in your transaction, retried, and scheduled once however many processes run.
 
 Cron expressions with ranges, steps, lists and names, their next times across a daylight-saving change, and jobs run at a fixed rate, once after a delay and on a cron line, with failures counted, an overlapping run skipped and a job stopping the scheduler from inside:
 
 ```kotlin dovy
-import schedule.{CronExpression, Scheduler}
-import time.{DateTime, TimeZone, Instant}
-import sync.{Counter, CopyOnWriteList}
-import log
-import log.{Level}
+import dovy.schedule.{CronExpression, Scheduler}
+import dovy.time.{DateTime, TimeZone, Instant}
+import dovy.sync.{Counter, CopyOnWriteList}
+import dovy.observe.log
+import dovy.observe.log.{Level}
 
 fun nextOf(expression: String, from: String): String {
     let cron = match CronExpression.parse(expression) {
@@ -1915,10 +1915,10 @@ slow: 2 runs, 0 failures, last error: , overlapping runs skipped: true
 
 ### Batch jobs
 
-The `batch` package (`packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
+The `batch` package (`src/packages/batch`) is for long work over many items: an import, a nightly calculation, a migration of data. It reads, processes and writes in chunks. Each chunk is one transaction, which also records how far the job got.
 
 ```kotlin dovy preview
-import batch
+import dovy.batch
 
 let job = batch.Job("import-customers", db, params = "2026-12.csv")
     .chunks("load",
@@ -1942,10 +1942,10 @@ If the program stops half-way, run it again: it goes on after the last chunk, an
 
 ### The outbox: messages sent with a change
 
-Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`packages/outbox`) saves the message in the same transaction, and a relay sends it after:
+Saving an order and telling another system about it are two steps, and a crash between them loses one. The `outbox` package (`src/packages/outbox`) saves the message in the same transaction, and a relay sends it after:
 
 ```kotlin dovy preview
-import outbox
+import dovy.outbox
 
 outbox.prepare(db)?                       // once, at start-up
 
@@ -1958,14 +1958,14 @@ db.transaction {
 outbox.Relay(relayDb, send = { m -> broker.send(m.topic, m.key, m.payload) }).run()
 ```
 
-A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../packages/flow/docs/jobs.md) instead.
+A message can arrive twice, after a crash, with the same `m.id`: have the receiver ignore an id it has seen. Messages of one topic and key arrive in the order they were added. For work your own program does later, use [background jobs](../products/flow/flow/docs/jobs.md) instead.
 
 ### Keys and values in your database
 
-Sessions, carts and saved answers are often kept in a key-value store beside the database. The `kv` package (`packages/kv`) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:
+Sessions, carts and saved answers are often kept in a key-value store beside the database. The `kv` package (`src/packages/kv`) keeps them in the database you have, PostgreSQL, MySQL, SQLite or Dovy-DB, so they change in the same transaction as your rows:
 
 ```kotlin dovy preview
-import kv
+import dovy.kv
 
 @Derive(Json)
 value Cart(pub items: List<String>, pub total: Int)
@@ -1986,10 +1986,10 @@ Each read is a query. For values read many times a second, put a [cache](#caches
 Four more packages keep other kinds of data in the database you have, in its transactions and with no extension to install. Each has a `prepare(db)` to call once at start-up:
 
 ```kotlin dovy preview
-import vector
-import geo
-import graph
-import timeseries
+import dovy.vector
+import dovy.geo
+import dovy.graph
+import dovy.timeseries
 
 // The notes whose meaning is nearest: exact, by cosine unless you choose.
 let notes = vector.Vectors<Note>(db, "notes", dims = 384)
@@ -2023,7 +2023,7 @@ metrics.dropBefore(Instant.now() - 90.days)?
 A `Topic<T>` carries events of one type inside a program. `publish` returns at once and runs each handler on its own fiber, `publishAndWait` waits for them, a failing handler does not stop the others, and a subscription can be cancelled.
 
 ```kotlin dovy preview
-import events.{Topic}
+import dovy.events.{Topic}
 
 value OrderPlaced(pub orderId: Int, pub total: Int)
 
@@ -2035,8 +2035,8 @@ placed.publish(OrderPlaced(1, 30))
 Handlers run on fibers of the task scope around `publish`, so a scope that joins waits for them. The program below cancels a subscription, keeps going past a failing handler, and publishes from eight fibers at once:
 
 ```kotlin dovy
-import events.{Topic}
-import sync.{Counter, CopyOnWriteList}
+import dovy.events.{Topic}
+import dovy.sync.{Counter, CopyOnWriteList}
 
 value OrderPlaced(pub orderId: Int, pub total: Int)
 
@@ -2117,8 +2117,8 @@ failed: too big: 70
 `Cache<K, V>(size = …)` evicts the least recently used entries past a size and can expire them after a time to live. `getOrLoad` loads each missing key once, even when many fibers ask at the same time, `getOrTry` keeps only successful loads, and `cache.memoize` caches a function.
 
 ```kotlin dovy preview
-import cache
-import cache.{Cache}
+import dovy.caching
+import dovy.caching.{Cache}
 
 let squares = Cache<Int, Int>(size = 1000)
 let v = squares.getOrLoad(12) { 12 * 12 }
@@ -2128,9 +2128,9 @@ let slowSquare = cache.memoize(size = 10) { n: Int -> n * n }
 Eviction by size, expiry after a time to live, loads kept only when they succeed, statistics, one load for eight fibers asking for the same keys, and a memoized function:
 
 ```kotlin dovy
-import cache
-import cache.{Cache}
-import sync.{Counter}
+import dovy.caching
+import dovy.caching.{Cache}
+import dovy.sync.{Counter}
 
 value Failed(pub why: String) : Error {
     pub get message: String = why
@@ -2237,7 +2237,7 @@ The `time` package has instants, durations, dates and date-times, time zones fro
 Time zones come from the embedded database, so a program gives the same answer on every machine. Zoned dates and times, a daylight-saving gap and overlap resolved with `ambiguous`, and exact against calendar arithmetic:
 
 ```kotlin dovy
-import time.{Instant, Date, Time, DateTime, Period, TimeZone, ZonedDateTime, Ambiguous}
+import dovy.time.{Instant, Date, Time, DateTime, Period, TimeZone, ZonedDateTime, Ambiguous}
 
 fun main() {
     let paris = TimeZone("Europe/Paris")

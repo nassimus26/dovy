@@ -97,7 +97,7 @@ then the convolution, then the smaller operations.
 `LayerNorm` made eight tensors in its forward pass and ten in its backward
 pass (mean, centered values, squares, variance, ...); `crossEntropy` built
 a one-hot tensor one element at a time. Now two kernels on 16 lanes, one
-pass per row each (`layerNormRows`, `layerNormBackRows` in `std/ml`), and
+pass per row each (`layerNormRows`, `layerNormBackRows` in `src/std/ml`), and
 the gradient of the loss written once.
 
 Transformer of the AI suite, one thread, old and new binaries run in turn:
@@ -163,26 +163,7 @@ faster than a 256-bit one; the gain is the halved per-vector overhead.
 Found on the way, and next on the compiler's list: on 16 lanes
 `Simd.min`, `max`, `abs` and `Mask.select` are lowered lane by lane and
 stay calls (4 to 6 times slower until worked around with whole-vector
-arithmetic in `std/tensor`). They should be lowered as whole vectors.
-
-## 2026-12-21: paused at the owner's request
-
-On main: LayerNorm and crossEntropy in one pass, the runtime's parallel
-loop, short-run copies of transposed tensors, element-wise kernels on 16
-lanes. Not on main, each on a branch, none of it through its full tests:
-
-| Branch | What it holds | State |
-|---|---|---|
-| `claude/peaceful-lovelace-nbwtw0` | `Simd.loadPtr`, `storePtr` and `Ptr.prefetch` in both compilers; matrix products rebuilt on pointers (written in place by every task, wider tiles, packed rows of `a`, a transposed `b` packed four columns at a time, aligned blocks) | Five commits and one WIP commit; the selfhost tests of the intrinsics and the before/after table by shape were not run. The last experiment in the WIP commit measured worse and should be dropped first. |
-| `claude/peaceful-lovelace-nbwtw0-layernorm` | LayerNorm's row groups on the parallel loop through pointers (about twice as fast on four cores as on one, same results whatever the carrier count) | Passes the `ml_` conformance programs in dev builds; waits for the intrinsics above to reach main. |
-| `claude/peaceful-lovelace-nbwtw0-json` | `json.decode` reading the type straight from the text, `json.encode` into one byte buffer (the benchmark was 3.6 times the C reference) | One commit; its tests and timings were in progress. |
-| `claude/peaceful-lovelace-nbwtw0-cmap` | `ConcurrentMap` on many small flat bins instead of 16 hash tries (`get` was 463 ns against 42 ns for `Map`, `set` 1790 ns) | WIP commit, untested. |
-
-The convolution path is with its own session. Next when resumed: finish
-and measure the matrix products (60% of the transformer's step), merge
-the intrinsics, move the remaining element-wise kernels and the optimizer
-onto the parallel loop, lower `Simd.min`/`max`/`abs`/`select` as whole
-vectors in both compilers, then rerun the whole AI suite against PyTorch.
+arithmetic in `src/std/tensor`). They should be lowered as whole vectors.
 
 ## 2026-12-21: direct convolution, relu on lanes, max pooling without branches
 
@@ -275,7 +256,7 @@ copies removed once pointer stores land, then pooling fused or shared.
 
 ## 2026-12-21: matrix products on pointers, 24-row tiles, packed operands
 
-`matmul` and `matmulTransposed` in `std/tensor/tensor.dovy` now read and
+`matmul` and `matmulTransposed` in `src/std/tensor/tensor.dovy` now read and
 write through pointers (`Simd.loadPtr`, `storePtr`, `Ptr.prefetch`, spec
 10.8), work on tiles of 24 rows, pack the rows of `a` and the transposed
 `b` four columns at a time into buffers that are kept between calls, and
@@ -452,7 +433,7 @@ Tests: dev and release conformance of the 21 programs that use JSON.
 ## 2026-12-21: Dovy-UI frames, reference rasterizer against the Vulkan renderer (baseline)
 
 The baseline for the GPU work of Dovy-UI (the owner's goals: speed of the
-interface and stability on every device). `ui/bench` (package `uibench`)
+interface and stability on every device). `products/ui/bench` (package `uibench`)
 draws three screens of 1920 by 1080 dp, at density 1 (1080p) and 2 (4K),
 each changed a little before every frame: a list of 2000 people that
 scrolls by 3 dp, a form whose name field gets a letter, a dashboard of six
@@ -516,7 +497,7 @@ What it says, for the steps that follow:
   scaled smoothly and soft shadows over most of the screen, since the
   changed bars span every card.
 
-Rerun: `cd ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
+Rerun: `cd products/ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
 driver: `apt-get install mesa-vulkan-drivers libvulkan-dev`).
 
 
@@ -535,7 +516,7 @@ recorded with the drawing, and the present waits on a semaphore the
 submission signals. Reading back (tests, the fallback) still waits, as
 it must.
 
-`ui/bench` gained a mode **gpu at 60 Hz** (frames started 16.7 ms apart,
+`products/ui/bench` gained a mode **gpu at 60 Hz** (frames started 16.7 ms apart,
 as the shells pace them) and a column of CPU waits, the times the CPU
 had to block on the GPU. Main before this change against after, run
 back to back (frame time, median / thread CPU, ms; the build before had
@@ -575,7 +556,7 @@ Step 5 of the GPU plan. A scrolling container paints its content between
 a clip and its end; the window now notes each such run of operations
 (`ScrollRun`). When the next frame paints the same content moved by
 whole pixels (the move most of its operations agree on), the GPU front
-end (`ui/core` `layer.dovy`, `GpuFrame.shift`) has the back end move the
+end (`products/ui/core` `layer.dovy`, `GpuFrame.shift`) has the back end move the
 pixels it kept (two `vkCmdCopyImage` through a scratch image, as a copy
 inside one image must not overlap itself) and draws again only what the
 move cannot give: the strip that came into view, what is new or gone in
@@ -588,7 +569,7 @@ move pixels does not set `canShift`; `DOVY_UI_GPU_LAYERS=0` turns it off.
 The pixels are the reference rasterizer's (checked over scrolls up and
 down at densities 1, 1.5 and 2 in `vulkan_test.dovy`).
 
-`ui/bench`, the list scrolled by 3 dp a frame (frame time, median /
+`products/ui/bench`, the list scrolled by 3 dp a frame (frame time, median /
 thread CPU / process CPU, ms; KiB copied up a frame; before is the same
 build with `DOVY_UI_GPU_LAYERS=0`, run minutes apart):
 
@@ -607,7 +588,7 @@ at 4K (8.8 ms against 36.7). The form and the dashboard do not scroll
 and are unchanged. Animations get no layer: no modifier moves a subtree
 or fades it as a whole (they change sizes and colours), and the damage
 boxes of step 3 already keep their work to the box that changes; a
-moving layer waits for such a modifier. Tests: `uivulkan` 11, `ui/core`
+moving layer waits for such a modifier. Tests: `uivulkan` 11, `products/ui/core`
 205, the Linux shell 22 on the four display setups, `validate.sh` with no
 message. Kept.
 
@@ -624,7 +605,7 @@ bytes. And the pipeline goes through a `VkPipelineCache` kept on disk
 (`$XDG_CACHE_HOME/dovy-ui/vulkan-pipelines.bin`, `DOVY_UI_CACHE_DIR`): a
 damaged or foreign cache is dropped and the pipeline made without it.
 
-`ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
+`products/ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
 up a frame; before is main, run minutes apart on the same machine):
 
 | Screen | Size | Way | Before | After | KiB up, before / after |
@@ -647,12 +628,12 @@ are unchanged, within this machine's swings. On lavapipe the pipeline
 cache holds only its 32-byte header, so it saves nothing here; it is
 kept for drivers that compile pipelines (it costs one small file read at
 start). Tests: `uivulkan` 10 (pictures kept, the cache kept and a
-damaged one ignored), `ui/core` 202, the Linux shell 22 on the four
+damaged one ignored), `products/ui/core` 202, the Linux shell 22 on the four
 display setups, `validate.sh` with no message. Kept.
 
 ## 2026-12-21: Dovy-UI on the GPU: one instance a quad, rounded rectangles and shadows from their box
 
-Two changes to what the GPU front end (`ui/core` `GpuFrame`) hands the
+Two changes to what the GPU front end (`products/ui/core` `GpuFrame`) hands the
 back end. Every quad is now one instance of 16 floats (its pixel box,
 colour, shape box and parameters, as Metal's) instead of six vertices of
 14: the vertex shader makes the corners. And rounded rectangles, their
@@ -670,7 +651,7 @@ same lines, rounded rectangles and outlines stay within one level of the
 reference rasterizer (most are exact) and shadows within two (their layers
 blended in one, not rounded one by one).
 
-`ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
+`products/ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
 up a frame; before is the build of the entry below):
 
 | Screen | Size | Way | Before | After | KiB up, before / after |
@@ -694,13 +675,13 @@ frame costs the interface thread 2.9 ms instead of 3.6 to 3.8. The
 dashboard's interface thread is 0.4 to 0.7 ms higher, within this
 machine's swings on that row in earlier runs. Tests: `uivulkan` 7 (the
 shapes test now with outlines, square corners and a small radius, shadows
-on their own to two levels), `ui/core` 202, the Linux shell 22 on the four
+on their own to two levels), `products/ui/core` 202, the Linux shell 22 on the four
 display setups with `--features uivulkan`, `validate.sh` with no message.
 Kept.
 
 ## 2026-12-21: Dovy-UI on the GPU: only what changed is drawn again
 
-With its window, the GPU front end (`ui/core` `GpuFrame`) now compares the
+With its window, the GPU front end (`products/ui/core` `GpuFrame`) now compares the
 display list with the last frame's, as the reference rasterizer does, and
 draws again only the operations that reach into the box around what is
 new or gone, scissored to it, over the pixels the target kept: the same
@@ -715,7 +696,7 @@ comparison of the list's 187 operations from about 2.5 ms to 0.3 ms; and
 when frames keep changing over most of the window, comparing pauses for 8
 frames after 3 in a row.
 
-`ui/bench`, the GPU ways now given the window, as the shells do (frame
+`products/ui/bench`, the GPU ways now given the window, as the shells do (frame
 time, median / thread CPU / process CPU, ms; before is main with the
 frames drawn whole, run on the same machine minutes apart):
 
@@ -742,7 +723,7 @@ vertices, so the box saves little, and the comparison adds about 0.3 ms on
 the interface thread, within this machine's swings (the cpu way of the
 same row moved from 11.7 to 9.5 ms between runs). Scrolling is what step 5
 (layers) is for. The dashboard still copies its 4.2 MiB of pictures up
-every frame: for step 6. Tests: `ui/core` 202, `uivulkan` 7, the Linux
+every frame: for step 6. Tests: `products/ui/core` 202, `uivulkan` 7, the Linux
 shell 22 on the four display setups with and without `--features
 uivulkan`, `validate.sh` with no message. Kept.
 
@@ -841,7 +822,7 @@ Skipping a branch whose condition the compiler knows (`__sameType`, a
 `const`) was tried in the Rust compiler and worked, but it changes
 function bodies that the verifier and the self-hosted compiler check, so
 it is left for a change made in both at once, together with choosing the
-kernels by type in `std/tensor`.
+kernels by type in `src/std/tensor`.
 
 Tests: the whole dev conformance suite (544 programs), `selfhost_lower`,
 release conformance for `ml_xor`, `json`, `script`, `http_server`,
@@ -1732,7 +1713,7 @@ the other parts.
   `Target.cpuHas(..)`, the prelude's `__sameType`, and those joined by
   `and`, `or`, `not`) lowers only the branch taken, so what the other
   branch calls is never made an instance of. Both compilers
-  (`crates/dovy_mir/src/lower.rs`, `compiler/src/lower/function.dovy`).
+  (`src/compiler-rs/dovy_mir/src/lower.rs`, `src/compiler/src/lower/function.dovy`).
   No change to what a program means: such a condition has no effect of
   its own.
 - The library: the products choose registers by `__sameType<T, f32>()`
@@ -1849,7 +1830,7 @@ The two compiler findings of the softmax entry, fixed in both compilers.
   instead of about 25 through memory. A computed order goes through the call
   as before.
 
-`std/tensor` had stand-ins for these members on 16 lanes, written with bit
+`src/std/tensor` had stand-ins for these members on 16 lanes, written with bit
 operations; they are gone (90 lines) and the 16-lane softmax uses `shuffle`
 and `select`. Same values. One thread, best of many alternating runs while
 a test used another core, so read the ratio, not the times:
@@ -2016,8 +1997,8 @@ What is owned is a stack (the variables of the open scopes, then the
 temporaries), so the handlers are now a chain: the handler of a stack
 releases its top and goes on to the handler of the rest, shared with
 every call made before; the handler of nothing raises the failure
-again (`crates/dovy_mir/src/lower/unwind.rs`,
-`compiler/src/lower/function.dovy`). The same releases run in the same
+again (`src/compiler-rs/dovy_mir/src/lower/unwind.rs`,
+`src/compiler/src/lower/function.dovy`). The same releases run in the same
 order when a call fails.
 
 Release builds, main and then with the change (wall, this machine
@@ -2137,7 +2118,7 @@ Transparent huge pages are set to `madvise` on these hosts (the usual
 Linux setting): memory gets 2 MiB pages only if it asks, and nothing
 asked. `big_alloc` now calls `madvise(MADV_HUGEPAGE)` on the block it
 takes from the system when the block is 2 MiB or more
-(`crates/dovy_runtime/src/pool.rs`, `sys::advise_large`); a kept block
+(`src/compiler-rs/dovy_runtime/src/pool.rs`, `sys::advise_large`); a kept block
 taken again keeps its pages. `DOVY_LARGE_PAGES=0` turns it off
 (decision of 22 December in `spec/decisions.md`).
 
@@ -2249,7 +2230,7 @@ side, not run here: this container has no PyTorch):
   goes to the dot products, which shared out rows (16 at least) and
   blocks of `k`, never columns: one thread for any batch under 32.
 
-Changed in `std/tensor/tensor.dovy`:
+Changed in `src/std/tensor/tensor.dovy`:
 
 - `packs` asks only for 16 columns and 65,536 multiply-adds: few rows
   and few steps go to the tiles, which take any number of both (an edge
@@ -2333,7 +2314,7 @@ odometer, 20 ns a run.
 
 ## 22 December: `stft` with a frame length that is not a power of two
 
-`std/audio/stft.dovy` sent any `nFft` that is not a power of two (400,
+`src/std/audio/stft.dovy` sent any `nFft` that is not a power of two (400,
 the usual length for speech, and `melSpectrogram`'s default) to a direct
 sum that worked out a cosine and a sine for every term: 160,000 pairs a
 frame. Ten seconds of sound at 16 kHz (1001 frames):
@@ -2454,7 +2435,7 @@ on one.
 `DOVY_TENSOR_PROFILE=1` (or a path) makes a program that uses `tensor` or
 `ml` write what each operation took, by kind and shape, with the parts its
 loops shared out and the multiply-adds a second (`docs/18-performance.md`;
-`crates/dovy_runtime/src/profile.rs`). Without it an operation looks at one
+`src/compiler-rs/dovy_runtime/src/profile.rs`). Without it an operation looks at one
 flag: 12 shuffled rounds of the small transformer, the decoder and the GRU
 on one and four threads, median of the ratios to a build without it, 0.88 to
 0.97, noise. Such a program is 0.17 to 0.18 MB larger (2.5% to 2.8%).
@@ -2499,7 +2480,7 @@ and instructions counted by callgrind on an AVX2 build):
 | `slice + b` (a view of `[24, 312]`) | 3400 | 1000 | 11,900 | 8,900 |
 | `a.sum(0)` | 2000 | 600 | 22,200 | 6,700 |
 
-What changed in `std/tensor/tensor.dovy`:
+What changed in `src/std/tensor/tensor.dovy`:
 
 - `combine`: matrices and vectors of `f32` whose rows both sides walk
   or one side stays in go straight to the rows (`spreadInto`), with
@@ -2551,7 +2532,7 @@ on the way back, and `h @ W_hh.t` packing the same transposed weights
 again at every step.
 
 - `gruGates` and `gruGatesBackward`, `lstmGates` and
-  `lstmGatesBackward` (`std/tensor`): the gates of a step from the two
+  `lstmGatesBackward` (`src/std/tensor`): the gates of a step from the two
   parts of its products, and the way back, each in one pass over the
   rows, with the vector `tanh` the tensors use. Element for element the
   results of the formulas written with tensors
@@ -2680,7 +2661,7 @@ transposed view, as in `q @ k.transposed(-1, -2)`):
 | 16 of `[8, 64] @ b.t`, 314 columns | 308 | 215 | 206 |
 | 16 of `[1, 64] @ b.t`, 314 columns | 59 | 39 | 21 |
 
-Two changes in `std/tensor/tensor.dovy`:
+Two changes in `src/std/tensor/tensor.dovy`:
 
 - `smallProductAt`: a product of `f32` of at most 262,144 multiply-adds
   whose `b` has its rows as runs and stays in the first cache is summed
@@ -3105,7 +3086,7 @@ read their tensors where they are: no copy of `kernel * kernel` times the
 input, none kept between the passes, and the ReLU after it is in its
 kernel. The gradient of the filters unfolds still, for as long as its
 product takes. Products on ROCm go through rocBLAS. The limit of 256 is a
-guess: `DIRECT` in `std/gpu/tensor/conv.dovy`, to be set by
+guess: `DIRECT` in `src/std/gpu/tensor/conv.dovy`, to be set by
 `BENCH_MODELS=cnn` on a GPU.
 
 ### 2026-12-23: a few rows by a transposed weight (`x @ w.t`)

@@ -1,0 +1,157 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A fiber that took its thread for itself shares it with no task (chapter
+// 11.11), as the fiber of a window does: tasks that never wait, more than
+// there are processors, run on other threads, also with a single carrier.
+// Neither keeps the other waiting.
+
+import c "own_thread.h" as h
+import os
+
+@Foreign("dovy_rt_own_thread_enter")
+unsafe fun enter(): u8
+
+@Foreign("dovy_rt_own_thread_leave")
+unsafe fun leave()
+
+@Foreign("dovy_rt_own_thread")
+unsafe fun taken(): Int
+
+@Foreign("dovy_rt_own_thread_join")
+unsafe fun join(thread: Int): u8
+
+shared class Marks() {
+    var on: Bool = true
+    var here: Int = 0
+    var ran: Int = 0
+
+    pub fun stop() {
+        on = false
+    }
+
+    pub fun goes(): Bool = on
+
+    pub fun began(shared: Bool) {
+        ran += 1
+        if shared {
+            here += 1
+        }
+    }
+
+    pub fun both(): (Int, Int) = (ran, here)
+}
+
+fun mark(): Int = unsafe { Int(h.threadMark()?.address ?? 0) }
+
+fun grind(m: Marks, window: Int) {
+    m.began(mark() == window)
+    var x = 1
+    while m.goes() {
+        for i in 0..<10000 {
+            x = (x * 31 + i) % 1000003
+        }
+        if mark() == window {
+            m.began(true)
+        }
+    }
+}
+
+// Goes on on `thread`; counts in `m` how often it ran there.
+fun goBeside(m: Marks, thread: Int, window: Int) {
+    if unsafe { join(thread) } == 1 {
+        while mark() != window {
+            sleep(1ms)
+        }
+        for _ in 0..<5 {
+            m.began(mark() == window)
+            sleep(1ms)
+        }
+    }
+}
+
+fun main() {
+    print(unsafe { enter() })
+    let window = mark()
+    let thread = unsafe { taken() }
+    // One that joins it runs there while the window waits, also when no
+    // other fiber runs.
+    let first = Marks()
+    let calm = TaskScope()
+    // One that asks to and ends before it waits goes nowhere; the tasks
+    // started meanwhile, by it or others, run as ever.
+    let meanwhile = Marks()
+    calm.spawn {
+        if unsafe { join(thread) } == 1 {
+            for _ in 0..<20 {
+                calm.spawn { meanwhile.began(false) }
+            }
+        }
+    }
+    calm.spawn { goBeside(first, thread, window) }
+    while first.both().0 < 5 or meanwhile.both().0 < 20 {
+        sleep(1ms)
+    }
+    calm.close()
+    print(first.both())
+    let n = os.cpuCount() * 4
+    let m = Marks()
+    let tasks = TaskScope()
+    for _ in 0..<n {
+        tasks.spawn { grind(m, window) }
+    }
+    // The window's own work: it computes, and it waits.
+    for _ in 0..<40 {
+        var x = 1
+        for i in 0..<100000 {
+            x = (x * 31 + i) % 1000003
+        }
+        sleep(1ms)
+        assert(x >= 0 and mark() == window)
+    }
+    while m.both().0 < n {
+        sleep(1ms)
+    }
+    // Its turn comes, too, while the window computes and never waits.
+    let beside = Marks()
+    tasks.spawn { goBeside(beside, thread, window) }
+    sleep(1ms)
+    while beside.both().0 < 5 {
+        for i in 0..<1000 {
+            assert(i < 1000)
+        }
+    }
+    print(beside.both())
+    // Nor does a window that always has work keep the tasks waiting: each of
+    // these, started meanwhile, runs to its end though it never waits.
+    let others = Marks()
+    for _ in 0..<n {
+        tasks.spawn {
+            var x = 1
+            for i in 0..<100000 {
+                x = (x * 31 + i) % 1000003
+            }
+            others.began(x < 0 or mark() == window)
+        }
+    }
+    while others.both().0 < n {
+        for i in 0..<1000 {
+            assert(i < 1000)
+        }
+    }
+    print(others.both().0 == n and others.both().1 == 0)
+    m.stop()
+    tasks.close()
+    print(m.both().1)
+    unsafe { leave() }
+    // The pool's carriers again.
+    var short: List<Task<Int>> = []
+    for i in 0..<100 {
+        short.add(async { i })
+    }
+    var all = 0
+    for t in short {
+        all += await t
+    }
+    print(all)
+}

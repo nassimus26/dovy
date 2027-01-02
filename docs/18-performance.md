@@ -175,6 +175,8 @@ a * b                 2496 in rows of 104, rank 2         20800      42.96     0
 
 A product reads `rows x inner by columns` (`96 of ...` for a batch), and `.t` marks an operand read across its rows. `parts` is how many pieces the parallel loop shared out for a call: `1.0` means it ran on one thread, which is worth a look when the operation is large. `GMAC/s` is billions of multiply-adds a second. The first line gives the time in these operations and the time from the first of them to the end of the program: the difference is spent elsewhere. An operation is timed on the thread that asks for it, so those of several tasks at once add up to more than the time that passed, and `parts` counts the loops of all of them.
 
+`chain` is an expression of several element-wise operations computed in one pass.
+
 Three things the table often shows in a model written by hand, and what `tensor` has for each:
 
 - Many calls of a small operation on the same small shape (a recurrent cell written with tensors makes about forty results a step). `gruGates(gi, gh, h)` and `lstmGates(gi, gh, c)` give a step's gates and next state in one pass, `gruGatesBackward` and `lstmGatesBackward` the way back; `ml`'s `GRU` and `LSTM` use them.
@@ -287,7 +289,7 @@ Freed blocks of 1 MiB or more are kept for the next request of their size, so a 
 `DOVY_CHECK_LEAKS=1` makes a program report anything still allocated at exit (`DOVY_CHECK_LEAKS=list` also lists each block left, with its drop function, which `atos` or `addr2line` names, and what it holds). With it, memory that was given back is also kept aside for a while, so a program that still used it, through C code for example, ends with a message instead of reading another object. The cycle collector frees cycles of class instances that are no longer reachable. A memory **budget** caps what a part of a program may hold (a cache, a query, the uploads in progress) and refuses to grow past it, so a burst of large requests is refused instead of exhausting the machine. Budgets nest: a child refuses when either it or its parent would exceed its limit.
 
 ```kotlin dovy
-import memory.{Budget}
+import dovy.memory.{Budget}
 
 // Each upload may hold at most 1 MB while it is processed, and all of them
 // together at most 2 MB: a burst of large uploads is refused, not run out of memory.

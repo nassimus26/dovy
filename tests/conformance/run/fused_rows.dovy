@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Fused` functions that add up along an axis, or by the rows of ragged
+// tensors (chapter 27.6): one loop computes the elements and adds them as
+// `tensor` does, so the bits are those of the same calls outside it.
+
+import tensor.{RaggedTensor, Tensor, ragged, randn, vector}
+
+@Fused
+fun squares(x: Tensor<f32>, y: Tensor<f32>): Tensor<f32> {
+    let d = x - y
+    return (d * d).sum(-1)
+}
+
+@Fused
+fun columns(x: Tensor<f32>, k: f32): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let h = (x * k).tanh()
+    return (h, h.mean(0), x.sum(axis = 0, keep = true))
+}
+
+@Fused
+fun middle(x: Tensor<f64>): (Tensor<f64>, Tensor<f64>) = (x.abs().mean(1, true), (-x).sum(1))
+
+@Fused
+fun waves(x: Tensor<f32>): Tensor<f32> = x.sin().sum(1)
+
+@Fused
+fun scaled(r: RaggedTensor<f32>, s: RaggedTensor<f32>, k: f32): RaggedTensor<f32> = (r * s + k).exp()
+
+@Fused
+fun perRow(r: RaggedTensor<f32>): (Tensor<f32>, RaggedTensor<f32>, Tensor<f32>) {
+    let q = r * r
+    return (q.rowSums(), q, r.rowMeans())
+}
+
+@Fused
+fun wide(r: RaggedTensor<f64>): Tensor<f64> = (r * 0.5).rowMeans()
+
+fun same(a: Tensor<f32>, b: Tensor<f32>): Bool =
+    a.shape == b.shape and a.toList().map { v -> __f32Bits(v) } == b.toList().map { v -> __f32Bits(v) }
+
+fun same64(a: Tensor<f64>, b: Tensor<f64>): Bool = a.shape == b.shape and a.toList() == b.toList()
+
+fun main() {
+    // Rows shorter and longer than the lanes, and items of one element.
+    var differ = 0
+    for (rows, n) in [(1, 1), (3, 1), (1, 7), (5, 16), (4, 31), (4, 32), (4, 33), (9, 64), (7, 100), (2, 1000)] {
+        let a = randn<f32>([rows, n], seed = 1)
+        let b = randn<f32>([rows, n], seed = 2)
+        let d = a - b
+        if not same(squares(a, b), (d * d).sum(-1)) {
+            differ += 1
+        }
+        let (h, m, s) = columns(a, 0.3)
+        let want = h.mean(0)
+        if h.shape != a.shape or not same(m, want) or not same(s, a.sum(0, keep = true)) {
+            differ += 1
+        }
+        let x = randn<f64>([3, rows, n], seed = 3)
+        let (u, v) = middle(x)
+        if not same64(u, x.abs().mean(1, keep = true)) or not same64(v, (-x).sum(1)) {
+            differ += 1
+        }
+    }
+    print("$differ differ")
+
+    // A view, and an argument beyond the reach of the kernel's sine.
+    let a = randn<f32>([20, 30], seed = 4)
+    let b = randn<f32>([30, 20], seed = 5)
+    let d = a.t - b
+    print(same(squares(a.t, b), (d * d).contiguous().sum(-1)))
+    let far = vector([f32(1), f32(1e10), f32(2), f32(3)]).reshaped([2, 2])
+    print(waves(far).toList() == [f32(1).sin() + f32(1e10).sin(), f32(2).sin() + f32(3).sin()])
+
+    // Ragged rows, some with no item; items of one number and of several.
+    var apart = 0
+    let items: List<List<Int>> = [[], [1], [5], [40], [3, 8]]
+    for item in items {
+        var left: List<Tensor<f32>> = []
+        var right: List<Tensor<f32>> = []
+        var wides: List<Tensor<f64>> = []
+        var seed = 10
+        for n in [3, 0, 1, 40, 17, 100] {
+            var shape = [n]
+            shape.addAll(item)
+            left.add(randn<f32>(shape, seed = seed))
+            right.add(randn<f32>(shape, seed = seed + 1))
+            wides.add(randn<f64>(shape, seed = seed + 2))
+            seed += 3
+        }
+        let (r, s, w) = (ragged(left), ragged(right), ragged(wides))
+        let e = scaled(r, s, -0.5)
+        if e.offsets != r.offsets or not same(e.rowMeans(), perRow(e).2) {
+            apart += 1
+        }
+        let (sums, q, means) = perRow(r)
+        let want = r * r
+        if not same(sums, want.rowSums()) or not same(q.values, want.values) or not same(means, r.rowMeans()) {
+            apart += 1
+        }
+        if not same64(wide(w), (w * 0.5).rowMeans()) {
+            apart += 1
+        }
+    }
+    print("$apart differ")
+
+    let r = ragged([vector([f32(1), f32(2), f32(3)]), vector([f32(4)])])
+    let (sums, q, means) = perRow(r)
+    print("${sums.toList()} ${q.lengths} ${q.values.toList()} ${means.toList()}")
+}

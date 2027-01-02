@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A stand-in for HIP (`libamdhip64`) that plays one gfx90a GPU on the CPU,
-// for crates/dovy_cli/tests/gpu.rs: `gpu.Device.openRocm()` loads it
+// for src/compiler-rs/dovy_cli/tests/gpu.rs: `gpu.Device.openRocm()` loads it
 // through `DOVY_HIP_LIBRARY`. A code object it is given must be an AMDGPU
 // ELF for gfx90a holding the kernel's descriptor (`name.kd`); one for
 // another architecture is refused as a real GPU refuses it. A launch runs

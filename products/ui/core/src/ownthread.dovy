@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The thread of a window (11.11, 30.3). Fibers share the carriers of the
+// pool, a time slice each: behind the tasks of a busy program, the fiber of
+// a window would answer late, and its frames stutter. It has its thread to
+// itself instead, which the system shares out as it does any other's, and
+// so has the fiber that draws while the program is busy.
+
+@Foreign("dovy_rt_own_thread_enter")
+unsafe fun ownThreadEnter(): u8
+
+@Foreign("dovy_rt_own_thread_leave")
+unsafe fun ownThreadLeave()
+
+@Foreign("dovy_rt_own_thread")
+unsafe fun ownThreadNow(): Int
+
+@Foreign("dovy_rt_own_thread_join")
+unsafe fun ownThreadJoin(thread: Int): u8
+
+/// For a shell: the running fiber stays on its thread, and no task of the
+/// program runs there, until `giveThread` gets what this returned.
+pub fun takeThread(): Bool = unsafe { ownThreadEnter() } == 1
+
+/// The end of `takeThread`, by the same fiber.
+pub fun giveThread(taken: Bool) {
+    if taken {
+        unsafe { ownThreadLeave() }
+    }
+}
+
+/// `takeThread` until the block it is used in ends, also when its fiber is
+/// cancelled there, as a window's drawing fiber is when the window closes:
+/// `use own = OwnThread()`.
+pub class OwnThread : Closeable {
+    var taken: Bool = takeThread()
+
+    pub fun close() {
+        if taken {
+            taken = false
+            giveThread(true)
+        }
+    }
+}
+
+/// The thread the running fiber took, for `joinThread`; 0 when it has none.
+pub fun takenThread(): Int = unsafe { ownThreadNow() }
+
+/// The running fiber goes on on `thread`, beside the fiber that took it, and
+/// stays there until it ends: it runs while that one waits, and when a
+/// handler of the program has run for a time slice.
+pub fun joinThread(thread: Int): Bool {
+    if thread == 0 or unsafe { ownThreadJoin(thread) } == 0 {
+        return false
+    }
+    // It goes there from a wait.
+    while takenThread() != thread {
+        sleep(1ms)
+    }
+    return true
+}
+
+/// For a shell: the fiber that reads the scrolls of a window while the
+/// program is busy, beside the window's own on `thread`. `read` gives
+/// `stage` what has come (`Stage.push`), and changes nothing of the window,
+/// whose program is in the middle of something. Runs in a task of its own
+/// until the window closes, or its fiber goes to another thread.
+pub fun readWhileBusy(stage: Stage, thread: Int, read: () -> Unit) {
+    let mine = stage.readerNow
+    if not joinThread(thread) {
+        stage.reader(false)
+        return
+    }
+    stage.reader(true)
+    while stage.awaitAsk(mine) {
+        if stage.isOn(thread) {
+            let done = catchFailure { read() }
+            if done is Err {
+                stage.reader(false)
+                return
+            }
+        }
+        stage.answered()
+    }
+}

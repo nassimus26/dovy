@@ -1,0 +1,10 @@
+false
+[1.5, 2.5, 3.5, 4.5] [1, 1, 2, 2]
+true true
+true
+true
+variant `growCounted` of kernel `grow` on Cpu: seen[2] is not what the portable kernel gives (2 of 4 elements differ)
+[2.5, 3.5, 4, 5] [8, 8, 7, 7]
+variant `turnedWrong` of kernel `turned` on Cpu: xs[2] is 2.5, and the portable kernel gives 2
+kernel `growCounted` failed in thread 4: index 4 out of range for a GpuSlice of 4
+false [4, 3, 2.5, 1]

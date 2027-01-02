@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What `dovyc check --effects` prints (chapter 34.6), as
+// src/compiler-rs/dovy_hir/src/effects.rs does.
+
+// One function of the report. What it says of allocating and failing
+// (`lowered`) is found once the program is lowered.
+pub class EffectsListed(pub func: Int, pub name: String, pub marks: String, pub body: Bool) {
+    // Before those two, and after them.
+    pub var before: List<String> = []
+    // How it parks in a call that is not written, for the summaries.
+    pub var parks: String = ""
+    pub var lowered: List<String> = []
+    pub var after: List<String> = []
+
+    // `line`, `may park: PATH`, is what the lowered program says of it.
+    internal fun parking(line: String) {
+        let last = before.count - 1
+        if last < 0 {
+            parks = line.drop("may park: ".byteCount)
+        } else if not before[last].startsWith("may park") {
+            before[last] = line
+        }
+    }
+}
+
+// A line for each function of the project, or a few for each function
+// called `name`.
+pub class EffectsReport(pub project: Bool, pub name: String) {
+    pub var of: List<EffectsListed> = []
+    // What `dovy check --compatibility` reads (33.5), before what the list
+    // adds to it.
+    pub var summaries: String? = null
+
+    // The functions with a body, which the lowered program may have.
+    pub fun asked(): List<Int> = of.filter { it.body }.map { it.func }
+
+    // What the lowered program says of each of `asked`: nothing for one it
+    // holds no code of.
+    pub fun lowered(said: List<List<String>>) {
+        var i = 0
+        for one in of {
+            if one.body {
+                var lines = said[i]
+                if not lines.isEmpty and lines[0].startsWith("may park") {
+                    one.parking(lines[0])
+                    lines = lines.drop(1)
+                }
+                one.lowered = lines
+                if said[i].isEmpty and not project and summaries == null {
+                    one.lowered = ["allocating and failing are known once the program calls it"]
+                }
+                i += 1
+            }
+        }
+    }
+
+    pub fun text(): String {
+        let given = summaries
+        if given != null {
+            var all = StringBuilder()
+            all.append(given)
+            for one in of {
+                all.append("${one.name}\n")
+                if one.parks != "" {
+                    all.append("parks\t${one.parks}\n")
+                }
+                for more in [one.lowered, one.after] {
+                    for line in more {
+                        all.append("does\t$line\n")
+                    }
+                }
+            }
+            return all.build()
+        }
+        var out = StringBuilder()
+        for one in of {
+            var lines: List<String> = []
+            if one.marks != "" {
+                lines.add(one.marks)
+            }
+            for more in [one.before, one.lowered, one.after] {
+                for line in more {
+                    lines.add(line)
+                }
+            }
+            if project {
+                out.append("${one.name}: ${lines.join(", ")}\n")
+            } else {
+                out.append("${one.name}\n")
+                for line in lines {
+                    out.append("  $line\n")
+                }
+            }
+        }
+        if of.count > 0 {
+            return out.build()
+        }
+        return if project then "no function of this project has a mark or takes a function\n" else "no function with a body is called `$name`\n"
+    }
+}

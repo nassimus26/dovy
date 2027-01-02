@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Loops over the bytes of a text (27.4): the compiler knows that a text's
+// length is never negative, so a loop that stays below it reads without a
+// second test. A read at the length or past it, or before the start, still
+// stops the program.
+
+fun quotes(s: String): Int {
+    let n = s.byteCount
+    var i = 0
+    var found = 0
+    while i < n {
+        let c = s.byteAt(i)
+        if c == 34 or c == 92 {
+            found += 1
+        }
+        i += 1
+    }
+    return found
+}
+
+fun backwards(s: String): Int {
+    var i = s.byteCount - 1
+    var sum = 0
+    while i >= 0 {
+        sum = (sum * 31 + Int(s.byteAt(i))) % 1000003
+        i -= 1
+    }
+    return sum
+}
+
+fun everyOther(s: String): Int {
+    var sum = 0
+    var i = 0
+    while i < s.byteCount {
+        sum += Int(s.byteAt(i))
+        i += 2
+    }
+    return sum
+}
+
+fun digitsFrom(s: String, from: Int): Int {
+    var i = from
+    var n = 0
+    while i < s.byteCount and s.byteAt(i) >= 48 and s.byteAt(i) <= 57 {
+        n = n * 10 + Int(s.byteAt(i) - 48)
+        i += 1
+    }
+    return n
+}
+
+// The text in a field, read through the object at every step.
+class Reader(text: String) {
+    var at: Int = 0
+
+    pub fun number(): Int {
+        var n = 0
+        while at < text.byteCount and text.byteAt(at) >= 48 and text.byteAt(at) <= 57 {
+            n = n * 10 + Int(text.byteAt(at) - 48)
+            at += 1
+        }
+        return n
+    }
+
+    pub fun skip(): Int {
+        at += 1
+        return Int(text.byteAt(at - 1))
+    }
+}
+
+fun at(s: String, i: Int): Int = Int(s.byteAt(i))
+
+fun main() {
+    let texts = ["", "a", "\"", "say \"hi\" \\ bye", "abcdefg", "abcdefgh", "a longer text with \"quotes\" and a \\ in it", "héllo"]
+    for t in texts {
+        print("${quotes(t)} ${backwards(t)} ${everyOther(t)}")
+    }
+    print(digitsFrom("id=12345;", 3))
+    print(digitsFrom("id=12345", 3))
+    print(digitsFrom("77", 0))
+    print(digitsFrom("77", 2))
+    print(at("abc", 2))
+    let reader = Reader("12,345;6")
+    print("${reader.number()} ${reader.skip()} ${reader.number()} ${reader.skip()} ${reader.number()} ${reader.number()}")
+    let short = "abc"
+    var reached = 0
+    for i in 0..<4 {
+        reached = i
+        print(at(short, i))
+    }
+    print("not reached $reached")
+}

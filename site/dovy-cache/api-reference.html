@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>API reference · Dovy-Cache documentation</title>
-<meta name="description" content="The cache package of the standard library, which works today. Its source is std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.">
+<meta name="description" content="The cache package of the standard library, which works today. Its source is src/std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/api-reference.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/api-reference.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-nd/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="API reference · Dovy-Cache documentation">
-<meta property="og:description" content="The cache package of the standard library, which works today. Its source is std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.">
+<meta property="og:description" content="The cache package of the standard library, which works today. Its source is src/std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/api-reference.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "API reference",
-  "description": "The cache package of the standard library, which works today. Its source is std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.",
+  "description": "The cache package of the standard library, which works today. Its source is src/std/cache/cache.dovy, with a comment on every public declaration. The server's commands are on the Commands page.",
   "url": "https://dovy.cc/dovy-cache/api-reference.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -115,7 +115,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>API reference</h1>
-<p class="hero-lead">The <code>cache</code> package of the standard library, which works today. Its source is <a href="https://github.com/nassimus26/dovy/blob/main/std/cache/cache.dovy">std/cache/cache.dovy</a>, with a comment on every public declaration. The server's commands are on the <a href="commands.html">Commands</a> page.</p>
+<p class="hero-lead">The <code>cache</code> package of the standard library, which works today. Its source is <a href="https://github.com/nassimus26/dovy/blob/main/src/std/cache/cache.dovy">src/std/cache/cache.dovy</a>, with a comment on every public declaration. The server's commands are on the <a href="commands.html">Commands</a> page.</p>
 </header>
 <h2 id="cachek-hash-v">Cache&lt;K: Hash, V&gt;</h2>
 <p><code>Cache(size = 0, ttl = null)</code> makes a cache of up to <code>size</code> entries (0 for no limit), each expiring <code>ttl</code> after it was put (null for never). It is a <code>shared class</code>, safe to use from every fiber.</p>

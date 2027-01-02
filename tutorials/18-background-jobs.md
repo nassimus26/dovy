@@ -13,7 +13,14 @@ For work that may be forgotten when the program stops, a task is enough: see [Co
 
 ## The project
 
-The packages come from the Dovy repository. Clone it next to your project:
+Make a project and add the packages to it:
+
+```bash
+dovy new shop
+cd shop && dovy add dovydb && dovy add dovydb_flow && dovy add dovyflow
+```
+
+To build against their sources instead, as this page does, clone the Dovy repository next to your project:
 
 ```bash
 git clone https://github.com/nassimus26/dovy
@@ -30,9 +37,9 @@ version = "0.1.0"
 edition = "2027"
 
 [dependencies]
-dovydb = { path = "../dovy/db/core" }
-dovydb_flow = { path = "../dovy/db/flow" }
-dovyflow = { path = "../dovy/packages/flow" }
+dovydb = { path = "../dovy/products/db/core" }
+dovydb_flow = { path = "../dovy/products/db/flow" }
+dovyflow = { path = "../dovy/products/flow/flow" }
 ```
 
 ## A job is a function
@@ -41,7 +48,7 @@ Mark a function with `@Job` and name its queue. It takes one argument, which mus
 
 ```kotlin dovy
 // file: shop/src/handlers.dovy
-import dovyflow.{Job}
+import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -61,8 +68,8 @@ It only prints, so you can follow along without a mail server. `internal` lets t
 
 ```kotlin dovy
 // file: shop/src/orders.dovy
-import dovydb.{DbError, DbErrorKind}
-import dovydb_flow
+import dovy.db.{DbError, DbErrorKind}
+import dovy.db.flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->
@@ -86,9 +93,9 @@ The main file opens the database and has three commands: `order`, `work` and `st
 
 ```kotlin dovy
 // file: shop/src/main.dovy
-import dovydb.{Database}
-import dovydb_flow
-import dovyflow
+import dovy.db.{Database}
+import dovy.db.flow
+import dovy.flow
 
 internal lazy let db: Database = match Database.open(".data") {
     Ok(opened) -> opened
@@ -184,8 +191,8 @@ Make the mail server busy at the first try, and refuse an address that can never
 
 ```kotlin dovy
 // file: shop/src/handlers.dovy
-import dovyflow
-import dovyflow.{Job}
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -242,10 +249,10 @@ When the work is in the same database, end the job in the transaction that does 
 
 ```kotlin dovy
 // file: shop/src/handlers.dovy
-import dovydb.{DbError, DbErrorKind}
-import dovydb_flow
-import dovyflow
-import dovyflow.{Job}
+import dovy.db.{DbError, DbErrorKind}
+import dovy.db.flow
+import dovy.flow
+import dovy.flow.{Job}
 
 @Derive(Json)
 internal value Mail(to: String, subject: String)
@@ -279,7 +286,7 @@ The first attempt adds the points, ends the job, and then fails, on purpose. An 
 
 ```kotlin dovy
 // file: shop/src/orders.dovy
-import dovydb_flow
+import dovy.db.flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->
@@ -315,7 +322,7 @@ When the work is in another system, such as a payment service, a transaction can
 
 ```kotlin dovy
 // file: shop/src/orders.dovy
-import dovydb_flow
+import dovy.db.flow
 
 internal fun order(item: String, email: String): Result<Unit> {
     db.transact<Unit> { tx ->
@@ -369,16 +376,16 @@ let report = await running
 - `grace` is how long the jobs that are running may take to end. The others go back to the queue.
 - A worker holds a job by a *lease*, which it renews while the job runs. If its process dies, the lease ends after 30 seconds and another worker takes the job.
 
-One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a [cluster](../db/docs/clusters.md), or Dovy-Cache.
+One program at a time can open a database directory, as in this tutorial; a second one gets an error. For workers in several processes, use a [cluster](../products/db/docs/clusters.md), or Dovy-Cache.
 
 ## The same jobs on Dovy-Cache
 
-Only the backend changes. With `dovycache` (`../dovy/cache/core`) and `dovycache_flow` (`../dovy/cache/flow`) among the dependencies, and a [cache server](../cache/docs/getting-started.md) running:
+Only the backend changes. With `dovycache` (`../dovy/products/cache/core`) and `dovycache_flow` (`../dovy/products/cache/flow`) among the dependencies, and a [cache server](../products/cache/docs/getting-started.md) running:
 
 ```kotlin dovy
-import dovycache.{CacheClient}
-import dovycache_flow
-import dovyflow
+import dovy.cache.{CacheClient}
+import dovy.cache.flow
+import dovy.flow
 
 let queue = dovycache_flow.backend(CacheClient.connect("127.0.0.1", 7301))
 _ = dovyflow.enqueue(queue, Mail("ada@example.com", "Your book"), sendMail)?
@@ -389,9 +396,9 @@ The functions, retries, delays, keys and schedules stay as they are. What you gi
 
 ## Where next
 
-- The guide, with every option, use from SQL, and what happens when a worker dies: [Background jobs](../packages/flow/docs/jobs.md).
-- Jobs beside expiring sessions and fast counters, in one program: [db/examples/jobs](../db/examples/jobs/src/main.dovy).
-- Dovy-Cache's side, and how to choose: [Background jobs on the cache](../packages/flow/docs/on-dovy-cache.md).
+- The guide, with every option, use from SQL, and what happens when a worker dies: [Background jobs](../products/flow/flow/docs/jobs.md).
+- Jobs beside expiring sessions and fast counters, in one program: [products/db/examples/jobs](../products/db/examples/jobs/src/main.dovy).
+- Dovy-Cache's side, and how to choose: [Background jobs on the cache](../products/flow/flow/docs/on-dovy-cache.md).
 
 Previous: [Notebooks](17-notebooks.md).
 

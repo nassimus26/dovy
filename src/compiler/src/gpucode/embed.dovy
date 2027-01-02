@@ -1,0 +1,366 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Kernel` functions in a build (chapter 27.7), as src/compiler-rs/dovy_cli/src/
+// kernels.rs does it: once the program is lowered, each kernel a launch
+// reaches is compiled for every GPU backend, and the text replaces what
+// the stubs generated next to it give. `DOVY_EMIT_KERNELS=dir` also writes
+// each form there, under the names the compiler written in Rust gives
+// them, so that the cross-compiler test compares them.
+
+import mir.{Program, Stmt, Rvalue, Operand, Const, MTy, textOf, hexOf}
+import fs
+import os
+
+// A kernel's code, as the stubs of its program give it.
+value Code(ptx: String, msl: String, hsaco: String, spirv: String)
+
+internal fun shortName(name: String): String {
+    let parts = name.split(".")
+    return parts[parts.count - 1]
+}
+
+// The placeholder a stub gives until the build puts the text there.
+pub fun placeholder(what: String, kernel: String): String = "@@dovy-kernel:$what:$kernel@@"
+
+// The byte offset of a line and column (both from 1, the column in
+// characters) of `text`.
+pub fun offsetAt(text: String, line: Int, col: Int): Int {
+    var at = 0
+    var l = 1
+    while l < line and at < text.byteCount {
+        let next = text.__find("\n", at)
+        if next < 0 {
+            return text.byteCount
+        }
+        at = next + 1
+        l += 1
+    }
+    var c = 1
+    while c < col and at < text.byteCount {
+        at += 1
+        while at < text.byteCount and text.__byte(at) >= 0x80 and text.__byte(at) < 0xC0 {
+            at += 1
+        }
+        c += 1
+    }
+    return at
+}
+
+// Replace the text the stub function `stub` gives with `text`; whether it
+// gave the placeholder `ph`.
+internal fun patch(program: Program, stub: Int, ph: String, text: String): Bool {
+    // The block header (16 bytes, 32 digits after the `x`), then the text;
+    // a byte for an empty one, whose address stays inside the constant, not
+    // one past its end, which a linker may take for the start of its
+    // neighbour.
+    let bytes = if text.isEmpty then "00" else hexOf(text).drop(1)
+    let old = hexOf(ph).drop(1)
+    let f = program.functions[stub]
+    var data = -1
+    var sized = false
+    for b in f.blocks {
+        for s in b.stmts {
+            match s.kind {
+                Stmt.Assign(p, rv) -> match rv {
+                    Rvalue.Use(o) -> match o {
+                        Operand.Const(c) -> match c {
+                            Const.DataAt(d, at) -> {
+                                data = d
+                                // Kernels of one name in two packages give
+                                // one placeholder: the first has replaced it.
+                                if program.data[d].drop(33) != old {
+                                    s.kind = Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.DataAt(program.data.count, at))))
+                                }
+                            }
+                            Const.Int(n, t) -> {
+                                if t == MTy.Ptr and n == ph.byteCount {
+                                    s.kind = Stmt.Assign(p, Rvalue.Use(Operand.Const(Const.Int(text.byteCount, MTy.Ptr))))
+                                    sized = true
+                                }
+                            }
+                            else -> {}
+                        }
+                        else -> {}
+                    }
+                    else -> {}
+                }
+                else -> {}
+            }
+        }
+    }
+    if data < 0 {
+        return false
+    }
+    let made = program.data[data].take(33) + bytes
+    if program.data[data].drop(33) == old {
+        program.data[data] = made
+    } else {
+        program.data.add(made)
+    }
+    return sized
+}
+
+// A stub that keeps its placeholder would have a driver read that as a
+// kernel's code.
+fun unmade(program: Program, stub: Int, name: String): Refusal = Refusal("internal compiler error: no code was made for kernel `$name`", program.functions[stub].loc)
+
+// The tool that turns LLVM IR into PTX here: `DOVY_LLC`, else `llc`, else
+// `clang` (or `DOVY_CLANG`), if it has the NVPTX target; and whether it is
+// `llc`.
+fun ptxTool(): (String, Bool)? {
+    let named = os.env("DOVY_LLC") ?? ""
+    if named != "" {
+        return (named, true)
+    }
+    let llc = os.run("llc", ["--version"]).ok()
+    if llc != null and llc.stdout.contains("nvptx64") {
+        return ("llc", true)
+    }
+    let clang = toolNamed("DOVY_CLANG", "clang")
+    let c = os.run(clang, ["-print-targets"]).ok()
+    if c != null and c.stdout.contains("nvptx64") {
+        return (clang, false)
+    }
+    return null
+}
+
+// The kernel's PTX, or "" when no LLVM here has the NVPTX target. `Err`
+// when LLVM refused the IR.
+pub fun ptxCompile(ir: String, name: String): Result<String, String> {
+    let (tool, llc) = ptxTool() ?? return Ok("")
+    let dir = freshDir("dovyc-ptx-$name")?
+    let input = fs.join(dir, "kernel.ll")
+    let output = fs.join(dir, "kernel.ptx")
+    if fs.writeText(input, ir).ok() == null {
+        return Err("cannot write $input")
+    }
+    let optimized = fs.join(dir, "kernel.opt.ll")
+    let ready = llc and optimizeIr(input, optimized, "nvptx64-nvidia-cuda", PTX_ARCH)
+    // The feature is for LLVM 22, which takes the PTX version of a toolkit it
+    // does not find, and refuses it for the chip.
+    let args = if llc then ["-mtriple=nvptx64-nvidia-cuda", "-mcpu=$PTX_ARCH", "-O3", "-o", output] else ["-target", "nvptx64-nvidia-cuda", "-march=$PTX_ARCH", "--cuda-feature=+$PTX_ARCH", "-O3", "-S", "-x", "ir", "-o", output]
+    var run = os.run(tool, plusOne(args, if ready then optimized else input)).ok() ?? return Err("cannot run $tool")
+    if ready and not run.success {
+        run = os.run(tool, plusOne(args, input)).ok() ?? return Err("cannot run $tool")
+    }
+    let result = if run.success then (fs.readText(output).ok() ?? "") else ""
+    let _ = fs.removeAll(dir)
+    if not run.success {
+        return Err("$tool refused kernel `$name`:\n${run.stderr}")
+    }
+    return Ok(result)
+}
+
+// The naga version the compiler written in Rust links (Cargo.lock): its
+// command-line tool writes the same SPIR-V.
+pub const NAGA_VERSION: String = "31.0.1"
+
+// The kernel's SPIR-V from its WGSL, by naga's command-line tool
+// (`DOVY_NAGA`, else `naga`, which `cargo install naga-cli --version
+// 31.0.1` installs) with the options the Rust compiler gives naga: blocks
+// of 64 threads, SPIR-V 1.3, the kernel's entry point. Null when there is
+// no naga here; `Err` when it refused the WGSL.
+pub fun spirvCompile(wgsl: String, name: String): Result<List<u8>?, String> {
+    let naga = toolNamed("DOVY_NAGA", "naga")
+    if os.run(naga, ["--version"]).ok() == null {
+        return Ok(null)
+    }
+    let dir = freshDir("dovyc-spirv-$name")?
+    let input = fs.join(dir, "kernel.wgsl")
+    let output = fs.join(dir, "kernel.spv")
+    let text = wgsl.replace("override dovy_block_size: u32 = 256u;", "const dovy_block_size: u32 = 64u;")
+    if fs.writeText(input, text).ok() == null {
+        return Err("cannot write $input")
+    }
+    let run = os.run(naga, ["--spirv-version", "1.3", "--shader-stage", "compute", "--entry-point", name, input, output]).ok() ?? return Err("cannot run $naga")
+    let bytes = if run.success then fs.readBytes(output).ok() else null
+    let _ = fs.removeAll(dir)
+    if not run.success or bytes == null {
+        return Err("kernel `$name`: ${run.stderr}")
+    }
+    return Ok(withoutSharedStrides(bytes.toList()))
+}
+
+// The module without the `ArrayStride` of the arrays a block shares: naga
+// lays every array out, and Vulkan allows no layout in the `Workgroup`
+// storage class (VUID-StandaloneSpirv-None-10684). A buffer's array has no
+// fixed size, so it is never the type of a shared one.
+fun withoutSharedStrides(spirv: List<u8>): List<u8> {
+    fun word(at: Int): Int = Int(spirv[at]) | Int(spirv[at + 1]) << 8 | Int(spirv[at + 2]) << 16 | Int(spirv[at + 3]) << 24
+    // After the header of 5 words, each instruction starts with its word
+    // count (high half) and its opcode (low half).
+    var shared = Set<Int>()
+    var at = 20
+    while at + 4 <= spirv.count {
+        let size = max(word(at) >> 16, 1) * 4
+        // OpTypePointer %result Workgroup %type
+        if word(at) == (4 << 16 | 32) and word(at + 8) == 4 {
+            shared.add(word(at + 12))
+        }
+        at += size
+    }
+    var out = List<u8>()
+    for i in 0..<min(20, spirv.count) {
+        out.add(spirv[i])
+    }
+    at = 20
+    while at + 4 <= spirv.count {
+        let size = max(word(at) >> 16, 1) * 4
+        // OpDecorate %type ArrayStride n
+        if not (word(at) == (4 << 16 | 71) and word(at + 8) == 6 and shared.contains(word(at + 4))) {
+            for i in at..<min(at + size, spirv.count) {
+                out.add(spirv[i])
+            }
+        }
+        at += size
+    }
+    return out
+}
+
+internal fun emitText(dir: String, file: String, text: String) {
+    let _ = fs.writeText(fs.join(dir, file), text)
+}
+
+// Compile kernel `id` of `program`, named `name`, for every backend; with
+// `emit`, also write each form there.
+fun compileKernel(program: Program, id: Int, name: String, emit: String, mathPath: String, mlirTools: (String, String)?): Result<Code, Refusal> {
+    let k = readKernel(program, id, name)?
+    let loc = program.functions[id].loc
+    var mathLl = ""
+    for b in k.flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Math(_, _, _) -> {
+                    if mathLl == "" {
+                        mathLl = fs.readText(mathPath).ok() ?? ""
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+    var ir = ""
+    var amd = ""
+    if throughMlir() {
+        let dialect = mathPath.replace("math/math.ll", "dialect/dovy_kernel.mlir")
+        ir = match mlirIr(k, MlirForm.Cuda, mlirTools, dialect, mathLl, emit) {
+            Ok(text) -> text
+            Err(e) -> return Err(Refusal(e, loc))
+        }
+        amd = match mlirIr(k, MlirForm.Rocm, mlirTools, dialect, mathLl, emit) {
+            Ok(text) -> text
+            Err(e) -> return Err(Refusal(e, loc))
+        }
+    } else {
+        ir = ptxIr(k, mathLl)
+        amd = amdIr(ir)
+    }
+    let ptx = match ptxCompile(ir, name) {
+        Ok(p) -> p
+        Err(e) -> return Err(Refusal(e, loc))
+    }
+    let objects = match amdCompile(amd, name) {
+        Ok(o) -> o ?? []
+        Err(e) -> return Err(Refusal(e, loc))
+    }
+    let msl = mslWrite(k)
+    // WGSL for WebGPU, and from it SPIR-V for Vulkan.
+    let wgsl = wgslWrite(k)
+    var noSpirv = match wgsl {
+        Ok(_) -> ""
+        Err(why) -> "kernel `$name` has no Vulkan form (Vulkan runs its WGSL): $why"
+    }
+    var spirvBytes: List<u8>? = null
+    var spirvWhy = noSpirv
+    match wgsl {
+        Ok(text) -> match spirvCompile(text, name) {
+            Ok(b) -> {
+                spirvBytes = b
+                if b == null {
+                    spirvWhy = "kernel `$name` has no Vulkan form: dovyc makes SPIR-V with naga's tool, not installed here (cargo install naga-cli --version $NAGA_VERSION, or DOVY_NAGA)"
+                }
+            }
+            Err(e) -> {
+                spirvWhy = e
+                noSpirv = e
+            }
+        }
+        Err(_) -> {}
+    }
+    let madeSpirv = spirvBytes
+    let spirv = if madeSpirv != null then base64(madeSpirv) else "!$spirvWhy"
+    if emit != "" {
+        let _ = fs.createDir(emit, true)
+        emitText(emit, "$name.amdgpu.ll", amd)
+        match wgsl {
+            Ok(text) -> emitText(emit, "$name.wgsl", text)
+            Err(why) -> emitText(emit, "$name.wgsl.txt", "no WebGPU form: $why\n")
+        }
+        if madeSpirv != null {
+            let _ = fs.writeBytes(fs.join(emit, "$name.spv"), Bytes(madeSpirv))
+        } else if noSpirv != "" {
+            emitText(emit, "$name.spv.txt", "$noSpirv\n")
+        }
+        for o in objects {
+            let _ = fs.writeBytes(fs.join(emit, "$name.${o.arch}.hsaco"), Bytes(o.bytes))
+        }
+        emitText(emit, "$name.ll", ir)
+        emitText(emit, "$name.host.ll", hostIr(ir))
+        emitText(emit, "$name.ptx", ptx)
+        match msl {
+            Ok(m) -> emitText(emit, "$name.metal", m)
+            Err(why) -> emitText(emit, "$name.metal.txt", "no Metal form: $why\n")
+        }
+    }
+    let mslText = match msl {
+        Ok(m) -> m
+        Err(_) -> ""
+    }
+    return Ok(Code(ptx, mslText, amdEmbedded(objects), spirv))
+}
+
+// Compile every kernel of `program` and put its code in the program; the
+// kernels a GPU cannot run, with why and where. `prelude` is the directory
+// of the prelude, beside which the mathematical library's IR is;
+// `mlirTools`, `mlir-opt` and `mlir-translate` when kernels go through
+// them.
+pub fun embedKernels(program: Program, prelude: String, mlirTools: (String, String)?): List<Refusal> {
+    let emit = os.env("DOVY_EMIT_KERNELS") ?? ""
+    let mathPath = fs.join(prelude, "../../dovy_codegen_gpu/math/math.ll")
+    // Each stub, by its file and name.
+    var stubs: Map<String, Int> = [:]
+    for i in 0..<program.functions.count {
+        let short = shortName(textOf(program.functions[i].name))
+        if short.startsWith("__kernel") {
+            stubs["${program.functions[i].loc.file} $short"] = i
+        }
+    }
+    var refused: List<Refusal> = []
+    for i in 0..<program.functions.count {
+        let short = shortName(textOf(program.functions[i].name))
+        if not short.startsWith("__kernelPtx_") {
+            continue
+        }
+        let name = short.drop(12)
+        let id = kernelOf(program, i, name)
+        if id == null {
+            refused.add(unmade(program, i, name))
+            continue
+        }
+        let code = match compileKernel(program, id, name, emit, mathPath, mlirTools) {
+            Ok(c) -> c
+            Err(r) -> {
+                refused.add(r)
+                continue
+            }
+        }
+        for (stub, what, text) in [("Ptx", "ptx", code.ptx), ("Msl", "msl", code.msl), ("Hsaco", "hsaco", code.hsaco), ("Spirv", "spirv", code.spirv)] {
+            let f = stubs["${program.functions[i].loc.file} __kernel${stub}_$name"] ?? continue
+            if not patch(program, f, placeholder(what, name), text) {
+                refused.add(unmade(program, f, name))
+            }
+        }
+    }
+    return refused
+}

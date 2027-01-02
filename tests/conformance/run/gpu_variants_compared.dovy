@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kernel variants compared with the portable kernel (27.7): on a device that
+// compares them, as every one does under `dovy test --device`, a launch runs
+// the portable kernel, then the variants, from the same contents, and is an
+// `Err` where one gives something else.
+
+import gpu.{Device, GpuSlice, Thread}
+
+// A sum the variant makes in another order.
+@Kernel
+fun total(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    var sum = f32(0.0)
+    for i in 0..<xs.count {
+        sum += xs[i]
+    }
+    out[thread.global.x] = sum
+}
+
+@Kernel(variantOf = "total", on = "Cpu")
+fun totalBackward(thread: Thread, xs: GpuSlice<f32>, out: GpuSlice<f32>) {
+    var sum = f32(0.0)
+    for i in 0..<xs.count {
+        sum += xs[xs.count - 1 - i]
+    }
+    out[thread.global.x] = sum
+}
+
+// A variant that adds to what is there: right only if each run starts from
+// the same contents. Its count of elements is an integer, which is exact.
+@Kernel
+fun grow(thread: Thread, by: f64, xs: GpuSlice<f64>, seen: GpuSlice<Int>) {
+    let i = thread.global.x
+    xs[i] = xs[i] + by
+    seen[i] = seen[i] + 1
+}
+
+@Kernel(variantOf = "grow", on = "Cpu")
+fun growCounted(thread: Thread, by: f64, xs: GpuSlice<f64>, seen: GpuSlice<Int>) {
+    let i = thread.global.x
+    xs[i] += by
+    // Wrong from the third element on.
+    seen[i] += if i < 2 then 1 else 2
+}
+
+// Wrong in one element, and the block's threads meet.
+@Kernel
+fun turned(thread: Thread, xs: GpuSlice<f32>) {
+    let held = thread.shared<f32>(4)
+    held[thread.local.x] = xs[thread.global.x]
+    thread.sync()
+    xs[thread.global.x] = held[3 - thread.local.x]
+}
+
+@Kernel(variantOf = "turned", on = "Cpu")
+fun turnedWrong(thread: Thread, xs: GpuSlice<f32>) {
+    turnedInPlace(thread, xs)
+}
+
+fun turnedInPlace(thread: Thread, xs: GpuSlice<f32>) {
+    let i = thread.local.x
+    if i == 0 {
+        for k in 0..<2 {
+            let x = xs[k]
+            xs[k] = xs[3 - k]
+            xs[3 - k] = if k == 1 then x + 0.5 else x
+        }
+    }
+}
+
+fun main(): Result<Unit> {
+    let dev = Device.cpu()
+    print(dev.comparesVariants)
+    let xs: List<f32> = List.generate(1000) { i -> f32(1) / f32(i + 1) }
+    let a = dev.upload(xs)?
+    let one = dev.allocate<f32>(1)?
+    launchTotal(a.slice, one.slice, on = dev, threads = 1)?
+    let alone = one.download()?
+    let c = dev.upload<f64>([1.0, 2.0, 3.0, 4.0])?
+    let seen = dev.allocate<Int>(4)?
+    launchGrow(0.5, c.slice, seen.slice, on = dev, threads = 4)?
+    print("${c.download()?} ${seen.download()?}")
+
+    dev.compareVariants()
+    print("${dev.comparesVariants} ${dev.queued().comparesVariants}")
+    launchTotal(a.slice, one.slice, on = dev, threads = 1)?
+    print(one.download()? == alone)
+    // To the bit the two sums are not the same.
+    dev.compareVariants(within = 1e-12)
+    print(launchTotal(a.slice, one.slice, on = dev, threads = 1) is Err)
+    dev.compareVariants()
+    print(launchGrow(0.5, c.slice, seen.slice, on = dev, threads = 4).err()?.message ?? "agreed")
+    // The two that agree: each run began with what was there.
+    seen.write([7, 7, 7, 7])?
+    launchGrow(0.5, c.slice, seen.slice, on = dev, threads = 2)?
+    print("${c.download()?} ${seen.download()?}")
+    let t = dev.upload<f32>([1.0, 2.0, 3.0, 4.0])?
+    print(launchTurned(t.slice, on = dev, threads = 4, block = 4).err()?.message ?? "agreed")
+    // The portable kernel fails, on an index past the end: so does the launch.
+    print(launchGrow(0.5, c.slice, seen.slice, on = dev, threads = 5).err()?.message ?? "ran")
+
+    dev.compareVariants(within = 0.0)
+    t.write([1.0, 2.0, 3.0, 4.0])?
+    launchTurned(t.slice, on = dev, threads = 4, block = 4)?
+    print("${dev.comparesVariants} ${t.download()?}")
+    return Ok(Unit)
+}

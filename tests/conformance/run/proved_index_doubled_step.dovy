@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An index made of the old one, i = 2 * i + 1, is checked where the loop's test no longer covers it (chapter 32.4).
+fun main() {
+    let xs = [1, 2, 3, 4, 5, 6, 7]
+    var i = 0
+    var s = 0
+    while i < xs.count {
+        i = 2 * i + 1
+        if s % 2 == 0 {
+            s += xs[i]
+        } else {
+            s += 1
+        }
+    }
+    print(s)
+}

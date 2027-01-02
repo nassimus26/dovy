@@ -1,0 +1,3 @@
+failure: `at` requires `0 <= i and i < items.count`: i is 6, items.count is 4
+  at Heap.walk  requires_after_receiver_shrinks.dovy:28
+  at main       requires_after_receiver_shrinks.dovy:35

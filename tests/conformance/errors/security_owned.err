@@ -13,12 +13,12 @@ error: the repository `Prices`: `Price` is `@Owned`, and `@CachedRows` would giv
    |
 40 | trait Prices : sql.Crud<Price, Int> {}
    |       ^^^^^^
-error: the repository `Files`: it reads `@Owned` rows, so write `import security` too, which says who the caller is
+error: the repository `Files`: it reads `@Owned` rows, so write `import dovy.security` too, which says who the caller is
   --> security_owned.dovy:43:7
    |
 43 | trait Files : sql.Crud<File, Int> {}
    |       ^^^^^
-error: the repository `Jobs`: it reads `@Owned` rows, so write `import security` too, which says who the caller is
+error: the repository `Jobs`: it reads `@Owned` rows, so write `import dovy.security` too, which says who the caller is
   --> security_owned.dovy:46:7
    |
 46 | trait Jobs : sql.Crud<Job, Int> {

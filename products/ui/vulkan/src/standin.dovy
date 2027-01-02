@@ -1,0 +1,170 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The fiber that draws in a window while the program is busy (30.3,
+// `ui.Stage`). A window has one swapchain and the device one queue, so this
+// fiber draws on the window's own, with a renderer, a target and command
+// buffers of its own, opened the first time the program is late. Vulkan
+// wants one user of a queue and of a swapchain at a time: the stage gives
+// turns, and every call here that touches either is made in one.
+
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after, OwnThread}
+
+/// A window's device and swapchain, as another fiber may know them.
+internal value ScreenHandles(
+    instance: u64,
+    physical: u64,
+    device: u64,
+    queue: u64,
+    family: u32,
+    swapchain: u64,
+    images: List<u64>,
+    done: List<u64>,
+    width: ImageSide,
+    height: ImageSide,
+) {
+    // Whether they are the same swapchain: a driver may give a new one the
+    // number of one that is gone, so its images and semaphores count too.
+    internal fun same(o: ScreenHandles): Bool =
+        device == o.device and swapchain == o.swapchain and images == o.images and done == o.done and width == o.width and height == o.height
+}
+
+/// The swapchain a window shows its frames through at this moment, for the
+/// fiber that draws while the program is busy.
+pub shared class BusyScreen {
+    var handles: ScreenHandles? = null
+
+    internal fun put(h: ScreenHandles?) {
+        handles = h
+    }
+
+    internal fun now(): ScreenHandles? = handles
+}
+
+/// Says that the window shows its frames through `c`; before each
+/// `Stage.hold`, since a resize makes another swapchain.
+pub fun BusyScreen.shows(c: Swapchain?) {
+    if c == null or c.swapchain == 0 or c.stale {
+        self.put(null)
+        return
+    }
+    let g = c.gpu
+    self.put(ScreenHandles(g.instance, g.physical, g.device, g.queue, g.family, c.swapchain, c.images, c.done, c.width, c.height))
+}
+
+internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
+    internal var target: Target? = null
+    internal var chain: Swapchain? = null
+    internal var of: ScreenHandles? = null
+    internal var pictures: Map<Int, Image> = [:]
+
+    internal static fun open(h: ScreenHandles): StandIn? {
+        let gpu = Gpu.beside(h).ok() ?? return null
+        // A held frame has no 3D scene: no pipeline for them.
+        let renderer = match Renderer.open(gpu, scenes = false) {
+            Ok(r)  -> r
+            Err(_) -> {
+                gpu.close()
+                return null
+            }
+        }
+        return StandIn(gpu, renderer)
+    }
+
+    // Draws the turn's frame; false when the screen did not take it.
+    internal fun draw(turn: StageTurn, scale: f32, h: ScreenHandles): Result<Bool, VulkanError> {
+        var to = chain
+        if to == null or of?.same(h) != true {
+            to = Swapchain.beside(gpu, h)
+            chain = to
+            of = h
+        }
+        let c = to ?? return Ok(false)
+        let old = target
+        if old == null or old.width != h.width or old.height != h.height {
+            old?.close()
+            target = null
+            target = Target.open(gpu, h.width, h.height)?
+        }
+        let t = target ?? return Ok(false)
+        var known: Map<Int, Image> = if pictures.count > 64 then [:] else pictures
+        let ops = turn.frame.after(turn.elapsed, scale, &known)
+        pictures = known
+        let before = c.presented
+        renderer.show(t, c, ops, scale)?
+        return Ok(c.presented > before)
+    }
+
+    internal fun close() {
+        target?.close()
+        renderer.close()
+        gpu.close()
+    }
+}
+
+// What the fiber draws with, closed however it ends.
+internal class Desk : Closeable {
+    internal var hand: StandIn? = null
+
+    pub fun close() {
+        hand?.close()
+        hand = null
+    }
+}
+
+/// Draws on the swapchain of `screen` for `stage` until the window closes.
+/// Runs in a task of its own, which has to end before the window's own
+/// device is closed.
+pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
+    // A busy program keeps the pool's carriers too.
+    use own = OwnThread()
+    use desk = Desk()
+    let tries = BusyTries()
+    while stage.awaitMotion() {
+        let step = clamp(stage.interval, 1, 1000000000)
+        if tries.over {
+            // Closed only once the window no longer draws.
+            sleep(Duration(100000000))
+            continue
+        }
+        // Late by half a frame, the program is busy.
+        let turn = stage.takeTurn(__monotonicNanos(), step + step / 2)
+        if turn == null {
+            sleep(Duration(step / 4))
+            continue
+        }
+        let began = __monotonicNanos()
+        var shown = false
+        var why: String? = null
+        // The turn is given back whatever happens.
+        let failure = catchFailure {
+            let h = screen.now()
+            if h != null {
+                desk.hand = desk.hand ?? StandIn.open(h)
+                let drew = desk.hand?.draw(turn, stage.density, h)
+                match drew {
+                    Ok(yes) -> {
+                        shown = yes
+                    }
+                    Err(e)  -> {
+                        why = e.show()
+                    }
+                    null    -> {
+                        why = "no second renderer"
+                    }
+                }
+            }
+        }
+        match failure {
+            Ok(_)  -> {}
+            Err(f) -> {
+                why = f.message
+            }
+        }
+        tries.drew(why)
+        stage.drew(turn, shown)
+        let spent = clamp(__monotonicNanos().wrappingSub(began), 0, 1000000000)
+        let left = step - spent
+        sleep(Duration(max(left, step / 4)))
+    }
+}

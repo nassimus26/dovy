@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a layer keeps from its forward pass for its backward pass (chapter
+// 27.7, *Mixed precision*), through a `TensorKeeper`: as it is, or on a device
+// that `keepsBf16` in `bf16`, half the memory. A copy in `bf16` is two
+// elements to a word of a tensor, packed and unpacked by kernels in integers,
+// which every backend runs, whether it has `bf16` arithmetic or not.
+
+import gpu.{AttentionShape, Device, GpuSlice, Thread}
+
+// The bits of `x`, and of the words of a copy in `bf16`.
+fun bitsOf(x: GpuSlice<f32>): GpuSlice<i32> = GpuSlice<i32>(unsafe { x.ptr.cast<i32>() }, x.count)
+
+// The upper half of an `f32`'s bits, rounded to nearest, ties to even: the
+// `bf16` closest to it. A NaN stays one.
+fun roundedHalf(bits: i32): i32 {
+    let size = bits & 0x7FFFFFFF
+    let half = if size > 0x7F800000 then i32(0x7FC0) else (size + 0x7FFF + ((size >> 16) & 1)) >> 16
+    return if bits < 0 then half - 0x8000 else half
+}
+
+/// Word `i` of `y` is elements `2 i` and `2 i + 1` of `x` in `bf16`.
+@Kernel
+internal fun dtHalve(thread: Thread, x: GpuSlice<i32>, y: GpuSlice<i32>) {
+    let i = thread.global.x
+    let low = roundedHalf(x[2 * i]) & 0xFFFF
+    let high = if 2 * i + 1 < x.count then roundedHalf(x[2 * i + 1]) else i32(0)
+    y[i] = high * 0x10000 + low
+}
+
+/// Element `i` of `y` from the `bf16` copy `x`.
+@Kernel
+internal fun dtWiden(thread: Thread, x: GpuSlice<i32>, y: GpuSlice<i32>) {
+    let i = thread.global.x
+    let word = x[i / 2]
+    let low = word & 0xFFFF
+    y[i] = (if i % 2 == 1 then word >> 16 else if low >= 0x8000 then low - 0x10000 else low) * 0x10000
+}
+
+/// A tensor kept for later, in `f32` or in `bf16`.
+pub class KeptTensor(pub shape: List<Int>, held: DeviceTensor, pub inBf16: Bool) {
+    /// The tensor: the one kept, or a new one from its copy in `bf16`.
+    pub fun get(): DeviceTensor {
+        if not inBf16 {
+            return held
+        }
+        let y = room(held.device, shape)
+        if y.count > 0 {
+            done(launchDtWiden(bitsOf(held.slice), bitsOf(y.slice), on = held.device, threads = y.count))
+        }
+        return y
+    }
+
+    internal fun shaped(dims: List<Int>): KeptTensor = KeptTensor(dims, held, inBf16)
+}
+
+/// What `layerNorm` keeps.
+pub class KeptNorm(normal: KeptTensor, inverse: DeviceTensor) {
+    /// For the backward pass, which reads nothing of the output.
+    pub fun get(): DeviceNorm {
+        let all = normal.get()
+        return DeviceNorm(all, all, inverse)
+    }
+}
+
+/// What `conv2d` keeps.
+pub class KeptConv(input: KeptTensor, output: KeptTensor?, shape: List<Int>, windows: Windows, act: Activation) {
+    pub fun get(): DeviceConv {
+        let x = input.get()
+        // Without an activation the way back reads the output's shape alone.
+        return DeviceConv(output?.get() ?? DeviceTensor(shape, x.buffer, x.start, null), x, windows, act)
+    }
+}
+
+/// What `attention` keeps.
+pub class KeptAttention(
+    weights: KeptTensor,
+    output: KeptTensor?,
+    outputShape: List<Int>,
+    shape: AttentionShape,
+    batches: Int,
+    fused: Bool,
+    mask: DeviceTensor?,
+) {
+    pub fun get(): DeviceAttention {
+        let w = weights.get()
+        // Only the fused kernels read the output on the way back.
+        let y = output?.get() ?? DeviceTensor(outputShape, w.buffer, w.start, null)
+        return DeviceAttention(y, w, shape, batches, fused, mask)
+    }
+}
+
+/// Keeps tensors for a backward pass: one for the layers of a model, which
+/// `ml.device` gives each layer it makes (`DeviceBuilder.keeper`).
+pub class TensorKeeper(pub device: Device) {
+    // Between `begin` and `end`, the last tensor copied and its copy: a layer's
+    // output is the next one's input, and both keep it.
+    var within: Bool = false
+    var last: (DeviceTensor, KeptTensor)? = null
+
+    /// Starts a forward pass, in which no layer writes to a tensor another has
+    /// kept, so that one kept twice in a row has one copy.
+    pub fun begin() {
+        within = true
+        last = null
+    }
+
+    pub fun end() {
+        within = false
+        last = null
+    }
+
+    /// Keeps `x`: itself, or a copy in `bf16` where the device keeps those.
+    pub fun keep(x: DeviceTensor): KeptTensor {
+        if not device.keepsBf16 or x.count == 0 {
+            return KeptTensor(x.shape, x, false)
+        }
+        let before = last
+        if before != null {
+            let (of, copy) = before
+            if of.slice.ptr.address == x.slice.ptr.address and of.count == x.count {
+                return copy.shaped(x.shape)
+            }
+        }
+        let y = room(x.device, [(x.count + 1) / 2])
+        done(launchDtHalve(bitsOf(x.slice), bitsOf(y.slice), on = x.device, threads = y.count))
+        let made = KeptTensor(x.shape, y, true)
+        if within {
+            last = (x, made)
+        }
+        return made
+    }
+
+    /// Keeps what `layerNormBackward` and `layerNormGradients` read.
+    pub fun keepNorm(made: DeviceNorm): KeptNorm = KeptNorm(keep(made.normal), made.inverse)
+
+    /// Keeps what `conv2dBackward` reads.
+    pub fun keepConv(made: DeviceConv): KeptConv {
+        let input = keep(made.input)
+        let output = if made.act == Activation.None then null else keep(made.output)
+        return KeptConv(input, output, made.output.shape, made.windows, made.act)
+    }
+
+    /// Keeps what `attentionBackward` reads. The fused kernels keep the
+    /// logarithm of a sum for each query, small and the base of every
+    /// probability computed again: that one stays in `f32`.
+    pub fun keepAttention(made: DeviceAttention): KeptAttention {
+        let weights = if made.fused then KeptTensor(made.kept.shape, made.kept, false) else keep(made.kept)
+        let output = if made.fused then keep(made.output) else null
+        return KeptAttention(weights, output, made.output.shape, made.shape, made.batches, made.fused, made.mask)
+    }
+}

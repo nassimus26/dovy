@@ -1,0 +1,22 @@
+true
+true
+true
+true
+true
+true
+true
+true
+3
+5
+3
+[2, 4, 3, 9, 5, 10, 8]
+true
+true
+ok 10
+failed: index out of range
+ok 50
+failed: index out of range
+ok 40
+failed: index out of range
+ok 11
+failed: index out of range

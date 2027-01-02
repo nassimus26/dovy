@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -112,25 +112,25 @@
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Feature</th><th>Tested by</th></tr>
-<tr><td>Jobs added in a transaction, retried, ended with their handler's writes, never held twice</td><td><code>db/flow/src/jobs_test.dovy</code></td></tr>
-<tr><td>A cluster that loses a node while its jobs run</td><td><code>db/flow/src/cluster_test.dovy</code></td></tr>
-<tr><td>Jobs in Dovy-Cache, on one node, on Redis and on a cluster</td><td><code>cache/flow/src/jobs_test.dovy</code>, <code>cluster_test.dovy</code></td></tr>
-<tr><td>Flows: results, failures, branches, items, limits, late runs, past dates, restart, cancel, history, events, approvals, programs</td><td><code>packages/flow/src/flows_test.dovy</code></td></tr>
-<tr><td>Flows on Dovy-DB and SQLite with several workers</td><td><code>db/flow-check/src/databases_test.dovy</code></td></tr>
-<tr><td>Flows on PostgreSQL, MySQL, SQLite and Dovy-DB while workers and the database are killed at random</td><td><code>db/flow-check/flow_kill.py</code></td></tr>
-<tr><td>The same with the workers on machines of their own, cut off from the network at random, with clocks that differ</td><td><code>db/flow-check/flow_cut.py</code></td></tr>
-<tr><td>A limit shared by programs on MySQL, when others take the last places</td><td><code>db/flow-check/flow_limits.py</code></td></tr>
-<tr><td>How soon a killed program's steps go on elsewhere, and that a busy processor or a database that stands still moves none</td><td><code>db/flow-check/flow_takeover.py</code></td></tr>
-<tr><td>The database loses machines: each node of a Dovy-DB cluster in turn, and a PostgreSQL primary whose standby takes over</td><td><code>db/flow-check/flow_failover.py</code></td></tr>
-<tr><td>One program killed and away for a while; two asked to stop in turn while they work</td><td><code>db/flow-check/flow_stop.py</code></td></tr>
-<tr><td>The script of a drawing: random drawings and their scripts give the same steps and results, and back</td><td><code>packages/flow-studio/src/code_test.dovy</code></td></tr>
-<tr><td>The pages and the editor through three instances, one killed before each request</td><td><code>db/flow-check/flow_pages.py</code></td></tr>
-<tr><td>Web pages, and who may use them</td><td><code>packages/flow-web/src/pages_test.dovy</code></td></tr>
-<tr><td>The editor: each kind of step, mistakes, rights, what a script can't reach</td><td><code>packages/flow-studio/src/studio_test.dovy</code>, <code>pages_test.dovy</code></td></tr>
-<tr><td>Versions of a flow made in the browser, published while others run</td><td><code>packages/flow/src/made_test.dovy</code>, <code>db/flow-check/flow_kill.py</code></td></tr>
-<tr><td>Schedules and delays</td><td><code>packages/flow/src/jobs_test.dovy</code></td></tr>
-<tr><td>Queues from SQL</td><td><code>db/sql/src/queues_test.dovy</code></td></tr>
-<tr><td>The former names beside the new ones</td><td><code>db/flow/src/names_test.dovy</code></td></tr>
+<tr><td>Jobs added in a transaction, retried, ended with their handler's writes, never held twice</td><td><code>products/db/flow/src/jobs_test.dovy</code></td></tr>
+<tr><td>A cluster that loses a node while its jobs run</td><td><code>products/db/flow/src/cluster_test.dovy</code></td></tr>
+<tr><td>Jobs in Dovy-Cache, on one node, on Redis and on a cluster</td><td><code>products/cache/flow/src/jobs_test.dovy</code>, <code>cluster_test.dovy</code></td></tr>
+<tr><td>Flows: results, failures, branches, items, limits, late runs, past dates, restart, cancel, history, events, approvals, programs</td><td><code>products/flow/flow/src/flows_test.dovy</code></td></tr>
+<tr><td>Flows on Dovy-DB and SQLite with several workers</td><td><code>products/db/flow-check/src/databases_test.dovy</code></td></tr>
+<tr><td>Flows on PostgreSQL, MySQL, SQLite and Dovy-DB while workers and the database are killed at random</td><td><code>products/db/flow-check/flow_kill.py</code></td></tr>
+<tr><td>The same with the workers on machines of their own, cut off from the network at random, with clocks that differ</td><td><code>products/db/flow-check/flow_cut.py</code></td></tr>
+<tr><td>A limit shared by programs on MySQL, when others take the last places</td><td><code>products/db/flow-check/flow_limits.py</code></td></tr>
+<tr><td>How soon a killed program's steps go on elsewhere, and that a busy processor or a database that stands still moves none</td><td><code>products/db/flow-check/flow_takeover.py</code></td></tr>
+<tr><td>The database loses machines: each node of a Dovy-DB cluster in turn, and a PostgreSQL primary whose standby takes over</td><td><code>products/db/flow-check/flow_failover.py</code></td></tr>
+<tr><td>One program killed and away for a while; two asked to stop in turn while they work</td><td><code>products/db/flow-check/flow_stop.py</code></td></tr>
+<tr><td>The script of a drawing: random drawings and their scripts give the same steps and results, and back</td><td><code>products/flow/flow-studio/src/code_test.dovy</code></td></tr>
+<tr><td>The pages and the editor through three instances, one killed before each request</td><td><code>products/db/flow-check/flow_pages.py</code></td></tr>
+<tr><td>Web pages, and who may use them</td><td><code>products/flow/flow-web/src/pages_test.dovy</code></td></tr>
+<tr><td>The editor: each kind of step, mistakes, rights, what a script can't reach</td><td><code>products/flow/flow-studio/src/studio_test.dovy</code>, <code>pages_test.dovy</code></td></tr>
+<tr><td>Versions of a flow made in the browser, published while others run</td><td><code>products/flow/flow/src/made_test.dovy</code>, <code>products/db/flow-check/flow_kill.py</code></td></tr>
+<tr><td>Schedules and delays</td><td><code>products/flow/flow/src/jobs_test.dovy</code></td></tr>
+<tr><td>Queues from SQL</td><td><code>products/db/sql/src/queues_test.dovy</code></td></tr>
+<tr><td>The former names beside the new ones</td><td><code>products/db/flow/src/names_test.dovy</code></td></tr>
 </table></div>
 <p>Not built yet: ready-made connections to other services.</p>
 </details>

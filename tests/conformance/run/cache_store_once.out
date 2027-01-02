@@ -1,0 +1,12 @@
+[49, 49, 49, 49, 49, 49, 49, 49]
+loads of one key: 1
+[100, 121, 100, 121, 100, 121, 100, 121]
+loads in all: 3
+[6, 6, 6, 6]
+tries: 1
+[null, null, null]
+tries after failures: 4
+[2, 2, 2, 2, 2, 2, 2, 2]
+store down: loads 8, most at a time 7
+[null, null, null, null, null, null, null, null]
+load fails: loads 8, most at a time 7

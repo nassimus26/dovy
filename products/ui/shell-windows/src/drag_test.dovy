@@ -1,0 +1,290 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Drags between programs (30.1) and embedding both ways (30.6) on Windows,
+// through OLE and Windows' own input queue (`SendInput`). Run on Windows,
+// or under Wine: `dovy test --target windows-x64-gnu`.
+
+@When(os = "windows")
+import ui.{Screen, Column, Button, Text, Box, byText, byLabel, byId, state, View, Modifier, Dp, Dropped, Rect}
+
+@When(os = "windows")
+@View
+fun Shelf(clicks: Clicks, drops: Got) {
+    Column(gap = Dp(8), modifier = Modifier.padding(Dp(8))) {
+        Button("Book", modifier = Modifier.onDrag { Dropped(text = "a book, « un livre » 😀") }) { clicks.n += 1 }
+        Button("Files", modifier = Modifier.onDrag { Dropped(files = ["C:\\notes\\a report.txt", "C:\\notes\\café.png"]) }) { clicks.n += 1 }
+        let take = Modifier.onDrop { d -> drops.text = "${d.files.join(",")}|${d.text}" }
+        Column(modifier = Modifier.size(Dp(200), Dp(60)) + Modifier.label("Inbox") + take) {
+            Text("Drop here")
+        }
+    }
+}
+
+@When(os = "windows")
+fun middleOf(app: AppWindow, label: String): (Int, Int) {
+    let b = Screen(app.window).find(byLabel(label)).first()?.bounds ?? fail("no $label")
+    return (Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+}
+
+// Moves the window to (x, y) of the screen, above the others.
+@When(os = "windows")
+fun put(app: AppWindow, x: Int, y: Int) {
+    unsafe {
+        SetWindowPos(app.hwnd, handleOf(HWND_TOPMOST), i32(x), i32(y), 0, 0, SWP_NOSIZE)
+    }
+}
+
+// Where the pointer is on the screen.
+@When(os = "windows")
+fun pointerAt(): (Int, Int) = unsafe {
+    let pt = calloc(1, 8) ?? fail("out of memory")
+    GetCursorPos(pt)
+    let at = (i32At(pt, 0), i32At(pt, 4))
+    free(pt)
+    at
+}
+
+// A hand that drags the element labelled `label` to (`x`, `y`) of `to`'s
+// client area: the press, the way there, the release, and the hand moving
+// on, with a moment between them. It is a task of its own, since
+// `DoDragDrop` keeps the window's thread until the drop. Sent all at once,
+// the button is up again before the drag begins, and Windows joins the moves
+// that wait into one: no hand is that fast.
+@When(os = "windows")
+fun dragTo(app: AppWindow, label: String, to: Driver, x: Int, y: Int) {
+    let (fx, fy) = middleOf(app, label)
+    to.moveTo(x, y)
+    let (ex, ey) = pointerAt()
+    driver(app).moveTo(fx, fy)
+    let (sx, sy) = pointerAt()
+    let hand = TaskScope()
+    hand.spawn {
+        let go = { px: Int, py: Int ->
+            unsafe { SetCursorPos(i32(px), i32(py)) }
+            sleep(30ms)
+        }
+        mouse(MOUSEEVENTF_LEFTDOWN)
+        sleep(30ms)
+        go(sx + 4, sy + 1)
+        go(sx + 9, sy + 3)
+        go(ex - 3, ey)
+        go(ex, ey)
+        mouse(MOUSEEVENTF_LEFTUP)
+        sleep(30ms)
+        go(ex + 1, ey)
+        go(ex + 2, ey)
+    }
+    app.runFor(400ms)
+    hand.close()
+}
+
+// Another program's window, with a drop target of its own.
+@When(os = "windows")
+fun foreignWindow(x: Int, y: Int, w: Int, h: Int): Ptr<Unit>? = unsafe {
+    let cls = wide("STATIC")
+    let hwnd = CreateWindowExW(0x00000008, cls, null, WS_POPUP | WS_VISIBLE | 0x00000100, i32(x), i32(y), i32(w), i32(h), null, null, null, null)
+    free(cls.cast<u8>())
+    hwnd
+}
+
+@Serial
+@When(os = "windows")
+test "an element dragged to another program through OLE gives it its text or its files" {
+    let clicks = Clicks()
+    let app = openWindow("shelf", 300, 250, scale = 1) { Shelf(clicks, Got()) }?
+    until(app) { app.presented > 0 }
+    put(app, 20, 20)
+    let other = foreignWindow(500, 50, 200, 200)
+    let id = other?.address ?? fail("no window")
+    unsafe {
+        assert(Int(RegisterDragDrop(other, targetOf(other))) == 0)
+    }
+    // It takes drops in its left half.
+    drops.leave(id, [Rect(0, 0, 100, 200)])
+    let elsewhere = AppWindow(app.window)
+    elsewhere.hwnd = other
+    let far = driver(elsewhere)
+    dragTo(app, "Book", far, 50, 60)
+    assert(until(app) { app.dragsRun == 1 })
+    assert(app.dragTaken)
+    let got = drops.take(id).last ?? fail("nothing came")
+    assert(got.kind == 2 and got.x == 50 and got.y == 60)
+    assert(got.text == "a book, « un livre » 😀" and got.files.isEmpty)
+    dragTo(app, "Files", far, 50, 60)
+    assert(until(app) { app.dragsRun == 2 })
+    let files = drops.take(id).last ?? fail("nothing came")
+    assert(files.files == ["C:\\notes\\a report.txt", "C:\\notes\\café.png"])
+    // In the half that takes none, nothing is dropped.
+    dragTo(app, "Book", far, 150, 60)
+    assert(until(app) { app.dragsRun == 3 })
+    assert(not app.dragTaken and drops.take(id).last?.kind == 1)
+    // The presses went to the drags, the window is itself again.
+    assert(clicks.n == 0 and app.ghost == null)
+    let (x, y) = middleOf(app, "Book")
+    driver(app).click(x, y)
+    assert(until(app) { clicks.n == 1 })
+    unsafe {
+        RevokeDragDrop(other)
+        DestroyWindow(other)
+    }
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "an element dragged inside the window, or to another window of the program, is dropped there" {
+    let clicks = Clicks()
+    let here = Got()
+    let there = Got()
+    let app = openWindow("from", 300, 250, scale = 1) { Shelf(clicks, here) }?
+    let other = openWindow("to", 300, 250, scale = 1) { Shelf(Clicks(), there) }?
+    until(app) { app.presented > 0 }
+    until(other) { other.presented > 0 }
+    put(app, 20, 20)
+    put(other, 500, 20)
+    let (x, y) = middleOf(app, "Inbox")
+    dragTo(app, "Book", driver(app), x, y)
+    assert(until(app) { here.text != "" })
+    assert(here.text == "|a book, « un livre » 😀" and app.dragTaken and clicks.n == 0)
+    dragTo(app, "Files", driver(other), x, y)
+    assert(until(app) { app.dragsRun == 2 })
+    assert(app.dragTaken)
+    assert(until(other) { there.text != "" })
+    assert(there.text == "C:\\notes\\a report.txt,C:\\notes\\café.png|")
+    other.close()
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "text dragged from another program through OLE reaches the element that takes it" {
+    let got = Got()
+    let app = openWindow("target", 300, 250, scale = 1) { Shelf(Clicks(), got) }?
+    until(app) { app.presented > 0 }
+    put(app, 20, 20)
+    until(app) { app.window.dropBoxes().count == 1 }
+    let (x, y) = middleOf(app, "Inbox")
+    // What Windows calls on the window's target, with another's data.
+    let target = targetOf(app.hwnd)
+    let data = dataOf(Dropped(text = "from elsewhere ✓"))
+    unsafe {
+        let pt = calloc(1, 8) ?? fail("out of memory")
+        let effect = calloc(1, 4) ?? fail("out of memory")
+        let at = { px: Int, py: Int ->
+            putI32(pt, 0, i32(px))
+            putI32(pt, 4, i32(py))
+            ClientToScreen(app.hwnd, pt)
+            effect.cast<u32>().write(7)
+            pt.cast<i64>().read()
+        }
+        // Over the first button nothing takes it; over the inbox it is copied.
+        assert(Int(dragEnter(target, data, 1, at(20, 20), effect)) == 0)
+        assert(effect.cast<u32>().read() == 0)
+        dragOver(target, 1, at(x, y), effect)
+        assert(effect.cast<u32>().read() == DROPEFFECT_COPY)
+        dragDrop(target, data, 0, at(x, y), effect)
+        free(pt)
+        free(effect)
+        oleRelease(target)
+        oleRelease(data)
+    }
+    assert(until(app) { got.text != "" })
+    assert(got.text == "|from elsewhere ✓")
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "a window opened inside another program's window shows there and takes its clicks and keys" {
+    let host = foreignWindow(100, 100, 500, 400)
+    let id = host?.address ?? fail("no window")
+    let shown = Clicks()
+    let app = openWindow("embedded", 300, 200, scale = 1, parent = id) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    unsafe {
+        assert(GetParent(app.hwnd)?.address == id)
+    }
+    // At the host's corner, with no frame of its own.
+    let pt = unsafe { calloc(1, 8) } ?? fail("out of memory")
+    unsafe {
+        ClientToScreen(app.hwnd, pt)
+        assert(i32At(pt, 0) == 100 and i32At(pt, 4) == 100)
+        free(pt)
+    }
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int(b.x + b.w / 2), Int(b.y + b.h / 2))
+    assert(until(app) { shown.n == 1 })
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int(f.x + 20), Int(f.y + f.h / 2))
+    assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+    d.type("ada")
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "ada" })
+    // The host closes: so does the window inside it.
+    unsafe { DestroyWindow(host) }
+    assert(until(app) { not app.open })
+    app.close()
+}
+
+@When(os = "windows")
+@View
+fun WithMap(on: Clicks) {
+    let shown = state(true)
+    Column {
+        Button("Map") { shown.value = not shown.value }
+        if shown.value {
+            Box(modifier = Modifier.size(Dp(120), Dp(80)) + Modifier.id("map")) {}
+        }
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "another program's window embedded in the tree stays over its element and hides with it" {
+    let app = openWindow("host", 300, 200, scale = 2) { WithMap(Clicks()) }?
+    until(app) { app.presented > 0 }
+    let map = foreignWindow(600, 400, 50, 50)
+    let id = map?.address ?? fail("no window")
+    assert(app.embedNative(id, "map"))
+    let place = { ->
+        unsafe {
+            let r = calloc(1, 16) ?? fail("out of memory")
+            GetWindowRect(map, r)
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            ClientToScreen(app.hwnd, pt)
+            let at = Place(i32At(r, 0) - i32At(pt, 0), i32At(r, 4) - i32At(pt, 4), i32At(r, 8) - i32At(r, 0), i32At(r, 12) - i32At(r, 4))
+            free(r)
+            free(pt)
+            at
+        }
+    }
+    let b = Screen(app.window).find(byId("map")).first()?.bounds ?? fail("no element")
+    assert(unsafe { GetParent(map)?.address } == app.id)
+    assert(place() == Place(Int(b.x * 2), Int(b.y * 2), 240, 160))
+    assert(Int(unsafe { IsWindowVisible(map) }) != 0)
+    // The window's own frames leave it alone.
+    let (x, y) = middleOf(app, "Map")
+    driver(app).click(x * 2, y * 2)
+    assert(until(app) { Int(unsafe { IsWindowVisible(map) }) == 0 })
+    driver(app).click(x * 2, y * 2)
+    assert(until(app) { Int(unsafe { IsWindowVisible(map) }) != 0 })
+    assert(place() == Place(Int(b.x * 2), Int(b.y * 2), 240, 160))
+    // Given back, it is a window of its own again, and outlives this one.
+    app.releaseNative(id)
+    assert(unsafe { GetParent(map) } == null)
+    assert(app.embedNative(id, "map"))
+    app.close()
+    assert(Int(unsafe { IsWindow(map) }) != 0)
+    assert(not app.embedNative(12345, "map"))
+    unsafe { DestroyWindow(map) }
+}
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetWindowRect(hwnd: Ptr<Unit>?, rect: Ptr<u8>?): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun IsWindowVisible(hwnd: Ptr<Unit>?): c.Int

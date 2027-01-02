@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// SPEC: 10.15 what a `?` takes out of a `Result<T?, E>` moves its references,
+// and what a variable gave away is not released again
+value Order(id: Int, name: String, note: String?)
+
+class Bin(items: List<Order>) {
+    var at = 0
+
+    pub fun next(): Result<Order?, String> {
+        if at == items.count {
+            return Ok(null)
+        }
+        at += 1
+        if items[at - 1].id < 0 {
+            return Err("bad order ${items[at - 1].name}, number ${at} of the bin")
+        }
+        return Ok(items[at - 1])
+    }
+}
+
+class Tail(pub name: String) : Closeable {
+    pub fun close() {
+        print("close $name")
+    }
+}
+
+fun key(bin: Bin): Result<String?, String> {
+    let x = bin.next()?
+    let order = x ?? return Ok(null)
+    return Ok(order.name)
+}
+
+fun kept(bin: Bin, out: List<Order>): Result<Bool, String> {
+    let x = bin.next()?
+    var all = out
+    if x != null {
+        all.add(x)
+    }
+    // `x` is read again: what it holds stays counted.
+    print("${all.count} ${x != null}")
+    return Ok(x != null)
+}
+
+fun failing(o: Order): Int {
+    if o.id == 7 {
+        fail("order ${o.name} cannot be sent")
+    }
+    return o.id
+}
+
+fun sent(bin: Bin): Result<Int?, String> {
+    let x = bin.next()?
+    let order = x ?? return Ok(null)
+    return Ok(failing(order))
+}
+
+fun order(i: Int): Order =
+    Order(i, "an order with the number $i", if i % 2 == 0 then "its note is number $i" else null)
+
+fun tail(some: Bool): Result<Tail?, String> = if some then Ok(Tail("given")) else Ok(null)
+
+fun closed(some: Bool): Result<Int, String> {
+    let x = tail(some)?
+    let t = x ?? return Ok(0)
+    print("holds ${t.name}")
+    return Ok(1)
+}
+
+fun main() {
+    let items = [order(1), order(2), order(3)]
+    let bin = Bin(items)
+    while true {
+        let k = key(bin).orFail("key") ?? break
+        print(k)
+    }
+    let again = Bin(items)
+    while kept(again, []).orFail("kept") {}
+    print(items[1].note ?? "")
+    let bad = Bin([order(4), order(-5), order(6)])
+    for _ in 0..<3 {
+        match key(bad) {
+            Ok(k)  -> print(k ?? "end")
+            Err(e) -> print(e)
+        }
+    }
+    let late = Bin([order(6), order(7)])
+    print(sent(late).orFail("sent") ?? -1)
+    match catchFailure({ -> sent(late) }) {
+        Ok(_)  -> print("sent")
+        Err(f) -> print(f.message)
+    }
+    print(closed(true).orFail("closed") + closed(false).orFail("closed"))
+}

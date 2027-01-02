@@ -176,7 +176,7 @@
         <a class="btn" href="dovy-db/overview.html">Overview</a>
         <a class="btn" href="dovy-db/getting-started.html">Getting started</a>
         <a class="btn" href="dovy-db/transactions.html">Transactions</a>
-        <a class="btn" href="https://github.com/nassimus26/dovy/tree/main/db">Source</a>
+        <a class="btn" href="https://github.com/nassimus26/dovy/tree/main/products/db">Source</a>
       </div>
     </div>
   </section>
@@ -359,7 +359,7 @@
           <p class="pitch">A flow is a graph of steps that wait for each other: on a schedule, after an event or when you press a button. It runs inside one program, or on several machines that share the work.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:95%"></i></span>About 95%</div> Not released yet. What this page lists runs in our tests on Linux; macOS and Windows are tested before the release.</dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:95%"></i></span>About 95%</div> Released with Dovy 0.5.7. Add it with <code>dovy add dovyflow</code>: <a href="dovy-flow/getting-started.html">how to start</a>. What this page lists runs in our tests on Linux.</dd></div>
           <div><dt>Competes with</dt><dd>Airflow, Celery</dd></div>
           <div><dt>Keeps its state in</dt><dd>PostgreSQL, MySQL, SQLite, Dovy-DB</dd></div>
         </dl>
@@ -374,7 +374,7 @@
           <source src="https://itappslab.com/videos/Dovy-Flow.mp4?v=20261230s" type="video/mp4">
           <track kind="subtitles" srclang="en" label="English" src="data/dovy-flow-video.vtt?v=20261230s">
         </video>
-        <p class="video-note">Dovy-Flow is in development, and not released yet. Dovy-Streaming, in the last scene, comes with a later version too. Dovy-Broker is the new name of Dovy-Stream.</p>
+        <p class="video-note">Dovy-Flow came with Dovy 0.5.7. Dovy-Streaming, in the last scene, comes with a later version; it is not released yet. Dovy-Broker is the new name of Dovy-Stream.</p>
       </div>
       <div class="code-card">
 <pre><code class="dovy">fun sales(): Flow {
@@ -452,52 +452,93 @@
       <!-- packages: written by tools/packages_page.py -->
       <h3 class="sub" id="pkgs-databases">Databases</h3>
       <ul class="pkgs">
-          <li id="pkg-migrate"><strong>Database schema versioning</strong><span class="pkg-v">0.2.0</span><p>Changes your tables with numbered migrations, on every database in the same order. Like Flyway or Liquibase.</p><code>dovy add migrate</code><a href="docs/30-database-schema-versioning.html">Guide</a></li>
-          <li id="pkg-postgres"><strong>PostgreSQL</strong><span class="pkg-v">0.2.0</span><p>Connects to PostgreSQL, and to Dovy-DB.</p><code>dovy add postgres</code><a href="docs/12-data-and-repositories.html#connecting">Guide</a></li>
-          <li id="pkg-mysql"><strong>MySQL and MariaDB</strong><span class="pkg-v">0.2.0</span><p>Connects to MySQL and MariaDB.</p><code>dovy add mysql</code><a href="docs/12-data-and-repositories.html#connecting">Guide</a></li>
-          <li id="pkg-sqlite"><strong>SQLite</strong><span class="pkg-v">0.2.0</span><p>Keeps a whole SQL database in one file.</p><code>dovy add sqlite</code><a href="docs/12-data-and-repositories.html#connecting">Guide</a></li>
-          <li id="pkg-mongo"><strong>MongoDB</strong><span class="pkg-v">0.1.1</span><p>Reads and writes MongoDB documents as Dovy values, with transactions.</p><code>dovy add mongo</code><a href="https://github.com/nassimus26/dovy/tree/main/db-drivers/mongo">Source</a></li>
+          <li id="pkg-migrate"><strong>Database schema versioning</strong><span class="pkg-v">0.5.7</span><p>Changes your tables with numbered migrations, on every database in the same order. Like Flyway or Liquibase.</p><code>dovy add migrate</code><a href="docs/30-database-schema-versioning.html">Guide</a></li>
+          <li id="pkg-postgres"><strong>PostgreSQL</strong><span class="pkg-v">0.5.7</span><p>Connects to PostgreSQL, and to Dovy-DB.</p><code>dovy add postgres</code><a href="docs/12-data-and-repositories.html#connecting">Guide</a></li>
+          <li id="pkg-mysql"><strong>MySQL and MariaDB</strong><span class="pkg-v">0.5.7</span><p>Connects to MySQL and MariaDB.</p><code>dovy add mysql</code><a href="docs/12-data-and-repositories.html#connecting">Guide</a></li>
+          <li id="pkg-sqlite"><strong>SQLite</strong><span class="pkg-v">0.5.7</span><p>Keeps a whole SQL database in one file.</p><code>dovy add sqlite</code><a href="docs/12-data-and-repositories.html#connecting">Guide</a></li>
+          <li id="pkg-mongo"><strong>MongoDB</strong><span class="pkg-v">0.5.7</span><p>Reads and writes MongoDB documents as Dovy values, with transactions.</p><code>dovy add mongo</code><a href="https://github.com/nassimus26/dovy/tree/main/db-drivers/mongo">Source</a></li>
+          <li id="pkg-dovydb"><strong>Dovy-DB</strong><span class="pkg-v">0.5.7</span><p>Keeps a whole database inside your program, or serves it to PostgreSQL&#x27;s clients.</p><code>dovy add dovydb</code><a href="dovy-db/getting-started.html">Guide</a></li>
+          <li id="pkg-dovydb_sql"><strong>Dovy-DB: SQL</strong><span class="pkg-v">0.5.7</span><p>Tables and SQL in Dovy-DB.</p><code>dovy add dovydb_sql</code><a href="dovy-db/getting-started.html">Guide</a></li>
+          <li id="pkg-dovycache"><strong>Dovy-Cache</strong><span class="pkg-v">0.5.7</span><p>Keeps a cache inside your program, or serves it to Redis clients.</p><code>dovy add dovycache</code><a href="dovy-cache/getting-started.html">Guide</a></li>
       </ul>
       <h3 class="sub" id="pkgs-more-kinds-of-data-in-your-sql-database">More kinds of data in your SQL database</h3>
       <ul class="pkgs">
-          <li id="pkg-kv"><strong>Keys and values</strong><span class="pkg-v">0.1.0</span><p>Keeps sessions, carts and saved answers, with an expiry date.</p><code>dovy add kv</code><a href="docs/11-application-services.html#keys-and-values-in-your-database">Guide</a></li>
-          <li id="pkg-vector"><strong>Vector search</strong><span class="pkg-v">0.1.0</span><p>Finds the texts or images closest in meaning.</p><code>dovy add vector</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
-          <li id="pkg-geo"><strong>Places on a map</strong><span class="pkg-v">0.1.0</span><p>Finds what is near a point, or inside an area.</p><code>dovy add geo</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
-          <li id="pkg-graph"><strong>Graphs</strong><span class="pkg-v">0.1.0</span><p>Follows links between things, and finds the shortest path.</p><code>dovy add graph</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
-          <li id="pkg-timeseries"><strong>Time series</strong><span class="pkg-v">0.1.0</span><p>Keeps measures over time, with averages by hour or day.</p><code>dovy add timeseries</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
+          <li id="pkg-kv"><strong>Keys and values</strong><span class="pkg-v">0.5.7</span><p>Keeps sessions, carts and saved answers, with an expiry date.</p><code>dovy add kv</code><a href="docs/11-application-services.html#keys-and-values-in-your-database">Guide</a></li>
+          <li id="pkg-vector"><strong>Vector search</strong><span class="pkg-v">0.5.7</span><p>Finds the texts or images closest in meaning.</p><code>dovy add vector</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
+          <li id="pkg-geo"><strong>Places on a map</strong><span class="pkg-v">0.5.7</span><p>Finds what is near a point, or inside an area.</p><code>dovy add geo</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
+          <li id="pkg-graph"><strong>Graphs</strong><span class="pkg-v">0.5.7</span><p>Follows links between things, and finds the shortest path.</p><code>dovy add graph</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
+          <li id="pkg-timeseries"><strong>Time series</strong><span class="pkg-v">0.5.7</span><p>Keeps measures over time, with averages by hour or day.</p><code>dovy add timeseries</code><a href="docs/11-application-services.html#vectors-places-graphs-and-time-series-in-your-database">Guide</a></li>
       </ul>
       <h3 class="sub" id="pkgs-services-and-ai-agents">Services and AI agents</h3>
       <ul class="pkgs">
-          <li id="pkg-mcp"><strong>Tools for AI agents (MCP)</strong><span class="pkg-v">0.1.0</span><p>Lets AI agents call the methods of your service.</p><code>dovy add mcp</code><a href="docs/10-web-services.html#tools-for-ai-agents">Guide</a></li>
-          <li id="pkg-validators"><strong>Validators</strong><span class="pkg-v">0.1.0</span><p>Checks phone numbers, IBANs, postal codes, VAT numbers and more.</p><code>dovy add validators</code><a href="docs/11-application-services.html#phone-numbers-bank-accounts-and-national-identifiers">Guide</a></li>
-          <li id="pkg-keystore_java"><strong>Java key stores</strong><span class="pkg-v">0.1.0</span><p>Opens the certificates and keys of a Java application.</p><code>dovy add keystore_java</code><a href="https://github.com/nassimus26/dovy/tree/main/packages/keystore-java">Source</a></li>
+          <li id="pkg-mcp"><strong>Tools for AI agents (MCP)</strong><span class="pkg-v">0.5.7</span><p>Lets AI agents call the methods of your service.</p><code>dovy add mcp</code><a href="docs/10-web-services.html#tools-for-ai-agents">Guide</a></li>
+          <li id="pkg-validators"><strong>Validators</strong><span class="pkg-v">0.5.7</span><p>Checks phone numbers, IBANs, postal codes, VAT numbers and more.</p><code>dovy add validators</code><a href="docs/11-application-services.html#phone-numbers-bank-accounts-and-national-identifiers">Guide</a></li>
+          <li id="pkg-keystore_java"><strong>Java key stores</strong><span class="pkg-v">0.5.7</span><p>Opens the certificates and keys of a Java application.</p><code>dovy add keystore_java</code><a href="https://github.com/nassimus26/dovy/tree/main/packages/keystore-java">Source</a></li>
       </ul>
       <h3 class="sub" id="pkgs-messages-and-background-jobs">Messages and background jobs</h3>
       <ul class="pkgs">
-          <li id="pkg-jobs"><strong>Background jobs</strong><span class="pkg-v">0.1.0</span><p>Runs work later, with retries and schedules, even after a crash.</p><code>dovy add jobs</code><a href="dovy-db/jobs.html">Guide</a></li>
-          <li id="pkg-kafka"><strong>Kafka</strong><span class="pkg-v">0.1.1</span><p>Sends and receives Kafka messages.</p><code>dovy add kafka</code><a href="https://github.com/nassimus26/dovy/tree/main/packages/kafka">Source</a></li>
+          <li id="pkg-dovyflow"><strong>Dovy-Flow</strong><span class="pkg-v">0.5.7</span><p>Runs work later, with retries and schedules, even after a crash.</p><code>dovy add dovyflow</code><a href="dovy-flow/getting-started.html">Guide</a></li>
+          <li id="pkg-dovyflow_web"><strong>Dovy-Flow web pages</strong><span class="pkg-v">0.5.7</span><p>Watch, start and restart flows from a browser.</p><code>dovy add dovyflow_web</code><a href="dovy-flow/web.html">Guide</a></li>
+          <li id="pkg-dovydb_flow"><strong>Dovy-Flow on Dovy-DB</strong><span class="pkg-v">0.5.7</span><p>Keeps jobs and flows in Dovy-DB.</p><code>dovy add dovydb_flow</code><a href="dovy-flow/getting-started.html">Guide</a></li>
+          <li id="pkg-dovystream"><strong>Dovy-Broker</strong><span class="pkg-v">0.5.7</span><p>Runs a message broker for Kafka&#x27;s clients, inside your program.</p><code>dovy add dovystream</code><a href="dovy-broker/getting-started.html">Guide</a></li>
+          <li id="pkg-kafka"><strong>Kafka</strong><span class="pkg-v">0.5.7</span><p>Sends and receives Kafka messages.</p><code>dovy add kafka</code><a href="https://github.com/nassimus26/dovy/tree/main/packages/kafka">Source</a></li>
       </ul>
       <h3 class="sub" id="pkgs-machine-learning">Machine learning</h3>
       <ul class="pkgs">
-          <li id="pkg-onnxruntime"><strong>ONNX Runtime</strong><span class="pkg-v">0.1.0</span><p>Runs a trained model from any framework.</p><code>dovy add onnxruntime</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
-          <li id="pkg-xgboost"><strong>XGBoost</strong><span class="pkg-v">0.1.1</span><p>Trains and runs XGBoost models, without Python.</p><code>dovy add xgboost</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
-          <li id="pkg-lightgbm"><strong>LightGBM</strong><span class="pkg-v">0.1.0</span><p>Trains and runs LightGBM models, without Python.</p><code>dovy add lightgbm</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
+          <li id="pkg-onnxruntime"><strong>ONNX Runtime</strong><span class="pkg-v">0.5.7</span><p>Runs a trained model from any framework.</p><code>dovy add onnxruntime</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
+          <li id="pkg-xgboost"><strong>XGBoost</strong><span class="pkg-v">0.5.7</span><p>Trains and runs XGBoost models, without Python.</p><code>dovy add xgboost</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
+          <li id="pkg-lightgbm"><strong>LightGBM</strong><span class="pkg-v">0.5.7</span><p>Trains and runs LightGBM models, without Python.</p><code>dovy add lightgbm</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
       </ul>
       <h3 class="sub" id="pkgs-interfaces-and-3d">Interfaces and 3D</h3>
       <ul class="pkgs">
-          <li id="pkg-ui"><strong>Dovy-UI</strong><span class="pkg-v">0.3.0</span><p>Builds windows, buttons, lists and forms for your application.</p><code>dovy add ui</code><a href="dovy-ui/getting-started.html">Guide</a></li>
-          <li id="pkg-dovy3d"><strong>Dovy-3D</strong><span class="pkg-v">0.1.0</span><p>Reads, changes and draws 3D models.</p><code>dovy add dovy3d</code><a href="dovy-3d/getting-started.html">Guide</a></li>
+          <li id="pkg-ui"><strong>Dovy-UI</strong><span class="pkg-v">0.5.7</span><p>Builds windows, buttons, lists and forms for your application.</p><code>dovy add ui</code><a href="dovy-ui/getting-started.html">Guide</a></li>
+          <li id="pkg-dovy3d"><strong>Dovy-3D</strong><span class="pkg-v">0.5.7</span><p>Reads, changes and draws 3D models.</p><code>dovy add dovy3d</code><a href="dovy-3d/getting-started.html">Guide</a></li>
       </ul>
       <details class="more" id="pkgs-dovy-ui-for-each-system"><summary>Read more: Dovy-UI for each system</summary>
       <ul class="pkgs">
-          <li id="pkg-uishellmac"><strong>macOS window</strong><span class="pkg-v">0.3.0</span><p>Opens Dovy-UI&#x27;s window on macOS.</p><code>dovy add uishellmac</code><a href="dovy-ui/getting-started.html#a-window">Guide</a></li>
-          <li id="pkg-uishellwindows"><strong>Windows window</strong><span class="pkg-v">0.3.0</span><p>Opens Dovy-UI&#x27;s window on Windows.</p><code>dovy add uishellwindows</code><a href="dovy-ui/getting-started.html#a-window">Guide</a></li>
-          <li id="pkg-uishelllinux"><strong>Linux window</strong><span class="pkg-v">0.3.0</span><p>Opens Dovy-UI&#x27;s window on Linux.</p><code>dovy add uishelllinux</code><a href="dovy-ui/getting-started.html#a-window">Guide</a></li>
-          <li id="pkg-uimetal"><strong>Metal</strong><span class="pkg-v">0.3.0</span><p>Draws Dovy-UI on the graphics card of a Mac.</p><code>dovy add uimetal</code><a href="dovy-ui/rendering.html">Guide</a></li>
-          <li id="pkg-uid3d12"><strong>Direct3D 12</strong><span class="pkg-v">0.3.0</span><p>Draws Dovy-UI on the graphics card on Windows.</p><code>dovy add uid3d12</code><a href="dovy-ui/rendering.html">Guide</a></li>
-          <li id="pkg-uivulkan"><strong>Vulkan</strong><span class="pkg-v">0.3.0</span><p>Draws Dovy-UI on the graphics card on Linux.</p><code>dovy add uivulkan</code><a href="dovy-ui/rendering.html">Guide</a></li>
+          <li id="pkg-uishellmac"><strong>macOS window</strong><span class="pkg-v">0.5.7</span><p>Opens Dovy-UI&#x27;s window on macOS.</p><code>dovy add uishellmac</code><a href="dovy-ui/getting-started.html#a-window">Guide</a></li>
+          <li id="pkg-uishellwindows"><strong>Windows window</strong><span class="pkg-v">0.5.7</span><p>Opens Dovy-UI&#x27;s window on Windows.</p><code>dovy add uishellwindows</code><a href="dovy-ui/getting-started.html#a-window">Guide</a></li>
+          <li id="pkg-uishelllinux"><strong>Linux window</strong><span class="pkg-v">0.5.7</span><p>Opens Dovy-UI&#x27;s window on Linux.</p><code>dovy add uishelllinux</code><a href="dovy-ui/getting-started.html#a-window">Guide</a></li>
+          <li id="pkg-uimetal"><strong>Metal</strong><span class="pkg-v">0.5.7</span><p>Draws Dovy-UI on the graphics card of a Mac.</p><code>dovy add uimetal</code><a href="dovy-ui/rendering.html">Guide</a></li>
+          <li id="pkg-uid3d12"><strong>Direct3D 12</strong><span class="pkg-v">0.5.7</span><p>Draws Dovy-UI on the graphics card on Windows.</p><code>dovy add uid3d12</code><a href="dovy-ui/rendering.html">Guide</a></li>
+          <li id="pkg-uivulkan"><strong>Vulkan</strong><span class="pkg-v">0.5.7</span><p>Draws Dovy-UI on the graphics card on Linux.</p><code>dovy add uivulkan</code><a href="dovy-ui/rendering.html">Guide</a></li>
       </ul>
       </details>
+      <h3 class="sub" id="pkgs-more-packages">More packages</h3>
+      <ul class="pkgs">
+          <li id="pkg-batch"><strong>batch</strong><span class="pkg-v">0.5.7</span><p>Batch jobs in chunks, with restart where they stopped, retries, skipped items and a history in your database.</p><code>dovy add batch</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/batch">Source</a></li>
+          <li id="pkg-dovy3dui"><strong>dovy3dui</strong><span class="pkg-v">0.5.7</span><p>Dovy-3D&#x27;s Viewport3D component for Dovy-UI: orbit, pan and zoom by mouse, touch and keys.</p><code>dovy add dovy3dui</code><a href="https://github.com/nassimus26/dovy/tree/main/products/3d/ui">Source</a></li>
+          <li id="pkg-dovycache_flow"><strong>dovycache_flow</strong><span class="pkg-v">0.5.7</span><p>Dovy-Flow&#x27;s jobs kept in Dovy-Cache, or in Redis.</p><code>dovy add dovycache_flow</code><a href="https://github.com/nassimus26/dovy/tree/main/products/cache/flow">Source</a></li>
+          <li id="pkg-dovycache_jobs"><strong>dovycache_jobs</strong><span class="pkg-v">0.5.7</span><p>The former name of dovycache_flow, for programs that import dovycache_jobs.</p><code>dovy add dovycache_jobs</code><a href="https://github.com/nassimus26/dovy/tree/main/products/cache/jobs">Source</a></li>
+          <li id="pkg-dovydb_cluster"><strong>dovydb_cluster</strong><span class="pkg-v">0.5.7</span><p>Dovy-DB on several machines: replicated data that survives the loss of a node.</p><code>dovy add dovydb_cluster</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/cluster">Source</a></li>
+          <li id="pkg-dovydb_documents"><strong>dovydb_documents</strong><span class="pkg-v">0.5.7</span><p>Documents in Dovy-DB, with indexes and queries.</p><code>dovy add dovydb_documents</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/documents">Source</a></li>
+          <li id="pkg-dovydb_geo"><strong>dovydb_geo</strong><span class="pkg-v">0.5.7</span><p>Places in Dovy-DB: what is near a point or inside an area.</p><code>dovy add dovydb_geo</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/geo">Source</a></li>
+          <li id="pkg-dovydb_graph"><strong>dovydb_graph</strong><span class="pkg-v">0.5.7</span><p>Graphs in Dovy-DB: links between things, and the paths along them.</p><code>dovy add dovydb_graph</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/graph">Source</a></li>
+          <li id="pkg-dovydb_hybrid"><strong>dovydb_hybrid</strong><span class="pkg-v">0.5.7</span><p>Search by words and by meaning together, in Dovy-DB.</p><code>dovy add dovydb_hybrid</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/hybrid">Source</a></li>
+          <li id="pkg-dovydb_jobs"><strong>dovydb_jobs</strong><span class="pkg-v">0.5.7</span><p>The former name of dovydb_flow, for programs that import dovydb_jobs.</p><code>dovy add dovydb_jobs</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/jobs">Source</a></li>
+          <li id="pkg-dovydb_keyspaces"><strong>dovydb_keyspaces</strong><span class="pkg-v">0.5.7</span><p>Keys and values in Dovy-DB, with expiry.</p><code>dovy add dovydb_keyspaces</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/keyspaces">Source</a></li>
+          <li id="pkg-dovydb_migrate"><strong>dovydb_migrate</strong><span class="pkg-v">0.5.7</span><p>Move data into Dovy-DB from other databases.</p><code>dovy add dovydb_migrate</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/migrate">Source</a></li>
+          <li id="pkg-dovydb_replica"><strong>dovydb_replica</strong><span class="pkg-v">0.5.7</span><p>Read-only copies of a Dovy-DB database.</p><code>dovy add dovydb_replica</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/replica">Source</a></li>
+          <li id="pkg-dovydb_replicate"><strong>dovydb_replicate</strong><span class="pkg-v">0.5.7</span><p>Keep Dovy-DB in step with PostgreSQL, in both directions.</p><code>dovy add dovydb_replicate</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/replicate">Source</a></li>
+          <li id="pkg-dovydb_replicate_stream"><strong>dovydb_replicate_stream</strong><span class="pkg-v">0.5.7</span><p>Send Dovy-DB&#x27;s changes to Kafka or Dovy-Broker, and read them back.</p><code>dovy add dovydb_replicate_stream</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/replicate-stream">Source</a></li>
+          <li id="pkg-dovydb_s3"><strong>dovydb_s3</strong><span class="pkg-v">0.5.7</span><p>Backups of Dovy-DB in S3 storage.</p><code>dovy add dovydb_s3</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/s3">Source</a></li>
+          <li id="pkg-dovydb_search"><strong>dovydb_search</strong><span class="pkg-v">0.5.7</span><p>Full-text search in Dovy-DB.</p><code>dovy add dovydb_search</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/search">Source</a></li>
+          <li id="pkg-dovydb_server"><strong>dovydb_server</strong><span class="pkg-v">0.5.7</span><p>Dovy-DB as a server, for PostgreSQL&#x27;s clients.</p><code>dovy add dovydb_server</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/server">Source</a></li>
+          <li id="pkg-dovydb_timeseries"><strong>dovydb_timeseries</strong><span class="pkg-v">0.5.7</span><p>Measures over time in Dovy-DB.</p><code>dovy add dovydb_timeseries</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/timeseries">Source</a></li>
+          <li id="pkg-dovydb_vectors"><strong>dovydb_vectors</strong><span class="pkg-v">0.5.7</span><p>Vector search in Dovy-DB.</p><code>dovy add dovydb_vectors</code><a href="https://github.com/nassimus26/dovy/tree/main/products/db/vectors">Source</a></li>
+          <li id="pkg-dovyflow_studio"><strong>dovyflow_studio</strong><span class="pkg-v">0.5.7</span><p>Draw flows in the browser or write them as Dovy scripts: versions, trial runs, rights and limits.</p><code>dovy add dovyflow_studio</code><a href="https://github.com/nassimus26/dovy/tree/main/products/flow/flow-studio">Source</a></li>
+          <li id="pkg-dovylua"><strong>dovylua</strong><span class="pkg-v">0.5.7</span><p>The Lua interpreter of Dovy-Cache&#x27;s scripts.</p><code>dovy add dovylua</code><a href="https://github.com/nassimus26/dovy/tree/main/products/cache/lua">Source</a></li>
+          <li id="pkg-flags"><strong>flags</strong><span class="pkg-v">0.5.7</span><p>Feature flags as the variants of an enum, read from the configuration and switched live, for a share or a list of users.</p><code>dovy add flags</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/flags">Source</a></li>
+          <li id="pkg-gateway"><strong>gateway</strong><span class="pkg-v">0.5.7</span><p>An API gateway: routes to several services, with sign-in and rules, limits per caller, timeouts, retries and circuit breakers.</p><code>dovy add gateway</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/gateway">Source</a></li>
+          <li id="pkg-hypermedia"><strong>hypermedia</strong><span class="pkg-v">0.5.7</span><p>Links in HTTP responses: HAL resources and collections, and the Link header of RFC 8288 for pages.</p><code>dovy add hypermedia</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/hypermedia">Source</a></li>
+          <li id="pkg-outbox"><strong>outbox</strong><span class="pkg-v">0.5.7</span><p>The transactional outbox: messages saved with a database change, then sent at least once, in order for each key.</p><code>dovy add outbox</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/outbox">Source</a></li>
+          <li id="pkg-security_kerberos"><strong>security_kerberos</strong><span class="pkg-v">0.5.7</span><p>Sign-in with Kerberos tickets over HTTP Negotiate (SPNEGO), for company networks and Active Directory.</p><code>dovy add security_kerberos</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/security-kerberos">Source</a></li>
+          <li id="pkg-security_ldap"><strong>security_ldap</strong><span class="pkg-v">0.5.7</span><p>Sign-in against LDAP directories and Active Directory, with groups as roles.</p><code>dovy add security_ldap</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/security-ldap">Source</a></li>
+          <li id="pkg-security_saml"><strong>security_saml</strong><span class="pkg-v">0.5.7</span><p>Sign-in with SAML 2.0 identity providers: the browser&#x27;s Web SSO, signed and encrypted assertions.</p><code>dovy add security_saml</code><a href="https://github.com/nassimus26/dovy/tree/main/src/packages/security-saml">Source</a></li>
+          <li id="pkg-uishellandroid"><strong>uishellandroid</strong><span class="pkg-v">0.5.7</span><p>Dovy-UI&#x27;s screen for Android.</p><code>dovy add uishellandroid</code><a href="https://github.com/nassimus26/dovy/tree/main/products/ui/shell-android">Source</a></li>
+          <li id="pkg-uishellios"><strong>uishellios</strong><span class="pkg-v">0.5.7</span><p>Dovy-UI&#x27;s screen for iPhone and iPad.</p><code>dovy add uishellios</code><a href="https://github.com/nassimus26/dovy/tree/main/products/ui/shell-ios">Source</a></li>
+          <li id="pkg-uiweb"><strong>uiweb</strong><span class="pkg-v">0.5.7</span><p>Dovy-UI in a browser.</p><code>dovy add uiweb</code><a href="https://github.com/nassimus26/dovy/tree/main/products/ui/shell-web">Source</a></li>
+      </ul>
       <!-- /packages -->
     </div>
   </section>

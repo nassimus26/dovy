@@ -1,0 +1,3 @@
+failure: index out of range
+  at at    text_bytes_in_loops.dovy:72
+  at main  text_bytes_in_loops.dovy:90

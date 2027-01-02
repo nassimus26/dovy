@@ -4,7 +4,7 @@
 // Runs the GPU form of the gpu package's attention kernels (forward, then
 // the two backward kernels) with each block's threads at once, and prints
 // what tests/conformance/run/gpu_attention.dovy prints on the CPU
-// fallback: crates/dovy_cli/tests/gpu.rs compares the two.
+// fallback: src/compiler-rs/dovy_cli/tests/gpu.rs compares the two.
 #include <math.h>
 #include <stdlib.h>
 #include "block_threads.h"

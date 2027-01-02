@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -151,6 +151,7 @@
 <tr><td><code>dovy toolchain list</code></td><td>Lists the releases of Dovy (GitHub and the dovy.cc mirror) and the downloaded ones, and which fit <code>[package] dovy</code>; <code>--all</code> adds pre-releases and nightly builds</td></tr>
 <tr><td><code>dovy toolchain install [VERSION]</code></td><td>Downloads a release into <code>~/.dovy/toolchains/VERSION</code>, checked against its SHA-256: a version, <code>latest</code> or a requirement such as <code>0.3</code>; none means the newest that fits <code>dovy.toml</code></td></tr>
 <tr><td><code>dovy toolchain use [VERSION]</code></td><td>Makes a version the <code>dovy</code> in <code>~/.dovy/bin</code>, downloading it if needed; <code>remove</code> and <code>which</code> delete one or print its path (<a href="24-tools-and-plugins.html#toolchains-download-a-version-of-dovy">Toolchains</a>)</td></tr>
+<tr><td><code>dovy toolchain mlir</code></td><td>Downloads MLIR's tools for this version of <code>dovy</code>, on Linux, with which builds compile <code>@Fused</code> functions (<a href="13-ai-and-numbers.html">Fused functions</a>)</td></tr>
 </table></div>
 <p>Useful build options:</p>
 <div class="table"><table>
@@ -370,12 +371,13 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[dependencies]</code></td><td>Dovy packages: short form <code>repo@version</code>, or a table with <code>git</code> and one of <code>version</code>, <code>tag</code>, <code>branch</code>, <code>rev</code>; or <code>path</code></td></tr>
 <tr><td><code>[dev-dependencies]</code></td><td>Packages that only tests use</td></tr>
 <tr><td><code>[features]</code></td><td>Optional parts of the package and what each enables</td></tr>
+<tr><td><code>[gpu]</code></td><td>Kernels in CUDA C++, HIP or Metal's language built with the program: <code>sources</code>, and <code>include</code>, <code>cuda</code> and <code>rocm</code> for what to compile them for; <code>dev.built("package.file")</code> loads them</td></tr>
 <tr><td><code>[patch]</code></td><td>Replaces a package everywhere in the graph, for example with a local checkout</td></tr>
-<tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
 </table></div>
 <details class="deep"><summary>Read more</summary>
 <div class="table"><table>
 <tr><th>Section</th><th>What it holds</th></tr>
+<tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
 <tr><td><code>[profile] flight-recorder</code></td><td><code>false</code> turns the flight recorder off in this program; <code>{ rate = 50, size = "8 MB" }</code> sets how many times a second it looks at the stacks (1 to 100, usually 20) and how much it keeps (1 MB to 64 MB, usually 2 MB).<details class="more"><summary>Read more</summary><ul><li>A program that never waits and starts no task has no recorder</li></ul></details></td></tr>
 <tr><td><code>[profile] monitor</code></td><td><code>false</code> builds the program without what answers <code>dovy monitor</code> and <code>dovy profile</code>, and without the flight recorder: it is 55 to 75 KB smaller, and those commands say that it does not answer</td></tr>
 <tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>

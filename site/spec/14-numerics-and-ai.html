@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -233,7 +233,7 @@ t[.., 0] = column         // assigning a slice</code></pre></div>
 <tr><td><code>Tensor&lt;T&gt;</code></td><td><code>tensor</code></td><td>N-dimensional arrays; 14.7</td></tr>
 </table></div>
 <ul>
-<li><code>BigInt</code> and <code>Decimal</code> are written in Dovy in the <code>math</code> package (<code>std/math/</code>).<details class="more"><summary>Read more</summary>
+<li><code>BigInt</code> and <code>Decimal</code> are written in Dovy in the <code>math</code> package (<code>src/std/math/</code>).<details class="more"><summary>Read more</summary>
 <ul><li><code>BigInt</code> has the arithmetic operators (with an <code>Int</code> on either side), ordering, <code>divRem</code> (rounding toward zero, as on <code>Int</code>), <code>pow</code>, <code>gcd</code>, <code>abs</code>, <code>toInt()</code> (null when it does not fit) and <code>BigInt.parse</code>.</li><li><code>Decimal</code> is <code>coefficient × 10^-scale</code>, kept without trailing zeros so that <code>1.50 == 1.5</code>. Sums, differences and products are exact. <code>/</code> keeps 34 significant digits, rounded half to even.<details class="more"><summary>Read more</summary>
 <p><code>Decimal.parse</code> reads exponents from -6144 to 6144. <code>divide(other, digits, rounding)</code>, <code>round(digits, rounding)</code> and <code>format(digits)</code> choose the precision.</p>
 </details></li><li>Status: done in every build. The number theory of the next point is done too, with Karatsuba multiplication and Knuth division. Not yet: <code>String.toDecimal</code> (use <code>Decimal.parse</code>), Toom-3, the number-theoretic transform and Newton division.</li></ul></details></li>
@@ -317,9 +317,9 @@ loss.backward()</code></pre></div>
 </details>
 <h2 id="147-native-tensors">14.7 Native tensors</h2>
 <p>A <code>Tensor&lt;T&gt;</code> is an array with any number of dimensions. It behaves like a value, and shares its memory until one copy changes.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
-import gpu.{Device}
-import gpu.tensor.{to}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ai.tensor.{Tensor, randn}
+import dovy.ai.gpu.{Device}
+import dovy.ai.gpu.tensor.{to}
 
 fun main(): Result&lt;Unit&gt; {
     let dev = Device.best()?
@@ -354,7 +354,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><code>RaggedTensor&lt;T&gt;</code> for rows of different lengths.</li>
 <li>Tensors can be shared between fibers.</li>
 </ul>
-<p>Not yet: GPUs, fusion, indexing with <code>[]</code>, element-wise comparisons and masks, BLAS for large products, and sharing memory with NumPy and PyTorch.</p>
+<p>Not yet: indexing with <code>[]</code>, element-wise comparisons and masks, BLAS for large products, and sharing memory with NumPy and PyTorch.</p>
 </details>
 <h2 id="148-shapes-in-types-research">14.8 Shapes in types *(research)*</h2>
 <p>With the sizes in the type, multiplying two matrices that do not fit would be a compile error. This is still research: today, sizes are checked when the operation runs.</p>

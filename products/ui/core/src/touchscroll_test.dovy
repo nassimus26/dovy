@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A finger on a phone: down, moves of one frame each, up, with the pan the
+// shells recognise beside them, as `TouchMapper` and UIKit give them.
+fun swipe(s: Screen, x: f32, y: f32, dx: f32, dy: f32, frames: Int = 10, rest: Duration = 0ms) {
+    s.dispatch(InputEvent.PointerDown(x, y))
+    for i in 1..frames {
+        s.advance(16ms)
+        let k = f32(i) / f32(frames)
+        let (px, py) = (dx * k, dy * k)
+        s.dispatch(InputEvent.PointerMove(x + px, y + py))
+        s.dispatch(InputEvent.Pan(x + px, y + py, px, py, if i == 1 then GesturePhase.Began else GesturePhase.Changed))
+    }
+    s.advance(rest)
+    s.dispatch(InputEvent.PointerUp(x + dx, y + dy))
+    s.dispatch(InputEvent.Pan(x + dx, y + dy, dx, dy, GesturePhase.Ended))
+}
+
+@View
+fun TouchRows(clicks: State<Int>) {
+    LazyColumn((0..<1000).toList(), key = { it }) { i ->
+        Button("row $i") { clicks.value = clicks.peek() + 1 }
+    }
+}
+
+fun phone(content: () -> Unit): Screen {
+    let s = render(width = 400, height = 800) { content() }
+    s.setDevice(Device(400, 800, pointer = PointerKind.Touch, hover = false))
+    return s
+}
+
+// A state the test reads from outside the window.
+fun kept<T: Eq>(v: T): State<T> = State<T>(v, Tracker(), { a, b -> a == b })
+
+fun startOf(s: Screen, label: String): f32 = boxOf(s.find(byLabel(label))).y
+
+test "a list follows the finger, and the button under it is not clicked" {
+    let clicks = kept(0)
+    let s = phone { TouchRows(clicks) }
+    let before = startOf(s, "row 9")
+    // Rested before it left: no fling.
+    swipe(s, 50, 600, 0, -300, rest = 200ms)
+    // The first move began the pan, as the system's slop does.
+    assert((startOf(s, "row 9") - (before - 270)).abs() < 1)
+    s.advance(500ms)
+    assert((startOf(s, "row 9") - (before - 270)).abs() < 1)
+    assert(clicks.peek() == 0)
+    assert(not s.window.moving)
+    // And back, no further than its start.
+    swipe(s, 50, 100, 0, 600, rest = 200ms)
+    assert(startOf(s, "row 0") == 0)
+}
+
+test "a finger lifted in motion leaves the list gliding, slower and slower, and a touch stops it" {
+    let clicks = kept(0)
+    let s = phone { TouchRows(clicks) }
+    let list = s.find(byRole(Role.List))
+    swipe(s, 50, 700, 0, -320)
+    assert(s.window.moving)
+    let a = pastOf(s, list)
+    s.advance(160ms)
+    let b = pastOf(s, list)
+    s.advance(160ms)
+    let c = pastOf(s, list)
+    assert(b - a > 100)
+    assert(c - b > 20 and c - b < b - a)
+    // The touch that stops it clicks nothing.
+    s.dispatch(InputEvent.PointerDown(50, 400))
+    s.dispatch(InputEvent.PointerUp(50, 400))
+    let d = pastOf(s, list)
+    s.advance(500ms)
+    assert(pastOf(s, list) == d)
+    assert(clicks.peek() == 0)
+    // The next one does.
+    s.dispatch(InputEvent.PointerDown(50, 400))
+    s.dispatch(InputEvent.PointerUp(50, 400))
+    assert(clicks.peek() == 1)
+    // Left alone, a fling ends by itself.
+    swipe(s, 50, 700, 0, -320)
+    s.advance(4s)
+    assert(not s.window.moving)
+}
+
+fun pastOf(s: Screen, q: Query): f32 = s.window.scrollSpan((q.first() ?? fail("nothing scrolls")).live()).0
+
+@View
+fun InnerAndOuter() {
+    Scroll(modifier = Modifier.id("outer")) {
+        Column {
+            Text("head")
+            Scroll(modifier = Modifier.id("inner") + Modifier.height(200.dp)) {
+                Column {
+                    Text("inside", modifier = Modifier.height(300.dp))
+                }
+            }
+            Text("tail", modifier = Modifier.height(900.dp))
+        }
+    }
+}
+
+test "an inner list at its end hands the finger over to the one around it" {
+    let s = phone { InnerAndOuter() }
+    let (inner, outer) = (s.find(byId("inner")), s.find(byId("outer")))
+    swipe(s, 10, 150, 0, -100, rest = 200ms)
+    assert((pastOf(s, inner) - 90).abs() < 0.1 and pastOf(s, outer) == 0)
+    swipe(s, 10, 150, 0, -100, rest = 200ms)
+    assert(pastOf(s, inner) == 100 and pastOf(s, outer) > 60)
+}
+
+@View
+fun Across(level: State<f64>, text: State<String>) {
+    Scroll {
+        Column {
+            Slider(level, label = "Volume", min = 0, max = 100, modifier = Modifier.width(300.dp))
+            TextField(text, label = "Name")
+            Text("long", modifier = Modifier.height(2000.dp))
+        }
+    }
+}
+
+test "a slider keeps the finger that goes along it, and a field scrolled from takes no focus" {
+    let level = kept(0.0)
+    let text = kept("")
+    let s = phone { Across(level, text) }
+    let b = boxOf(s.find(byLabel("Volume")))
+    swipe(s, 20, b.y + b.h / 2, 200, 4, rest = 200ms)
+    assert(level.peek() > 50)
+    assert(startOf(s, "Volume") == b.y)
+    let f = boxOf(s.find(byLabel("Name")))
+    swipe(s, 50, f.y + f.h / 2, 0, -20, rest = 200ms)
+    assert(startOf(s, "Name") < f.y)
+    assert(s.find(byLabel("Name")).first()?.focused == false)
+    s.tap(s.find(byLabel("Name")))
+    expect(s.find(byLabel("Name"))).toBeFocused()
+}

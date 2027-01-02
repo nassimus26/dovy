@@ -1,0 +1,190 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A loop that fills lists and gives number variables their next value
+// makes room once (chapter 27.4). The lists and the variables are the same
+// as with a loop that adds one by one, and what may fail still does so
+// after the elements before it.
+
+value Record(id: Int, score: Int)
+value Pair(record: Record, weight: f64)
+value Small(n: Int) {
+    init {
+        if n > 2 {
+            fail("$n is not small")
+        }
+    }
+}
+
+fun why<T>(body: () -> T): String {
+    match catchFailure(body) {
+        Ok(_)  -> return "no failure"
+        Err(f) -> return f.message
+    }
+}
+
+fun random(count: Int) {
+    var x = 1
+    var numbers: List<Int> = []
+    for _ in 0..<count {
+        x = x * 48271 % 2147483647
+        numbers.add(x % 1000)
+    }
+    print("$numbers $x")
+}
+
+fun records(count: Int) {
+    var x = 1
+    var rs: List<Record> = []
+    var ps: List<Pair> = []
+    var fs: List<f64> = []
+    for i in 0..<count {
+        x = x * 48271 % 2147483647
+        let half = f64(x % 100) / 2.0
+        rs.add(Record(i, x % 1000))
+        ps.add(Pair(Record(x % 7, i), half))
+        fs.add(f64(x % 2001 - 1000) / 1000.0)
+        x = x % 1000000
+    }
+    for r in rs {
+        print("${r.id} ${r.score}")
+    }
+    for p in ps {
+        print("${p.record.id} ${p.record.score} ${p.weight}")
+    }
+    print("$fs $x")
+}
+
+// With the end: once more than without, and no turn when it is below.
+fun withEnd(from: Int, to: Int): List<Int> {
+    var out: List<Int> = []
+    var half = 7.0
+    for i in from..to {
+        half = half / 2.0
+        out.add(i)
+    }
+    print(half)
+    return out
+}
+
+fun rows(m: Int) {
+    var prev = List<Int>()
+    var curr = List<Int>()
+    for j in 0..m {
+        prev.add(j)
+        curr.add(0)
+    }
+    print("$prev $curr")
+}
+
+// Over a list, which may be the one that grows.
+fun overList() {
+    var xs = [1, 2, 3]
+    var last = 0.5
+    for x in xs {
+        xs.add(x)
+        last *= 2.0
+    }
+    print("$xs $last")
+}
+
+// What may fail is added one by one, and the list has what came before.
+fun grows(): Int {
+    var x = 1
+    var xs: List<Int> = []
+    let why = why { ->
+        for _ in 0..<100 {
+            x = x * 1000
+            xs.add(x)
+        }
+    }
+    print("$why ${xs.count} ${xs[xs.count - 1]}")
+    return x
+}
+
+fun sumFails(xs: inout List<Int>) {
+    var sum = 9223372036854775800
+    for i in 0..<10 {
+        xs.add(sum)
+        sum += i
+    }
+}
+
+fun divides(by: Int): Int {
+    var xs: List<Int> = []
+    for i in 0..<3 {
+        xs.add(i / by)
+    }
+    return xs.count
+}
+
+fun checked(): Int {
+    var xs: List<Small> = []
+    for i in 0..<5 {
+        xs.add(Small(i))
+    }
+    return xs.count
+}
+
+// A variable that a lambda has, or an `inout` one, is not only the loop's.
+fun shared() {
+    var n = 0
+    let read = { -> n }
+    var xs: List<Int> = []
+    for i in 0..<3 {
+        n = i * 2
+        xs.add(read())
+    }
+    print("$xs $n")
+}
+
+fun through(n: inout Int) {
+    var xs: List<Int> = []
+    for i in 0..<3 {
+        n = i * 2
+        xs.add(i)
+    }
+    print("$xs $n")
+}
+
+// Another holder of the list keeps what it had.
+fun held() {
+    var xs = [1]
+    let kept = xs
+    var x = 2
+    for _ in 0..<3 {
+        x = x * 3 % 11
+        xs.add(x)
+    }
+    print("$xs $kept")
+}
+
+fun main() {
+    random(0)
+    random(5)
+    records(3)
+    print(withEnd(3, 6))
+    print(withEnd(5, 5))
+    print(withEnd(6, 5))
+    print(withEnd(9223372036854775805, 9223372036854775807))
+    print(withEnd(-9223372036854775807 - 1, -9223372036854775807))
+    rows(0)
+    rows(4)
+    rows(-1)
+    overList()
+    print(grows())
+    var xs: List<Int> = []
+    print(why { ->
+        var ys: List<Int> = []
+        sumFails(&ys)
+    })
+    print(why { -> divides(0) })
+    print(divides(2))
+    print(why(checked))
+    shared()
+    var n = 9
+    through(&n)
+    print(n)
+    held()
+    print(xs)
+}

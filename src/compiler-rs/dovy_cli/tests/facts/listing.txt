@@ -1,0 +1,53 @@
+$ dovy check listing.dovy --facts
+listing.dovy
+  head
+    13  proved   xs[0]                              1 <= xs.count (line 13)
+  bind
+    16  proved   other: Port                        port <= 65535 (line 15), 1 <= other (line 16), other <= port and port <= other or 1 <= other and other <= 9 (line 16)
+    17  proved   wire(port) + wire(other)           port <= 65535 (line 15), 1 <= other (line 17), port != other (line 16), other <= 65535 (line 17), other <= 0 or 10 <= other (line 16), wire(port) <= port (line 17), wire(other) == other (line 17)
+    17  proved   port: Port                         1 <= port (line 15), port <= 65535 (line 15)
+    17  proved   other: Port                        the call (line 35)
+  sort
+    24  proved   lo + (hi - lo) / 2                 0 <= lo (line 21), hi <= 10 (line 22), 0 <= hi (line 23), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
+    24  proved   hi - lo                            0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23)
+    25  proved   mid: Index                         0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24), mid == lo + (hi - lo) / 2 (line 24)
+    26  proved   mid + 1                            hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 <= hi (line 24), mid <= lo + (hi - lo) / 2 (line 24), at(mid) <= mid (line 25), target != at(mid) (line 25), mid < target (line 26)
+    29  proved   i * 3                              1 <= the start (line 28), the end <= 4 (line 28), the start <= i (line 28), i < the end (line 28)
+    29  proved   i * 3: Index                       1 <= the start (line 28), the end <= 4 (line 28), the start <= i (line 28), i < the end (line 28)
+    31  proved   xs: NonEmpty                       xs.count != 0 (line 31)
+  main
+    35  proved   80: Port                           known while compiling
+    38  checked  given: Low                         needs 1 <= it and it <= 65535 and it < 1024
+    39  proved   low: Port                          1 <= given (line 38), given <= 1023 (line 38), low == given (line 38)
+  between
+    46  proved   xs[from]                           0 <= from (line 43), from < to (line 43), to <= xs.count (line 43)
+    47  proved   to - from                          0 <= from (line 43), from < to (line 43)
+    47  proved   ensures result == to - from        known while compiling
+  spans
+    52  proved   between(xs, 1, 3)                  4 <= xs.count (line 51)
+    52  checked  between(xs, 1, 3) + between(xs...  needs between(xs, 1, 3) + between(xs, 0, n) <= 9223372036854775807; known: between(xs, 1, 3) == 2 (line 52), between(xs, 0, n) == n (line 52)
+    52  checked  between(xs, 0, n)                  needs 0 <= from and from < to and to <= xs.count; known: 1 <= n (line 51), 4 <= xs.count (line 51)
+  Window.first
+    62  proved   items[0]                           1 <= items.count (line 62)
+  Window.here
+    63  checked  items[at]                          needs an index of the list
+  moved
+    69  proved   s.lo: Port                         1 <= s.lo (line 68), s.hi <= 100 (line 68), s.lo < s.hi (line 68)
+    71  checked  s.hi: Port                         needs 1 <= it and it <= 65535; known: s.hi <= 100 (line 68), s.hi == a.hi (line 67)
+    73  checked  one + two                          needs -9223372036854775808 <= one + two and one + two <= 9223372036854775807; known: one == lowest(s.lo) (line 69), two == lowest(s.hi) (line 71)
+    73  checked  one + two + lowest(s.hi)           needs -9223372036854775808 <= one + two + lowest(s.hi) and one + two + lowest(s.hi) <= 9223372036854775807; known: one == lowest(s.lo) (line 69), two == lowest(s.hi) (line 71), lowest(s.hi) == s.hi (line 73)
+    73  checked  s.hi: Port                         needs 1 <= it and it <= 65535; known: s.hi == b.hi (line 72)
+1 file: 28 conditions, 20 proved, 8 checked
+$ dovy check listing.dovy --facts sort
+listing.dovy
+  sort
+    24  proved   lo + (hi - lo) / 2  0 <= lo (line 21), hi <= 10 (line 22), 0 <= hi (line 23), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24)
+    24  proved   hi - lo             0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23)
+    25  proved   mid: Index          0 <= lo (line 21), hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), (hi - lo) % 2 <= 1 (line 24), hi == lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 (line 24), mid == lo + (hi - lo) / 2 (line 24)
+    26  proved   mid + 1             hi <= 10 (line 22), lo < hi (line 23), 0 <= (hi - lo) % 2 (line 24), lo + 2 * ((hi - lo) / 2) + (hi - lo) % 2 <= hi (line 24), mid <= lo + (hi - lo) / 2 (line 24), at(mid) <= mid (line 25), target != at(mid) (line 25), mid < target (line 26)
+    29  proved   i * 3               1 <= the start (line 28), the end <= 4 (line 28), the start <= i (line 28), i < the end (line 28)
+    29  proved   i * 3: Index        1 <= the start (line 28), the end <= 4 (line 28), the start <= i (line 28), i < the end (line 28)
+    31  proved   xs: NonEmpty        xs.count != 0 (line 31)
+1 file: 7 conditions, 7 proved, 0 checked
+$ dovy check listing.dovy --facts nope
+no index, no arithmetic that can fail, no clause of a function, and no value of a type with a condition, in a function called `nope`

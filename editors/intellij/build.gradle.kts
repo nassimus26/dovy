@@ -1,5 +1,6 @@
 import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 
@@ -113,12 +114,8 @@ intellijPlatform {
 }
 
 tasks {
-    prepareSandbox {
-        from(textMateBundle) {
-            into(intellijPlatform.projectName.map { "$it/textmate/dovy" })
-        }
-    }
-    prepareTestSandbox {
+    // Every sandbox: the plugin's zip, the tests' and runIde's.
+    withType<PrepareSandboxTask>().configureEach {
         from(textMateBundle) {
             into(intellijPlatform.projectName.map { "$it/textmate/dovy" })
         }

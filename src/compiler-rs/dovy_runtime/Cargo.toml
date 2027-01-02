@@ -1,0 +1,36 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "dovy_runtime"
+version = "0.5.8"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "The runtime library linked into every Dovy program"
+
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false
+bench = false
+
+# A workspace of its own: the runtime is freestanding (no std) and aborts on
+# panic, which the compiler's workspace does not. The `dovy` tool builds it
+# for each target and embeds the result.
+[workspace]
+
+[features]
+# AWS-LC's primitives for the `crypto` and `tls` packages; the `dovy` tool
+# links this build, and `libcrypto`, only into programs that use them.
+crypto = []
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1
+lto = true
+debug = false

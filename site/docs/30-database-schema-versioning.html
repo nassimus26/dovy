@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -132,8 +132,8 @@
 </header>
 <h2 id="your-first-migration">Your first migration</h2>
 <p>A migration is one change to the schema. Describe a table as a type in <code>src/main.dovy</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import sql
-import sql.{Crud}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import dovy.sql
+import dovy.sql.{Crud}
 
 @Table("todos")
 value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false)
@@ -162,8 +162,8 @@ table todos (id, title, done)</div></div>
 </details>
 <h2 id="changing-a-table">Changing a table</h2>
 <p>Never edit a migration that has been applied: add a new one. Add a field to the type, here <code>due</code>, and run <code>dovy db diff</code> again:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import sql
-import sql.{Crud}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shop/src/main.dovy</em></div><pre><code class="dovy">import dovy.sql
+import dovy.sql.{Crud}
 
 @Table("todos")
 value Todo(@Id(generated = true) pub id: Int, pub title: String, pub done: Bool = false, pub due: String? = null)
@@ -201,8 +201,8 @@ dovy db status --url postgresql://ada@localhost/shop</code></pre></div>
 </table></div>
 <h2 id="when-your-program-starts">When your program starts</h2>
 <p>Your program can apply the migrations itself. If several copies start together, one applies them and the others wait:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import sqlite
-import migrate.{Mode, schema}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.sqlite
+import dovy.migrate.{Mode, schema}
 
 fun main(): Result&lt;Unit&gt; {
     let db = sqlite.open("shop.db")?

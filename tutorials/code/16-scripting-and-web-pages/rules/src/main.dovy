@@ -3,7 +3,7 @@
 // From the tutorial "Scripting and web pages" (tutorials/16-scripting-and-web-pages.md), licensed like the documentation (LICENSE-DOCS).
 
 // file: rules/src/main.dovy
-import script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, HostCall}
+import dovy.script.{ScriptHost, ScriptApi, ScriptValue, Allow, Limits, HostCall}
 
 // What the shop lets its scripts see and call.
 fun ordersOf(call: HostCall): Result<ScriptValue, String> {

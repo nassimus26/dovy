@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function with a loop that the program runs once, given numbers alone,
+// keeps a call of its own in a release build (chapter 27.4): what it gives,
+// and a failure in it, are the same as when it is written in its caller.
+
+value State(x: f64, y: f64, v: Simd<f64, 4>) {
+    pub fun energy(): f64 = x * x + y * y + v.sum()
+}
+
+fun turn(start: State, steps: Int): State {
+    var s = start
+    let half: Simd<f64, 4> = Simd.splat(0.5)
+    for i in 0..<steps {
+        s = State(s.x + s.y * 0.25, s.y - s.x * 0.25, s.v * half + half)
+    }
+    return s
+}
+
+fun countdown(from: Int): Int {
+    var n = from
+    var turns = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        turns += 1
+    }
+    return turns
+}
+
+// Runs once too, and so does what it alone calls.
+fun outer(n: Int): f64 {
+    var total = 0.0
+    for i in 1..n {
+        total += 1.0 / f64(i)
+    }
+    return total + inner(n)
+}
+
+fun inner(n: Int): f64 {
+    var total = 0.0
+    for i in 1..n {
+        total -= 1.0 / f64(i * i)
+    }
+    return total
+}
+
+fun fails(n: Int): Int {
+    var product = 1
+    for i in 1..n {
+        product *= i
+    }
+    return product
+}
+
+fun main() {
+    let start = State(1.0, 2.0, Simd.of([1.0, 2.0, 3.0, 4.0]))
+    print(start.energy())
+    print(turn(start, 8).energy())
+    print(countdown(27))
+    print(outer(4))
+    match catchFailure({ -> fails(30) }) {
+        Ok(n)  -> print(n)
+        Err(f) -> print(f.message)
+    }
+}

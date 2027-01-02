@@ -1,0 +1,642 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The catalog: every database object (a table, a key-value bucket, and
+// later a document collection, a vector index...) with the data model
+// that owns it. Entries are versioned keys like any other, so creating,
+// altering and dropping objects is transactional: a schema change
+// commits or rolls back with the data changes around it, and a snapshot
+// sees the catalog as it was at its time.
+//
+// A data model plugs in through `DataModel`: the catalog names it in each
+// entry and asks it to remove an object's data on drop. Models are
+// ordinary packages, so a program links only those it imports.
+
+pub trait DataModel {
+    // The name stored in catalog entries.
+    get model: String
+
+    // Remove every key of the object `physical`.
+    fun dropData(kv: any Kv, physical: String): Result<Unit, DbError>
+
+    // The prefixes of the keys the object `physical` writes, so that an
+    // encrypted object's values are sealed; empty when the model cannot
+    // encrypt its objects.
+    fun dataPrefixes(physical: String): List<String> {
+        return []
+    }
+}
+
+// One catalog entry: the object's name, its model, the name its keys are
+// stored under (which changes when a table is converted), and the
+// model's own definition.
+pub value CatalogEntry(pub name: String, pub model: String, pub physical: String, pub definition: Bytes, pub encrypted: Bool = false)
+
+internal const CATALOG: String = "S/catalog/"
+
+// Who owns the object `<name>` and who may use it is the entry
+// `rights:<name>` (products/db/docs/user-rights.md), which goes with the object.
+pub const RIGHTS_ENTRY: String = "rights:"
+
+// The definition the catalog holds under `name`, as the store has it now.
+pub fun definitionIn(kv: any Kv, name: String): Result<Bytes?, DbError> {
+    let raw = kv.kvGet(entryKey(name))? ?? return Ok(null)
+    return Ok(decodeEntry(raw).definition)
+}
+
+internal fun entryKey(name: String): Bytes = "$CATALOG$name".bytes()
+
+lazy let catalogKeys: Bytes = CATALOG.bytes()
+
+// Whether `key` is one of the catalog's.
+pub fun inCatalog(key: Bytes): Bool = key.count >= catalogKeys.count and key[0] == u8(83) and compareBytes(key.slice(0, catalogKeys.count), catalogKeys) == 0
+
+// What the catalog holds under a name: null for nothing.
+internal value HeldEntry(internal entry: CatalogEntry?)
+
+// The catalog as it is committed, held in memory, so that a statement
+// does not ask the engine for the same entries again. `version` is the
+// newest visible commit that changed the catalog; the engine's fiber
+// tells it before it answers anyone who may know of that commit, and what
+// was held for another version is dropped (products/db/docs/statement-cost.md).
+pub shared class CatalogCache() {
+    var version = -1
+    var entries = Map<String, HeldEntry>()
+    var all: List<CatalogEntry>? = null
+
+    // The catalog changed at commit `at`; -1 while what was committed is
+    // in doubt, when nothing is held.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
+    pub fun changed(at: Int) {
+        if at != version {
+            version = at
+            entries = Map()
+            all = null
+        }
+    }
+
+    pub get at: Int = version
+
+    // The catalog as it is held now, null while nothing is.
+    @NoSuspend
+    @NoAlloc
+    @NoFail
+    pub fun view(): CatalogView? {
+        let at = version
+        return if at < 0 { null } else { CatalogView(self, at) }
+    }
+
+    @NoSuspend
+    @NoAlloc
+    internal fun entry(at: Int, name: String): HeldEntry? = if at == version { entries[name] } else { null }
+
+    @NoSuspend
+    @NoAlloc
+    @NoFail
+    internal fun list(at: Int): List<CatalogEntry>? = if at == version { all } else { null }
+
+    // What a read found. One that was overtaken by a change is not kept:
+    // the change was told before the read could see it.
+    internal fun keep(at: Int, name: String, e: CatalogEntry?) {
+        if at != version {
+            return
+        }
+        // Names that do not exist are held too, but not without end.
+        if entries.count >= HELD_ENTRIES {
+            entries = Map()
+        }
+        entries[name] = HeldEntry(e)
+    }
+
+    internal fun keepAll(at: Int, list: List<CatalogEntry>) {
+        if at == version {
+            all = list
+        }
+    }
+}
+
+internal const HELD_ENTRIES: Int = 65536
+
+// The held catalog as one transaction may use it: that of `version`.
+pub value CatalogView(internal cache: CatalogCache, internal version: Int) {
+    // Which commit's catalog this is: what was worked out from it holds
+    // while this stays the same.
+    pub get at: Int = version
+}
+
+internal fun encodeEntry(e: CatalogEntry): Bytes {
+    let out = ByteBuffer()
+    // A release before 0.6.0 would misread the definition of a table that
+    // is spread or kept by its key: to it, this is no table.
+    let model = if e.model == "table" and isNewer(e.definition) { NEWER_TABLE } else { e.model }
+    for s in [e.name, model, e.physical] {
+        let b = s.bytes()
+        putVarint(out, b.count)
+        out.addBytes(b)
+    }
+    putVarint(out, e.definition.count)
+    out.addBytes(e.definition)
+    if e.encrypted {
+        out.add(u8(1))
+    }
+    return out.toBytes()
+}
+
+const NEWER_TABLE = "table of 0.6"
+
+fun isNewer(definition: Bytes): Bool {
+    let shape = decodeColumns(definition)
+    return shape.spread > 1 or shape.key >= 0
+}
+
+internal fun decodeEntry(b: Bytes): CatalogEntry {
+    let r = Reader(b)
+    let name = r.take(r.varint()).decodeUtf8() ?? ""
+    let model = r.take(r.varint()).decodeUtf8() ?? ""
+    let physical = r.take(r.varint()).decodeUtf8() ?? ""
+    let definition = r.take(r.varint())
+    let encrypted = r.left > 0 and r.fixed(1) == 1
+    return CatalogEntry(name, if model == NEWER_TABLE { "table" } else { model }, physical, definition, encrypted)
+}
+
+internal fun schemaError(detail: String, state: String): DbError =
+    DbError(DbErrorKind.Schema, detail, state)
+
+// The relational model: row and column tables.
+pub shared class Tables() : DataModel {
+    pub get model: String = "table"
+
+    pub override fun dataPrefixes(physical: String): List<String> = ["R/$physical/", "C/$physical/"]
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        for prefix in ["R/$physical/", "C/$physical/"] {
+            let low = prefix.bytes()
+            for (k, _) in kv.kvScan(low, after(low))? {
+                kv.kvDelete(k)?
+            }
+        }
+        return Ok(Unit)
+    }
+}
+
+internal fun encodeColumns(columns: List<Column>, storage: Storage, expiry: Expiry? = null, spread: Int = 1, key: Int = -1): Bytes {
+    let out = ByteBuffer()
+    out.add(u8(if storage == Storage.Rows { 0 } else { 1 }))
+    putVarint(out, columns.count)
+    for c in columns {
+        let b = c.name.bytes()
+        putVarint(out, b.count)
+        out.addBytes(b)
+        let sealing = match c.sealing {
+            Sealing.Plain -> 0
+            Sealing.Randomized -> 16
+            Sealing.Deterministic -> 32
+        }
+        out.add(u8(sealing + match c.type {
+            ColumnType.Integer -> 0
+            ColumnType.Float -> 1
+            ColumnType.Text -> 2
+            ColumnType.Boolean -> 3
+        }))
+    }
+    // The values of columns added later in the rows written before them.
+    var late = 0
+    for c in columns {
+        if not c.missing.isNull {
+            late += 1
+        }
+    }
+    if late > 0 {
+        out.add(u8(3))
+        putVarint(out, late)
+        for (i, c) in columns.indexed() {
+            if not c.missing.isNull {
+                putVarint(out, i)
+                putDatum(out, c.missing)
+            }
+        }
+    }
+    // For a table whose growing keys are spread.
+    if spread > 1 {
+        out.add(u8(4))
+        putVarint(out, spread)
+    }
+    // For a table whose rows are kept by key.
+    if key >= 0 {
+        out.add(u8(5))
+        putVarint(out, key)
+    }
+    // Last, for a table whose rows expire.
+    match expiry {
+        null -> {}
+        Expiry.After(nanos) -> {
+            out.add(u8(1))
+            putFixed(out, nanos, 8)
+        }
+        Expiry.At(column) -> {
+            out.add(u8(2))
+            putFixed(out, column, 8)
+        }
+    }
+    return out.toBytes()
+}
+
+// What a table is made of, as its catalog entry says.
+internal value TableShape(internal columns: List<Column>, internal storage: Storage, internal expiry: Expiry?, internal spread: Int, internal key: Int)
+
+internal fun decodeColumns(b: Bytes): TableShape {
+    let r = Reader(b)
+    let storage = if r.fixed(1) == 0 { Storage.Rows } else { Storage.Columns }
+    var columns = List<Column>()
+    for _ in 0..<r.varint() {
+        let name = r.take(r.varint()).decodeUtf8() ?? ""
+        let tag = r.fixed(1)
+        let type = match tag % 16 {
+            0 -> ColumnType.Integer
+            1 -> ColumnType.Float
+            2 -> ColumnType.Text
+            else -> ColumnType.Boolean
+        }
+        let sealing = if tag >= 32 { Sealing.Deterministic } else if tag >= 16 { Sealing.Randomized } else { Sealing.Plain }
+        columns.add(Column(name, type, sealing))
+    }
+    var spread = 1
+    var key = -1
+    while r.left > 0 {
+        let how = r.fixed(1)
+        if how == 3 {
+            for _ in 0..<r.varint() {
+                let i = r.varint()
+                columns[i] = columns[i].copy(missing = readDatum(r))
+            }
+        } else if how == 4 {
+            spread = r.varint()
+        } else if how == 5 {
+            key = r.varint()
+        } else {
+            let n = r.fixed(8)
+            return TableShape(columns, storage, if how == 1 { Expiry.After(n) } else { Expiry.At(n) }, spread, key)
+        }
+    }
+    return TableShape(columns, storage, null, spread, key)
+}
+
+// The catalog of one database, with the models it knows.
+// One per program or per fiber: it holds the models, which need not be
+// shareable.
+pub class Catalog(internal models: List<any DataModel> = [Tables(), Buckets()]) {
+    internal fun modelNamed(name: String): (any DataModel)? {
+        for m in models {
+            if m.model == name {
+                return m
+            }
+        }
+        return null
+    }
+
+    // The entry for `name`, as `kv` sees it.
+    pub fun find(kv: any Kv, name: String): Result<CatalogEntry?, DbError> {
+        let view = kv.kvCatalog()
+        if view != null {
+            let held = view.cache.entry(view.version, name)
+            if held != null {
+                return Ok(held.entry)
+            }
+        }
+        let raw = kv.kvGet(entryKey(name))?
+        let e = if raw == null { null } else { decodeEntry(raw) }
+        if view != null {
+            view.cache.keep(view.version, name, e)
+        }
+        return Ok(e)
+    }
+
+    // Every object, by name.
+    pub fun list(kv: any Kv): Result<List<CatalogEntry>, DbError> {
+        let view = kv.kvCatalog()
+        if view != null {
+            let held = view.cache.list(view.version)
+            if held != null {
+                return Ok(held)
+            }
+        }
+        var out = List<CatalogEntry>()
+        let low = CATALOG.bytes()
+        for (_, v) in kv.kvScan(low, after(low))? {
+            out.add(decodeEntry(v))
+        }
+        if view != null {
+            view.cache.keepAll(view.version, out)
+        }
+        return Ok(out)
+    }
+
+    // Add an object of `model`; fails with 42P07 when the name is taken.
+    // With `encrypted`, the object gets a data key of its own and its
+    // values are sealed with it (products/db/docs/security.md).
+    pub fun create(kv: any Kv, name: String, model: String, definition: Bytes, encrypted: Bool = false, physical: String = name): Result<CatalogEntry, DbError> {
+        let m = modelNamed(model) ?? return Err(schemaError("no data model `$model` is linked into this program", "42704"))
+        if find(kv, name)? != null {
+            return Err(schemaError("`$name` already exists", "42P07"))
+        }
+        let e = CatalogEntry(name, model, physical, definition, encrypted)
+        if encrypted {
+            createKeys(kv, m, physical)?
+        }
+        kv.kvPut(entryKey(name), encodeEntry(e))?
+        return Ok(e)
+    }
+
+    // Replace what the model of `name` keeps as its definition (settings, a
+    // graph's types); the object's data stays as it is. Fails with 42P01
+    // when there is none.
+    pub fun redefine(kv: any Kv, name: String, definition: Bytes): Result<CatalogEntry, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("`$name` does not exist", "42P01"))
+        let next = CatalogEntry(e.name, e.model, e.physical, definition, e.encrypted)
+        kv.kvPut(entryKey(name), encodeEntry(next))?
+        return Ok(next)
+    }
+
+    internal fun createKeys(kv: any Kv, m: any DataModel, physical: String): Result<Unit, DbError> {
+        let prefixes = m.dataPrefixes(physical)
+        if prefixes.isEmpty {
+            return Err(schemaError("the `${m.model}` model cannot encrypt its objects yet", "0A000"))
+        }
+        for p in prefixes {
+            createObjectKey(kv, p)?
+        }
+        return Ok(Unit)
+    }
+
+    // Remove the object `name` and its data; fails with 42P01 when there
+    // is none.
+    pub fun drop(kv: any Kv, name: String): Result<Unit, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("`$name` does not exist", "42P01"))
+        let m = modelNamed(e.model) ?? return Err(schemaError("no data model `${e.model}` is linked into this program", "42704"))
+        m.dropData(kv, e.physical)?
+        for p in m.dataPrefixes(e.physical) {
+            if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
+                dropObjectKey(kv, p)?
+            }
+        }
+        dropFieldKeys(kv, e.physical)?
+        var marked = m.dataPrefixes(e.physical)
+        if e.model == "index" {
+            marked.add("I/${e.physical}/")
+        } else if e.model == "constraints" {
+            marked.add("U/${e.physical}/")
+        }
+        for p in marked {
+            let mark = "$EXPIRING_SPACE$p".bytes()
+            if kv.kvGet(mark)? != null {
+                kv.kvDelete(mark)?
+            }
+        }
+        kv.kvDelete(entryKey(name))?
+        // Another object of the same name must not inherit its rights.
+        if find(kv, "$RIGHTS_ENTRY$name")? != null {
+            kv.kvDelete(entryKey("$RIGHTS_ENTRY$name"))?
+        }
+        return Ok(Unit)
+    }
+
+    // Remove the entry `name` alone: one that no model keeps data for.
+    pub fun forget(kv: any Kv, name: String): Result<Unit, DbError> = kv.kvDelete(entryKey(name))
+
+    // `create table`. With `spread` above 1, the rows are kept in that many
+    // parts by turns, and their keys by a checksum of their values: in a
+    // cluster, keys that grow then reach several ranges at once
+    // (`Table.spread`). `key` is the column whose value is a row's id
+    // (`Table.key`): the caller keeps it unique and never null.
+    pub fun createTable(kv: any Kv, name: String, columns: List<Column>, storage: Storage = Storage.Rows, encrypted: Bool = false, expiry: Expiry? = null, physical: String = name, spread: Int = 1, key: Int = -1): Result<Table, DbError> {
+        checkExpiry(columns, storage, expiry)?
+        if spread < 1 or spread > MAX_SPREAD {
+            return Err(schemaError("a table is spread over 1 to $MAX_SPREAD parts, not $spread", "22023"))
+        }
+        if spread > 1 and storage != Storage.Rows {
+            return Err(schemaError("only the rows of a row table can be spread", "0A000"))
+        }
+        if key >= 0 and (spread > 1 or storage != Storage.Rows or columns[key].type != ColumnType.Integer or columns[key].sealing != Sealing.Plain) {
+            return Err(schemaError("the rows of `$name` cannot be kept by this column", "0A000"))
+        }
+        _ = create(kv, name, "table", encodeColumns(columns, storage, expiry, spread, key), encrypted, physical)?
+        for c in columns {
+            if c.sealing != Sealing.Plain {
+                createObjectKey(kv, fieldKeyName(physical, c.name))?
+            }
+        }
+        if expiry != null {
+            noteExpiring(kv, physical)?
+        }
+        return Ok(Table(physical, columns, storage, expiry, spread, key))
+    }
+
+    fun checkExpiry(columns: List<Column>, storage: Storage, expiry: Expiry?): Result<Unit, DbError> {
+        let e = expiry ?? return Ok(Unit)
+        if storage != Storage.Rows {
+            return Err(schemaError("only the rows of a row table can expire", "0A000"))
+        }
+        match e {
+            Expiry.After(nanos) -> if nanos <= 0 {
+                return Err(schemaError("rows cannot expire before they are written", "22023"))
+            }
+            Expiry.At(column) -> if column < 0 or column >= columns.count {
+                return Err(schemaError("no such column to expire rows at", "42703"))
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The keys of `physical` may expire: where a cluster looks for those
+    // it can remove. A row's index entries and unique keys are under the
+    // table's and the indexes' own prefixes.
+    fun noteExpiring(kv: any Kv, physical: String): Result<Unit, DbError> = markExpiring(kv, "R/$physical/")
+
+    // `alter table ... set (expire_after = ...)`: how the rows written
+    // from now on expire; null for never.
+    pub fun setExpiry(kv: any Kv, name: String, expiry: Expiry?): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        if e.model != "table" {
+            return Err(schemaError("`$name` is not a table", "42809"))
+        }
+        let shape = decodeColumns(e.definition)
+        checkExpiry(shape.columns, shape.storage, expiry)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(shape.columns, shape.storage, expiry, shape.spread, shape.key), e.encrypted)))?
+        if expiry != null {
+            noteExpiring(kv, e.physical)?
+        }
+        return table(kv, name)
+    }
+
+    // `alter table ... add column`: `added` after the table's columns. The
+    // rows already there are not rewritten: they read each new column's
+    // `missing`. Fails with 42701 when the table has a column of that name.
+    pub fun addColumns(kv: any Kv, name: String, added: List<Column>): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        if e.model != "table" {
+            return Err(schemaError("`$name` is not a table", "42809"))
+        }
+        let shape = decodeColumns(e.definition)
+        var columns = shape.columns
+        for c in added {
+            if columns.any({ it.name == c.name }) {
+                return Err(schemaError("column \"${c.name}\" of relation \"$name\" already exists", "42701"))
+            }
+            if c.sealing != Sealing.Plain {
+                if not c.missing.isNull {
+                    return Err(schemaError("the value the older rows have in the encrypted column `${c.name}` must be written to each of them", "0A000"))
+                }
+                createObjectKey(kv, fieldKeyName(e.physical, c.name))?
+            }
+            columns.add(c)
+        }
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(columns, shape.storage, shape.expiry, shape.spread, shape.key), e.encrypted)))?
+        return table(kv, name)
+    }
+
+    // The table `name`, ready for use: its row ids recovered.
+    pub fun table(kv: any Kv, name: String): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        if e.model != "table" {
+            return Err(schemaError("`$name` is not a table", "42809"))
+        }
+        let shape = decodeColumns(e.definition)
+        let t = Table(e.physical, shape.columns, shape.storage, shape.expiry, shape.spread, shape.key)
+        t.recover(kv)?
+        return Ok(t)
+    }
+
+    // `alter table ... drop column` and `alter column ... type`: the rows
+    // rewritten with `columns` in this transaction, each as `change` makes
+    // it, under new keys, so that a transaction that began before still
+    // reads the old ones. Row ids stay, and with them the entries of the
+    // indexes on other columns; the caller sees to the rest. `key` is
+    // where the column the rows are kept by is among `columns`, -1 for
+    // none: the ids of the rows after them are then given in turn.
+    pub fun reshape(kv: any Kv, name: String, columns: List<Column>, expiry: Expiry?, key: Int, change: (List<Datum>) -> Result<List<Datum>, DbError>): Result<Table, DbError> {
+        let t = table(kv, name)?
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        checkExpiry(columns, t.storage, expiry)?
+        let physical = "$name~${__wallNanos()}"
+        if e.encrypted {
+            createKeys(kv, Tables(), physical)?
+        }
+        for c in columns {
+            if c.sealing != Sealing.Plain {
+                copyObjectKey(kv, fieldKeyName(e.physical, c.name), fieldKeyName(physical, c.name))?
+            }
+        }
+        if t.mayExpire(kv)? {
+            noteExpiring(kv, physical)?
+        }
+        let made = t.reshape(kv, physical, columns, expiry, key, change)?
+        for p in Tables().dataPrefixes(e.physical) {
+            if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
+                dropObjectKey(kv, p)?
+            }
+            let mark = "$EXPIRING_SPACE$p".bytes()
+            if kv.kvGet(mark)? != null {
+                kv.kvDelete(mark)?
+            }
+        }
+        dropFieldKeys(kv, e.physical)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(columns, t.storage, expiry, t.spread, key), e.encrypted)))?
+        return Ok(made)
+    }
+
+    // The rows of `name` are no longer kept by its key, which is no longer
+    // unique: they stay where they are, and new ones get ids after theirs.
+    pub fun releaseKey(kv: any Kv, name: String): Result<Table, DbError> {
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        let shape = decodeColumns(e.definition)
+        if Table(e.physical, shape.columns, shape.storage).crowdedAbove(kv)? {
+            return Err(crowded(name))
+        }
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", e.physical, encodeColumns(shape.columns, shape.storage, shape.expiry, shape.spread), e.encrypted)))?
+        return table(kv, name)
+    }
+
+    // `alter table ... set storage = rows | columns`: the rows rewritten
+    // in the other kind in this transaction, the old keys removed, and
+    // the entry pointed at the new ones.
+    pub fun setStorage(kv: any Kv, name: String, storage: Storage): Result<Table, DbError> {
+        let t = table(kv, name)?
+        if t.storage == storage {
+            return Ok(t)
+        }
+        if t.expiry != null {
+            return Err(schemaError("the rows of `$name` expire: only a row table's can", "0A000"))
+        }
+        if t.spread > 1 {
+            return Err(schemaError("the rows of `$name` are spread: only a row table's can be", "0A000"))
+        }
+        let e = find(kv, name)? ?? return Err(schemaError("table `$name` does not exist", "42P01"))
+        let physical = "$name~${__wallNanos()}"
+        if e.encrypted {
+            createKeys(kv, Tables(), physical)?
+        }
+        // Column keys move with the rows.
+        for c in t.columns {
+            if c.sealing != Sealing.Plain {
+                copyObjectKey(kv, fieldKeyName(e.physical, c.name), fieldKeyName(physical, c.name))?
+            }
+        }
+        let converted = t.convert(kv, physical, storage)?
+        for p in Tables().dataPrefixes(e.physical) {
+            if kv.kvGet("$KEY_SPACE$p".bytes())? != null {
+                dropObjectKey(kv, p)?
+            }
+        }
+        dropFieldKeys(kv, e.physical)?
+        kv.kvPut(entryKey(name), encodeEntry(CatalogEntry(name, "table", physical, encodeColumns(t.columns, storage), e.encrypted)))?
+        return Ok(converted)
+    }
+}
+
+// A second model, to show the interface: named key-value buckets.
+pub shared class Buckets() : DataModel {
+    pub get model: String = "bucket"
+
+    pub override fun dataPrefixes(physical: String): List<String> = ["K/$physical/"]
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> {
+        let low = "K/$physical/".bytes()
+        for (k, _) in kv.kvScan(low, after(low))? {
+            kv.kvDelete(k)?
+        }
+        return Ok(Unit)
+    }
+}
+
+// A bucket's keys, under `K/<name>/`.
+pub value Bucket(pub name: String) {
+    internal fun key(k: String): Bytes = "K/$name/$k".bytes()
+
+    pub fun get(kv: any Kv, k: String): Result<Bytes?, DbError> = kv.kvGet(key(k))
+
+    // Keep `v` under `k`, for `ttl` when given: then it is gone for every
+    // reader, and nothing needs to remove it.
+    pub fun put(kv: any Kv, k: String, v: Bytes, ttl: Duration? = null): Result<Unit, DbError> {
+        if ttl != null {
+            return kv.kvPut(key(k), withExpiry(v, later(__wallNanos(), ttl.nanos)))
+        }
+        // Bytes that look like a time of expiry are not one.
+        return kv.kvPut(key(k), if expiryOf(v) == 0 { v } else { withExpiry(v, NEVER) })
+    }
+
+    pub fun delete(kv: any Kv, k: String): Result<Unit, DbError> = kv.kvDelete(key(k))
+
+    pub fun count(kv: any Kv): Result<Int, DbError> {
+        let low = "K/$name/".bytes()
+        let all = kv.kvScan(low, after(low))?
+        return Ok(all.count)
+    }
+}
+
+pub fun createBucket(catalog: Catalog, kv: any Kv, name: String): Result<Bucket, DbError> {
+    _ = catalog.create(kv, name, "bucket", Bytes.empty())?
+    markExpiring(kv, "K/$name/")?
+    return Ok(Bucket(name))
+}

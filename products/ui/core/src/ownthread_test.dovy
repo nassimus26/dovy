@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A window's drawing fiber is cancelled while it waits, as the window
+// closes: its thread is given back, and the next window's fiber may take it.
+test "a fiber cancelled on its own thread gives it back" {
+    let taken: Channel<Int> = Channel(1)
+    var seen: Set<Int> = []
+    for _ in 0..<40 {
+        let tasks = TaskScope()
+        tasks.spawn {
+            use own = OwnThread()
+            taken.send(takenThread())
+            sleep(60s)
+        }
+        let thread = taken.receive() ?? 0
+        assert(thread != 0)
+        seen.add(thread)
+        tasks.close()
+    }
+    // One that is not given back is never taken again.
+    assert(seen.count < 40)
+}
+
+shared class Times {
+    var n: Int = 0
+
+    fun more() {
+        n += 1
+    }
+}
+
+// A program with its own loop gives its thread back between two turns of it,
+// and may go on on another one: the scrolls are read there.
+test "scrolls are read on the thread the window's fiber has now" {
+    let w = render {
+        LazyColumn((0..<1000).toList(), key = { it }, modifier = Modifier.fill()) { i -> Text("post $i") }
+    }.window
+    let other: Channel<Int> = Channel(1)
+    let read = Times()
+    let tasks = TaskScope()
+    tasks.spawn {
+        use own = OwnThread()
+        other.send(takenThread())
+        sleep(60s)
+    }
+    let second = other.receive() ?? 0
+    let busy = BusyFrames()
+    // A turn of the program's loop: a handler runs, and the window draws.
+    let turn = { ->
+        let before = read.n
+        busy.keep(w, w.displayList(), scrolls = true)
+        busy.lend(1, 16ms, { tasks, stage ->
+            tasks.spawn {
+                while stage.awaitMotion() {
+                    let t = stage.takeTurn(__monotonicNanos(), 1000000)
+                    if t != null {
+                        stage.drew(t, false)
+                    }
+                    sleep(2ms)
+                }
+            }
+        }, { tasks, stage, thread ->
+            tasks.spawn { readWhileBusy(stage, thread) { read.more() } }
+        })
+        sleep(100ms)
+        busy.takeBack(w)
+        read.n > before
+    }
+    let first = OwnThread()
+    assert(takenThread() != second)
+    assert(turn())
+    first.close()
+    assert(joinThread(second) and takenThread() == second)
+    assert(turn() and turn())
+    busy.close()
+    tasks.close()
+}

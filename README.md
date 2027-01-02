@@ -24,7 +24,7 @@ Dovy is a statically typed, compiled language for code that has to be quick to w
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/mknassim)
 
-> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-eleven-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
+> Throughout this page, ✅ means it works today, 🔄 that it is being finished, and 🎯 that it is planned. Measured results are in [Measured](#measured-the-same-programs-in-twelve-languages) and in full in [bench/README.md](bench/README.md); the [performance targets](#performance-targets) are the bar every release must meet.
 >
 > **Licence:** the compiler and tools are MIT or Apache 2.0; the specification and documentation are CC BY-NC-ND 4.0 ([details](#licence)).
 
@@ -122,8 +122,8 @@ The bet is that **automatic, verified migration** is what lets a new language re
 A complete web service: configuration, storage, an HTTP API, events, a scheduled job, logging and metrics, in one file. Words starting with `@` are annotations: the compiler reads them and generates the code they describe at build time, so nothing is looked up by reflection at run time.
 
 ```kotlin dovy
-import log
-import time.{Duration, Instant}
+import dovy.observe.log
+import dovy.time.{Duration, Instant}
 
 @Derive(Config)                                  // filled from config file, env vars and flags
 value AppConfig(port: Int = 8080, @Name("database_url") db: String, keepDone: Duration = 30d)
@@ -188,16 +188,47 @@ fun main(): Result<Unit> {
 - **The dependency graph**, the routes, the event handlers and the schedule are resolved by the compiler. Nothing is discovered at run time.
 - **Logs** are structured, with their fields kept as data; `@Timed` adds a latency histogram, served with the other metrics at `/metrics`.
 - **The OpenAPI document** is generated from the same declarations.
-- **REST with JSON is the default**; the same components can also be served as gRPC (from `import proto`) and GraphQL (schema derived from the types), see [24.5](spec/24-conveniences.md#what-a-service-speaks).
+- **REST with JSON is the default**; the same components can also be served as gRPC (from `import dovy.format.proto`) and GraphQL (schema derived from the types), see [24.5](spec/24-conveniences.md#what-a-service-speaks).
 
 The result is one executable that starts in milliseconds, or, with one line in `dovy.toml`, an executable plus libraries loaded only when first used.
 
 ## Architecture
 
-- **Compiler** ✅, written twice: in Dovy itself under [`compiler/`](compiler/), which compiles itself to a fixed point and passes the whole conformance suite, and in Rust under [`crates/`](crates/), where it started: a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), Cranelift for quick dev builds and LLVM for optimized release builds ✅, and MLIR for tensors and GPU kernels 🔄, all behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
+- **Compiler** ✅, written twice: in Dovy itself under [`src/compiler/`](src/compiler/), which compiles itself to a fixed point and passes the whole conformance suite, and in Rust under [`src/compiler-rs/`](src/compiler-rs/), where it started: a lossless parser (`dovy_syntax`), name resolution and a bidirectional type checker with exhaustiveness and shareability checks (`dovy_hir`), a mid-level IR where reference counting is inserted and then optimized away (`dovy_mir`), Cranelift for quick dev builds and LLVM for optimized release builds ✅, and MLIR for tensors and GPU kernels 🔄, all behind one backend interface ([21.8](spec/21-implementation.md#218-three-backends-one-behaviour)).
 - **Runtime** ✅, a small library linked into each binary, not a virtual machine (`dovy_runtime`): the allocator, reference counts, a per-fiber cycle collector, fibers on a multi-threaded scheduler, channels, timers and blocking I/O on I/O threads. Work stealing and guaranteed preemption ✅; `io_uring`, `kqueue` and IOCP networking ([11.1](spec/11-concurrency.md#111-fibers)).
 - **Memory model** ✅: values are copied (copy-on-write for collections), objects are reference counted, and the compiler removes most count updates through borrowing, moves and reuse. Cycles are collected per fiber with no global pause, and shared objects must be acyclic or use `weak`. Why this is memory safe without a borrow checker, case by case: [10.11](spec/10-memory.md#1011-why-safe-code-is-memory-safe-without-a-borrow-checker); compared with ownership and borrowing: [Memory without a garbage collector](docs/02-memory-model.md).
 - **Tests**: a [conformance suite](tests/conformance/) of programs with their exact expected output, and every example in the specification is parsed on every change.
+
+## Project structure
+
+```text
+src/
+  compiler/       the compiler written in Dovy
+  compiler-rs/    the compiler written in Rust, the runtime and the `dovy` command
+  std/            the standard library
+  packages/       packages published apart from the standard library
+    drivers/      drivers for other databases: postgres, mysql, sqlite, mongo, migrate
+products/
+  db/             Dovy-DB
+  cache/          Dovy-Cache
+  broker/         Dovy-Broker
+  flow/           Dovy-Flow: flow, flow-web, flow-studio
+  ui/             Dovy-UI
+  3d/             Dovy-3D
+```
+
+| Folder | What it holds |
+|---|---|
+| [`src/compiler/`](src/compiler/) | The compiler written in Dovy, by stage under `src/`: `syntax`, `hir`, `types`, `check`, `mir`, `lower`, `codegen`, `driver`. Start here to read how Dovy compiles |
+| [`src/compiler-rs/`](src/compiler-rs/) | The compiler written in Rust, stage by stage (`dovy_syntax`, `dovy_hir`, `dovy_mir`, `dovy_codegen_llvm`, ...), the runtime (`dovy_runtime`) and the `dovy` command (`dovy_cli`) |
+| [`src/std/`](src/std/) | The standard library, one folder per package: `http`, `json`, `sql`, `time`, ... The groups `format`, `interop`, `observe`, `ai` and `media` give a second name to the packages that belong together |
+| [`src/packages/`](src/packages/) | Packages published apart from the standard library; [`drivers/`](src/packages/drivers/) holds the drivers for other databases |
+| [`products/`](products/) | The six products, each in its folder: [`db/`](products/db/), [`cache/`](products/cache/), [`broker/`](products/broker/), [`flow/`](products/flow/), [`ui/`](products/ui/), [`3d/`](products/3d/) |
+| [`spec/`](spec/), [`docs/`](docs/), [`tutorials/`](tutorials/) | The specification, the documentation and the tutorials, whose examples the tests run |
+| [`tests/`](tests/) | The conformance suite: programs with the output the specification requires |
+| [`bench/`](bench/) | The benchmarks and their method |
+| [`editors/`](editors/), [`tools/`](tools/), [`registry/`](registry/), [`hosting/`](hosting/) | Editor plugins, scripts for releases and the site, the template of a package index, and `dovy serve` for hosted pages |
+| [`site/`](site/) | The pages of dovy.cc |
 
 ## The ecosystem: six products written in Dovy
 
@@ -205,16 +236,16 @@ Each product is a project of its own in this repository, built only when asked f
 
 | Product | Replaces | Status | What works today |
 |---|---|---|---|
-| [Dovy-DB](db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, full-text search, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
-| [Dovy-Cache](cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
-| [Dovy-Broker](stream/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
-| [Dovy-AI](ai/) | PyTorch | 🔄 86% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
-| [Dovy-UI](ui/) | Flutter | 🔄 98% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android), native Metal (macOS and iOS), Direct3D 12 (Windows) and WebGPU or WebGL 2 (the web), redrawing only what changed, with the CPU renderer as fallback |
-| [Dovy-Flow](packages/flow/) | Airflow, Celery, Sidekiq | ✅ | Workflows of steps that wait for each other, with a history, past dates and web pages; and background jobs added in your transaction. What fails is tried again, and what dies with its machine is taken over ([docs](packages/flow/docs/README.md)) |
+| [Dovy-DB](products/db/) | PostgreSQL, MongoDB | ✅ | SQL on the PostgreSQL protocol, documents, vectors, full-text search, geo, graphs and time series in one transaction; Raft replication, sharding and online rebalancing; hot backups and encryption at rest |
+| [Dovy-Cache](products/cache/) | Redis | ✅ | Redis clients connect unchanged (redis-py's suite passes 958 tests against three nodes); online resharding, failover and scripts in Dovy |
+| [Dovy-Broker](products/broker/) | Kafka | ✅ | Kafka clients connect unchanged; Raft-replicated partitions, exactly-once transactions and tiered storage |
+| [Dovy-AI](ai/) | PyTorch | 🔄 92% | Native tensors, compiled gradients, layers and optimizers, `@Kernel` on CUDA and Metal; a 12.7-million-parameter transformer trains as fast as PyTorch on the CPU (0.52–0.59 s a step against 0.52–0.55 s) in 887 MB against 1.5 GB |
+| [Dovy-UI](products/ui/) | Flutter | 🔄 98% | One reactive, responsive interface drawn by its own GPU renderer on Vulkan (Linux and Android), native Metal (macOS and iOS), Direct3D 12 (Windows) and WebGPU or WebGL 2 (the web), redrawing only what changed, with the CPU renderer as fallback |
+| [Dovy-Flow](products/flow/flow/) | Airflow, Celery, Sidekiq | ✅ | Workflows of steps that wait for each other, with a history, past dates and web pages; and background jobs added in your transaction. What fails is tried again, and what dies with its machine is taken over ([docs](products/flow/flow/docs/README.md)) |
 
 More on each at [dovy.cc/ecosystem](https://dovy.cc/ecosystem.html).
 
-Beside the products, libraries of their own: [Dovy-3D](3d/) (`dovy3d`) reads and writes PLY, OBJ, glTF and STL meshes, renders them on the CPU, and shows them in Dovy-UI's `Viewport3D` widget, on the GPU where the window has one ([docs](3d/docs/README.md)).
+Beside the products, libraries of their own: [Dovy-3D](products/3d/) (`dovy3d`) reads and writes PLY, OBJ, glTF and STL meshes, renders them on the CPU, and shows them in Dovy-UI's `Viewport3D` widget, on the GPU where the window has one ([docs](products/3d/docs/README.md)).
 
 ## The ambition: the best language for AI, the web and mathematics
 
@@ -274,9 +305,9 @@ A service is declared in a few lines ([a complete service](#a-complete-service))
 
 `dovy migrate` has the language model of your choice translate whole projects from **Java, Python, PHP and Rust**, guided by a porting kit that ships with the compiler, then runs the projects' own tests and differential runs against the result and keeps only what passes ([chapter 16](spec/16-migration.md)).
 
-## Measured: the same programs in eleven languages
+## Measured: the same programs in twelve languages
 
-Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python, on the latest release of each (15 December 2026), eight of them whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an order book over maps, lists and sets, an interpreter, a ray tracer, a log report). Over all thirty, Dovy is ahead of every other language: Mk takes 1.01x its time, Zig 1.06x, C 1.07x, Rust 1.17x and Go 1.65x, with C#, Java, JavaScript, PHP and Python further behind. On the kernels it leads every language (Mk 1.03x, Zig 1.16x, C 1.19x, Rust 1.22x); on the whole programs it is ahead of Rust and Go and still behind C, Zig and Mk (0.82x, 0.88x, 0.96x), on maps, JSON and string formatting. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/#benchmarks).
+Thirty-eight programs in Dovy, C, Rust, Go, Zig, Mk, Blood, Java, C#, JavaScript, PHP and Python, each language at its best and on its latest release (1 January 2027): twenty-five kernels and thirteen whole programs that use many parts of a language at once (JSON, graph search, half a million lightweight tasks, a map-reduce over four threads, an interpreter, a ray tracer, a log report, a parcel service). Over all of them Dovy is faster than C on average: C takes 1.07x its time, Rust 1.14x, Zig 1.16x, Mk 1.21x, Blood 1.34x and Go 1.51x, with C#, Java, JavaScript, PHP and Python further behind. Without the three that measure libraries more than compilers, C takes 0.99x: level. On the whole programs C is still ahead (0.97x, and 0.93x in a second run), most of all on counted references and maps that hold lists; Rust takes 1.10x and Zig 1.09x. The charts, every number and how they are measured: [bench/README.md](bench/README.md) and [dovy.cc](https://dovy.cc/benchmarks.html).
 
 ## Performance targets
 
@@ -324,17 +355,17 @@ The same steps are on [dovy.cc](https://dovy.cc/roadmap.html).
 | 2.1 Container images | ✅ 100% | Dovy and every product as images on ghcr.io, Quay.io and Docker Hub; static builds that run on the smallest images, Alpine or empty |
 | 3. Services | ✅ 100% | A real web service in one binary, with release builds, SIMD, conveniences and REST, gRPC and GraphQL APIs |
 | 4. A Dovy compiler written in Dovy | ✅ 100% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
-| 5. Ecosystem | 🔄 96% | Six products written in Dovy that prove it on real workloads, each a step of this phase |
+| 5. Ecosystem | 🔄 97% | Six products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | ✅ 100% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
 | 5.2 Distributed cache: Dovy-Cache | ✅ 100% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
 | 5.3 Message broker: Dovy-Broker | ✅ 100% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
-| 5.4 Deep learning: Dovy-AI | 🔄 86% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
+| 5.4 Deep learning: Dovy-AI | 🔄 92% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 🔄 98% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 5.6 Workflows and jobs: Dovy-Flow | 🔄 95% | Workflows and background jobs without a second system: kept in PostgreSQL, MySQL, SQLite or Dovy-DB, on any number of machines, with web pages and an editor. Left: tests on macOS and Windows |
 | 6. Smart compiler: proves what the code already says | 🔄 99% | A type can carry a condition (`type Port = Int where it in 1..65535`), an ordinary `if` becomes a proof, and a check the compiler proves is removed. The design is in ([chapter 32](spec/32-facts.md), [chapter 33](spec/33-costs-states-compatibility.md)); the first two of three stages are built in both compilers, and the third in part |
-| 7. Version 0.6: ready to use | 🔄 89% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 7. Version 0.6 | 🔄 89% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Version 0.7: every platform and every GPU | 🔄 31% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 0.6, ready to use** (phases 0 to 5 and 7; the smart compiler, step 6, is part of 0.6 and not counted here yet) | **about 95%** | Everything a team needs every day, with nothing needed from outside the project |
+| **Total to 0.6** (phases 0 to 5 and 7; the smart compiler, step 6, is part of 0.6 and not counted here yet) | **about 96%** | Everything a team needs every day, with nothing needed from outside the project |
 
 ## The specification
 
@@ -357,7 +388,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 
 ## Built with Dovy
 
-[Dovy CRM](https://github.com/nassimus26/dovy-crm) is the first real project written in Dovy: a sales CRM for several products, in one native executable, with its data in an embedded [Dovy-DB](db/) and email sent through Amazon SES (AWS request signing written in Dovy, MIME from the standard library). It is open source under MIT or Apache-2.0.
+[Dovy CRM](https://github.com/nassimus26/dovy-crm) is the first real project written in Dovy: a sales CRM for several products, in one native executable, with its data in an embedded [Dovy-DB](products/db/) and email sent through Amazon SES (AWS request signing written in Dovy, MIME from the standard library). It is open source under MIT or Apache-2.0.
 
 ## Migration service
 
@@ -379,7 +410,7 @@ Copyright (c) 2026 Nassim MOUALEK.
 
 | What | Licence | In short |
 |---|---|---|
-| Compiler, runtime, standard library, tools (`crates/`, `tests/`) | MIT or Apache 2.0, at your option | Use it for anything, commercial products included |
+| Compiler, runtime, standard library, tools (`src/compiler-rs/`, `tests/`) | MIT or Apache 2.0, at your option | Use it for anything, commercial products included |
 | Specification and documentation (`SPEC.md`, `spec/`, `docs/`) | CC BY-NC-ND 4.0 | Read and share unchanged for non-commercial use; language models may learn from them; no book, article or course may be based on them without written permission |
 | Programs you write in Dovy | Yours | Your source code is yours, under any licence you choose. A compiled program contains Dovy's runtime and standard library, so distributing it means including Dovy's licence notice; `dovy build` writes that file for you |
 

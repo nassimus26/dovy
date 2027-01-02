@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A matrix by one, two or three columns: the rows taken four at a time and
+// those left, the elements in vectors and those left, and columns longer
+// than one run of the kernel. The elements are small whole numbers, so
+// every sum is exact and is compared with the one of a plain loop.
+import tensor.tensor
+
+fun whole(rows: Int, columns: Int, seed: Int): List<f32> {
+    var x = seed
+    var out = List<f32>()
+    for _ in 0..<rows * columns {
+        x = (x * 1103515245 + 12345) & 0x7fffffff
+        out.add(f32((x >> 16) % 17 - 8))
+    }
+    return out
+}
+
+fun main() {
+    var wrong = 0
+    for m in [1, 3, 4, 5, 9] {
+        for k in [1, 33, 64, 100, 512, 513, 4097] {
+            for n in [1, 2, 3] {
+                let (a, b) = (whole(m, k, m + 1), whole(n, k, k + 1))
+                let c = (tensor(a, [m, k]) @ tensor(b, [n, k]).t).toList()
+                for i in 0..<m {
+                    for j in 0..<n {
+                        var sum = f32(0)
+                        for p in 0..<k {
+                            sum += a[i * k + p] * b[j * k + p]
+                        }
+                        if c[i * n + j] != sum {
+                            wrong += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    print("$wrong wrong")
+    let a = tensor([f32(1), f32(2), f32(3), f32(4), f32(5), f32(6)], [3, 2])
+    print((a @ tensor([f32(1), f32(10)], [2, 1])).toList())
+}

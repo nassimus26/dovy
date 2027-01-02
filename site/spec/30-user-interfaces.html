@@ -47,7 +47,7 @@
 <link rel="stylesheet" href="../style.css">
 </head>
 <body>
-<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<!-- Generated from the Markdown in docs/ by src/compiler-rs/dovy_cli/tests/tutorials.rs. Do not edit. -->
 <header class="top">
   <nav class="wrap nav">
     <a class="brand" href="../index.html" aria-label="Dovy home">
@@ -162,7 +162,7 @@
 </details>
 <h2 id="302-components-and-state">30.2 Components and state</h2>
 <p>A component is a function marked <code>@View</code>. When its state changes, what it shows changes too:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.*
 
 @View
 fun Counter(start: Int = 0) {
@@ -249,11 +249,23 @@ fun main() = ui.run(Window("Counter") { Counter() })</code></pre></div>
 <tr><td>Layout</td><td>Measures and places components in one pass with constraints in, sizes out (30.4); results are cached and recomputed only below a change</td></tr>
 <tr><td>Display list</td><td>Each component records drawing commands (paths, text runs, images, shadows, clips, effects) into a list kept between frames</td></tr>
 <tr><td>Rasterization</td><td>A GPU renderer turns the lists into pixels: Metal on Apple systems, Direct3D 12 on Windows, Vulkan on Linux and Android, WebGPU on the web with WebGL 2 where WebGPU is missing; a CPU rasterizer for headless runs and tests</td></tr>
-<tr><td>Text</td><td>Shaping through HarfBuzz, bidirectional text and line breaking by the Unicode algorithms of the <code>text</code> package (<a href="17-standard-library.html">17.4</a>)<details class="more"><summary>Read more</summary><ul><li>the design system's default font is bundled and identical everywhere (Latin, Greek, Cyrillic and symbols), with system fonts a choice of the theme (<code>Font.system</code>) and the source of scripts the bundle lacks (on the web, fetched per script on first use); glyphs without hinting and with greyscale antialiasing on every platform, cached in an atlas</li></ul></details></td></tr>
+<tr><td>Text</td><td>Shaping by the toolkit's own shaper, with HarfBuzz's results: Arabic joining, and the reordering of the scripts of India, Sri Lanka, Tibet and South-East Asia, whose syllables the caret passes in one step<details class="more"><summary>Read more</summary><ul><li>bidirectional text and line breaking by the Unicode algorithms of the <code>text</code> package (<a href="17-standard-library.html">17.4</a>); the design system's default font is bundled and identical everywhere (Latin, Greek, Cyrillic and symbols), with system fonts a choice of the theme (<code>Font.system</code>) and the source of scripts the bundle lacks (on the web, fetched per script on first use); glyphs without hinting and with greyscale antialiasing on every platform, cached in an atlas</li></ul></details></td></tr>
 <tr><td>Composition</td><td>Layers for scrolling, animation and video, composed on the GPU at the display's refresh rate.<details class="more"><summary>Read more</summary><ul><li>Rasterization and composition run on a render thread; scroll offsets and animations of transform, opacity and clip advance on that thread without the UI fiber, so a slow component never stutters them; lazy items not ready in time are built over the next frames behind a placeholder of the row's estimated size</li></ul></details></td></tr>
 </table></div>
-<p>Today, on macOS with Metal, a list or a scroll view set gliding by a fling and the spinners of a window go on moving while the program's code runs: when the next frame is late by half a refresh, a fiber with a renderer of its own draws the last frame again with the motion carried on, and the UI fiber goes on from where the content was shown.</p>
-<p>A frame with a 3D scene waits for the UI fiber. Animations of values, a scroll the person begins while the program is busy, and the other platforms wait for the UI fiber too.</p>
+<p>Today, on macOS with Metal, a list or a scroll view set gliding by a fling, the spinners of a window and what the values of <code>animate</code> move go on moving while the program's code runs: when the next frame is late by half a refresh, a fiber with a renderer of its own draws the last frame again with the motion carried on, and the UI fiber goes on from where the content was shown.</p>
+<p>On iOS the spinners and the animated values do the same, and on Linux (X11 and Wayland, drawn by Vulkan) and Windows (Direct3D 12), through the window's own swapchain; the Android shell has the same code, which has not yet run on a device.</p>
+<p>Frames drawn by the CPU, or read back from the GPU, stay as they are meanwhile.</p>
+<p>What an animation moves is read from three of its frames: a shape whose place, size or colour kept in step with the animation goes on, any other stays until the UI fiber draws again. A frame with a 3D scene waits for the UI fiber.</p>
+<p>What <code>frameClock</code> drives waits for the UI fiber too. So does all motion on the web: the program and every draw on the page's canvas share the page's one thread.</p>
+<p>A wheel or trackpad scroll that comes while a handler runs moves the list at once, on macOS, Windows and Linux (X11 and Wayland).</p>
+<p>The handler is interrupted after its time slice, as any fiber may be (<a href="11-concurrency.html">11.1</a>); a second fiber, on the window's own thread, then takes the scrolls out of the system's queue, and the last frame is drawn again with the list moved.</p>
+<p>Only scrolls are taken, up to the first click or key, which keeps its place in the order, so no handler runs inside another. When the handler ends, the window finds the list where it was shown: it moves once and does not jump.</p>
+<p>Rows not yet built show as grey bars until then. These wait for the program:</p>
+<ul>
+<li>a scroll during one long call into C, or during a handler that the system itself calls, as it does on a Mac for a key or a menu;</li>
+<li>a scroll over an element that handles the wheel itself, a field of several lines or a 3D scene;</li>
+<li>and every scroll on the web, or where the CPU draws the window.</li>
+</ul>
 <p><strong>Same pixels, defined.</strong> The promise of the same interface on every platform means: the same layout to the device pixel for the same size, density and fonts, and rasterization within a stated tolerance of the CPU reference rasterizer, which is the reference.</p>
 <p>The GPU renderer draws rectangles, rounded rectangles, borders, gradients and shadows analytically, and glyphs and other paths from coverage masks made by the reference rasterizer's own code, so text and paths match it exactly.</p>
 <p>The renderer shares its GPU layer with <code>@Kernel</code> and the <code>gpu</code> package (<a href="14-numerics-and-ai.html">14</a>), so a chart or an image filter written as a kernel draws straight into the interface.</p>
@@ -342,7 +354,7 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>The layer must not bring back the cost that rules out DOM rendering: each scroll container is one DOM element moved by a single transform per frame, semantic nodes are created and updated in one batched call per frame off the scroll path, and both budgets are gated: one call into JavaScript per frame while scrolling, and no more DOM nodes than the semantic nodes on screen plus a margin.</p>
 <p>For pages that must be indexed by search engines or shown before the WebAssembly loads, <code>dovy build --target wasm32-web --prerender</code> runs the components at build time (or on the server, from the same code) and emits static HTML of the first frame, which the application takes over when it starts.</p>
 <p>The frame is drawn in a window of 1280 by 800, or of the size given (<code>--prerender=390x844</code>); the program is built for the building machine too, and run once for it.</p>
-<p>The page side is the package <code>uiweb</code> (<code>ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
+<p>The page side is the package <code>uiweb</code> (<code>products/ui/shell-web</code>): its script draws the frames into the canvas, one changed box at a time, keeps the semantic DOM layer from the changes the program sends (elements put and removed, tree order, focus, title), and sends pointer, wheel, keys, text, composition, the page's size, density and pointer kind back as the toolkit's events.</p>
 <p><code>uiweb.run(title) { … }</code> shows the program: built for <code>wasm32-web</code>, in the page itself, the program calling the script and the script the program; built natively, on a server (<code>uiweb.serve</code>), one window per tab, over a WebSocket, with the same messages.</p>
 <p><code>uiweb.prerender</code> writes the static page of the first frame, its image and its DOM layer.</p>
 <p><strong>Why WebAssembly with Dovy's own renderer, and not JavaScript and the DOM.</strong> Three ways were weighed:</p>
@@ -367,6 +379,7 @@ fun Mail(model: Inbox) = Adaptive { size -&gt;
 <p>A function is matched across builds by its name, generated functions without the numbers that tell them apart, and its body by what it does, so a change elsewhere in its file does not patch it.</p>
 <p>Any other change restarts the program with its state saved and taken back by identity (30.2).</p>
 <p>Patches are loaded on Linux, on macOS and on Windows, where the program exports its symbols and each patch, a DLL, imports them from it by the name the program runs under: its code reaches the program's data by MinGW's relocations (<code>windows-*-gnu</code>), or through the import pointers MSVC's linker makes (<code>windows-x64</code>, <code>windows-arm64</code>).</p>
+<p>A program that Microsoft's own linker links, on Windows, is started again after each change instead: that linker does not yet read all the names a patch needs.</p>
 <p><code>dovy run --watch --target T</code> runs a program of another system under the program that runs its tests there (19.12), Wine for Windows.</p>
 </details></li>
 <li><strong>Previews.</strong> A function marked <code>@Preview</code> renders in the IDE plugins (18.5) at chosen size classes, themes, text sizes and locales, side by side.</li>
@@ -604,7 +617,7 @@ test "login tab order" {
 </details>
 <h3 id="component-tests">Component tests</h3>
 <p>The component runs without a window, in a few milliseconds:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.test.*
 
 test "the counter cannot go below zero" {
     let screen = render { Counter(start = 1) }
@@ -622,7 +635,7 @@ test "the counter cannot go below zero" {
 </details>
 <h3 id="application-tests">Application tests</h3>
 <p><code>launch()</code> starts the real application, and the test uses it as a person would:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.test.*
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.test.*
 
 test "a new user signs up and sees the welcome screen" {
     test.http.on(Post, "https://api.example.com/users").returns(201, json)   // before the application can call
