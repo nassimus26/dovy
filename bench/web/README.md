@@ -33,6 +33,9 @@ It needs PostgreSQL 16 or later, [`wrk`](https://github.com/wg/wrk), Maven, Comp
 | JavaScript | `node:http` | Postgres.js, requests share a connection | 8 |
 | PHP | Workerman, 16 processes | PDO, which waits for each statement | 16 |
 | Python | Granian, uvloop | asyncpg, statements of a request sent together | 16 |
+| Python, FastAPI | uvicorn with uvloop and httptools | asyncpg, statements of a request sent together | 16 |
+
+Python is there twice: Granian alone is the fastest we know, FastAPI is what most of its programs use. FastAPI runs as its documentation advises for speed: one process for each core, no access log, and answers of a declared type, which Pydantic writes as JSON. Versions: FastAPI 0.170.9, uvicorn 0.58.0, httptools 0.9.0, uvloop 0.24.0, asyncpg 0.32.0, Granian 3.0.0.
 
 </details>
 

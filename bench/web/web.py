@@ -57,6 +57,8 @@ def servers(out):
                 "-d opcache.jit_buffer_size=128M -d memory_limit=-1 main.php start"),
         "Python": ("python", f"{e('BENCH_PYTHON', 'python3')} -m venv {out}/python && "
                    f"{out}/python/bin/pip install -q -r requirements.txt", f"{out}/python/bin/python main.py"),
+        "FastAPI": ("fastapi", f"{e('BENCH_PYTHON', 'python3')} -m venv {out}/fastapi && "
+                    f"{out}/fastapi/bin/pip install -q -r requirements.txt", f"{out}/fastapi/bin/python main.py"),
     }
 
 
