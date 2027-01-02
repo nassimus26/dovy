@@ -165,7 +165,6 @@ class DovyProfileRunner : AsyncProgramRunner<RunnerSettings>() {
         val project = environment.project
         val configuration = environment.runProfile as DovyRunConfiguration
         val kind = DovyProfileExecutor.kindOf(environment.executor.id) ?: throw ExecutionException("Nothing to record")
-        if (SystemInfo.isWindows) throw ExecutionException(Profiling.NOT_ON_WINDOWS)
         FileDocumentManager.getInstance().saveAllDocuments()
         val promise = AsyncPromise<RunContentDescriptor?>()
         object : Task.Backgroundable(project, "Building ${configuration.name} for profiling", true) {

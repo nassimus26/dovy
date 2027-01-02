@@ -236,7 +236,9 @@ export class DovyTests implements vscode.Disposable {
       child.stderr
         .setEncoding("utf8")
         .on("data", (chunk: string) => run.appendOutput(chunk.replace(/\r?\n/g, "\r\n")));
-      const cancel = token.onCancellationRequested(() => child.kill("SIGINT"));
+      const cancel = token.onCancellationRequested(() => {
+        if (child.pid !== undefined) void this.profiling.interrupt(child.pid);
+      });
       const end = () => {
         cancel.dispose();
         this.profiling.unfollow(child.pid);

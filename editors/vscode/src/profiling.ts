@@ -14,7 +14,6 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   KINDS,
-  NOT_ON_WINDOWS,
   ProfileKind,
   buildArguments,
   built,
@@ -187,9 +186,6 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
    * missing; undefined when the user cancels.
    */
   async build(name: string, cwd: string, args: (release: boolean) => string[]): Promise<string | undefined> {
-    if (process.platform === "win32") {
-      throw new Refused(NOT_ON_WINDOWS);
-    }
     return vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Building ${name} for profiling`, cancellable: true },
       async (_, token) => {
@@ -310,13 +306,29 @@ export class DovyProfiling implements vscode.Disposable, vscode.CustomReadonlyEd
 
   /** Ends what is being recorded, as Ctrl-C does, which keeps the recordings. */
   stop(): void {
-    for (const pid of this.running.keys()) {
+    for (const pid of this.running.keys()) void this.interrupt(pid);
+  }
+
+  /** Ctrl-C for one process that is recorded. */
+  async interrupt(pid: number): Promise<void> {
+    if (process.platform !== "win32") {
       try {
         process.kill(pid, "SIGINT");
       } catch {
         // It has just ended.
       }
+      return;
     }
+    // Windows has no such signal: `kill` ends a process at once, and the
+    // recording is lost. The terminal it runs in is given the key.
+    for (const terminal of vscode.window.terminals) {
+      if ((await terminal.processId) === pid) {
+        terminal.sendText("\u0003", false);
+        return;
+      }
+    }
+    // Tests run without a terminal: they end, and what they started.
+    cp.execFile("taskkill", ["/pid", String(pid), "/T", "/F"], () => undefined);
   }
 
   /** Opens the recording that was made, or says why there is none. */
