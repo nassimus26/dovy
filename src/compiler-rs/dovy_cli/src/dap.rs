@@ -296,7 +296,8 @@ impl Desk {
             Asked::Conditions(request) => {
                 // An lldb without Python reads the conditions itself.
                 if told(&m).is_none() {
-                    let again = self.ask(Asked::Aside, request["command"].as_str().unwrap(), request["arguments"].clone());
+                    let again =
+                        self.ask(Asked::Aside, request["command"].as_str().unwrap(), request["arguments"].clone());
                     return (vec![again], Answer::Nothing);
                 }
                 (Vec::new(), Answer::Nothing)
@@ -305,7 +306,8 @@ impl Desk {
                 let found = told(&m);
                 let problem = found.as_ref().and_then(|f| f["error"].as_str()).map(str::to_string);
                 let Some(found) = found.filter(|_| problem.is_none()) else {
-                    let plain = self.ask(Asked::Plain(request.clone(), problem), "evaluate", request["arguments"].clone());
+                    let plain =
+                        self.ask(Asked::Plain(request.clone(), problem), "evaluate", request["arguments"].clone());
                     return (vec![plain], Answer::Nothing);
                 };
                 if let Some(name) = found["name"].as_str() {
