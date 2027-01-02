@@ -128,7 +128,7 @@
 <tr><td>The layer library at PyTorch's breadth: convolution, pooling, normalization, attention and transformers, recurrent layers, quantization</td><td>96%</td><td>6%</td></tr>
 <tr><td>Training memory: pullbacks that keep only what they read, <code>wrt</code>, <code>valueAndStep</code>, <code>@Checkpoint</code>, <code>@MemoryBudget</code>, in-place updates, fused backward kernels</td><td>97%</td><td>8%</td></tr>
 <tr><td>Migration from Python: profiling, the porting kit, <code>compat.py</code>, the PyTorch mapping, <code>dovy migrate --from python</code></td><td>Done</td><td>7%</td></tr>
-<tr><td>Classical machine learning: the native <code>learn</code> package (done, checked against scikit-learn), its porting pair and benchmark, and the typed <code>python.sklearn</code> binding</td><td>Done</td><td>7%</td></tr>
+<tr><td>Classical machine learning: the native <code>learn</code> package (done, checked against scikit-learn: nearly all of what its users commonly take), its porting pair and benchmark, and the typed <code>python.sklearn</code> binding</td><td>Done</td><td>7%</td></tr>
 <tr><td>Benchmark against PyTorch on the reference models: run and published on the CPU against PyTorch and JAX, training and inference, with the largest batch that fits; on the CPU a training step is faster than PyTorch's on seven models of eight and level on the largest; CUDA and Metal left</td><td>85%</td><td>6%</td></tr>
 <tr><td>genta rewritten in Dovy, its results matched and its step time measured against PyTorch: text, audio, speech-to-text and video train, the text tasks faster than PyTorch's on the CPU at a small width; the full width, memory on audio and video, and the remaining tasks left</td><td>45%</td><td>7%</td></tr>
 </table></div>

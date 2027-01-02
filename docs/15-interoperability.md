@@ -700,7 +700,7 @@ fun main() {
 A name `learn` does not have goes to the Python package, and the compiler says so:
 
 ```
-warning: Dovy's own `sklearn` has no `SVC`: it comes from the Python package
+warning: Dovy's own `sklearn` has no `NuSVC`: it comes from the Python package
 ```
 
 You decide how far this goes, for each package or for the whole project:
@@ -742,7 +742,7 @@ With `native = false` a package stays in Python. `dovy tree --native` shows what
 $ dovy tree --native
 scikit-learn: `learn`, as learn.compat.sklearn
     native   KMeans, accuracy_score
-    python   SVC
+    python   NuSVC
 ```
 
 `requests` works the same way, over Dovy's own `http`:
