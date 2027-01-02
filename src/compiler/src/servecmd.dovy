@@ -56,10 +56,6 @@ fun runProgram(
     args: List<String>,
 ): Int {
     let program = findProgram(name, variable) ?? {
-        if os.target().contains("windows") and source == "tools/monitor" {
-            printError("error: `dovyc $command` works on macOS and Linux, not on Windows yet")
-            return 1
-        }
         printError(
             "error: `dovyc $command` runs `${programFile(name)}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release $source -o ${programFile(name)}` (or set $variable to its path)",
         )
@@ -96,6 +92,8 @@ fun become(program: String, args: List<String>): Int {
 // Windows has no such call, and no such signals.
 @When(os == "windows")
 fun become(program: String, args: List<String>): Int {
+    // Ctrl-C reaches both: this process leaves the answer to the other.
+    _ = os.shutdownAsked()
     match os.run(program, args, inherit = true) {
         Ok(out) -> return out.status
         Err(e)  -> {

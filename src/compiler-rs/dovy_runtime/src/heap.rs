@@ -423,8 +423,16 @@ impl<M: Memory> Heap<'_, M> {
             }
             let (mut code, mut records) = ([0; DEPTH], [0; DEPTH]);
             let base = words.ptr as usize;
+            #[cfg(windows)]
+            let n = {
+                let registers = s.registers.checked_sub(1).and_then(|i| registers.get(i));
+                let pc = s.pc.saturating_sub(1);
+                crate::look::of_copy(s.sp, pc, registers, words.all(), &mut code, &mut records)
+            };
+            #[cfg(not(windows))]
             let moved = |a: usize| if a >= s.sp && a < s.high { a - s.sp + base } else { 0 };
             // The saved frame pointers lead through the copy.
+            #[cfg(not(windows))]
             for w in words.all_mut() {
                 let to = moved(*w);
                 if to != 0 && to.is_multiple_of(8) {
@@ -432,6 +440,7 @@ impl<M: Memory> Heap<'_, M> {
                 }
             }
             // SAFETY: the words of the copy.
+            #[cfg(not(windows))]
             let n = unsafe {
                 crate::walk::walk_records(
                     crate::trace::code(),
@@ -511,6 +520,7 @@ pub(crate) fn snapshot<M: Memory>(mem: &mut M, roots: &Roots, out: &mut Text) {
     h.small.each_free(h.mem, roots.pools.all(), &mut free);
     if crate::counts_live() {
         // Freed, and kept back by the leak check.
+        #[cfg(not(windows))]
         crate::freed::each_kept(|b| _ = h.small.number(b as usize).map(&mut free));
     }
     pool::each_kept_large(h.mem, &mut |p| h.large_at.put(p, 0, KEPT));
@@ -640,8 +650,10 @@ fn write<M: Memory>(h: &mut Heap<M>, roots: &Roots, out: &mut Text) {
     if !crate::watch::heap_on() {
         return;
     }
-    crate::watch::each_block(&mut |at, weight, stack| {
-        let Some(block) = h.block(at) else { return };
+    let mut stack = [0; DEPTH];
+    for i in 0..crate::watch::blocks(h.mem) {
+        let Some((at, weight, n)) = crate::watch::block(h.mem, i, &mut stack) else { continue };
+        let Some(block) = h.block(at) else { continue };
         out.push(b"made ");
         out.int(weight as u64);
         out.push(b" ");
@@ -651,9 +663,9 @@ fn write<M: Memory>(h: &mut Heap<M>, roots: &Roots, out: &mut Text) {
             Some(t) => type_name(h.types.all()[t].1, out),
             None => out.push(b"-"),
         }
-        crate::sampler::frames_of(stack, out);
+        crate::sampler::frames_of(&stack[..n], out);
         out.push(b"\n");
-    });
+    }
 }
 
 /// The answer of a copy made while a fiber went on whose variables are then

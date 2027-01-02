@@ -74,6 +74,12 @@ pub fn run(job: &mut Job) {
 #[cfg(any(unix, windows))]
 pub(crate) use imp::{go_home, read_small, send_small};
 
+/// Start Winsock, once.
+#[cfg(windows)]
+pub(crate) fn start_winsock() {
+    imp::os::startup();
+}
+
 #[cfg(any(unix, windows))]
 mod imp {
     use super::*;

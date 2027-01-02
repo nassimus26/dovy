@@ -22,8 +22,47 @@ fun output(program: String, args: List<String>): String? {
 
 fun userId(): String = (output("id", ["-u"]) ?? "").trim()
 
+fun windows(): Bool = os.target().contains("windows")
+
+// Where the sockets of this user's programs are: a directory that no other
+// user may enter.
+fun sockets(): String = if windows() {
+    "${os.env("LOCALAPPDATA") ?? ""}\\dovy\\run"
+} else {
+    "/tmp/dovy-${userId()}"
+}
+
+fun socketOf(pid: Int): String = "${sockets()}${if windows() { "\\" } else { "/" }}$pid.sock"
+
+// The same on Windows, where a program listens from its start and says
+// itself what it is. The socket of one that was killed is removed.
+fun listeners(): List<Running> {
+    var out: List<Running> = []
+    for name in fs.list(sockets()).ok() ?? [] {
+        let pid = name.replace(".sock", "").toInt() ?? continue
+        // One that was just starting answers a little later.
+        let program = listening(pid) ?? {
+            sleep(50ms)
+            listening(pid)
+        }
+        if program == null {
+            let _ = fs.remove(socketOf(pid))
+            continue
+        }
+        let path = program.ask("program").ok()
+        if path != null {
+            out.add(Running(pid, path))
+        }
+        program.close()
+    }
+    return out.sortedBy { it.pid }
+}
+
 // The Dovy programs of this user.
 pub fun running(): List<Running> {
+    if windows() {
+        return listeners()
+    }
     let me = userId()
     let linux = os.target().contains("linux")
     var known: Map<String, Bool> = Map()
@@ -144,15 +183,18 @@ fun sweep(dir: String) {
 
 // The program `pid`, if it listens already.
 pub fun listening(pid: Int): Attached? {
-    let stream = TcpStream.connectUnix("/tmp/dovy-${userId()}/$pid.sock").ok() ?? return null
+    let stream = TcpStream.connectUnix(socketOf(pid)).ok() ?? return null
     return Attached(pid, stream)
 }
 
 // Attaches to the program `pid`: leaves word that a tool wants its socket,
 // and sends it `SIGURG`, which a program that is not a Dovy one ignores.
 pub fun attach(pid: Int): Result<Attached, any Error> {
-    let dir = "/tmp/dovy-${userId()}"
-    let socket = "$dir/$pid.sock"
+    if windows() {
+        return attachOnWindows(pid)
+    }
+    let dir = sockets()
+    let socket = socketOf(pid)
     if output("mkdir", ["-p", "-m", "700", dir]) == null or output("test", ["-O", dir]) == null {
         return Err(ToolError("$dir is not a directory of yours"))
     }
@@ -182,6 +224,22 @@ pub fun attach(pid: Int): Result<Attached, any Error> {
     return Err(
         ToolError(
             "process $pid does not answer: it is not a Dovy program, was built before Dovy had a diagnostics socket, runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`, is in a long call to C, or computes without ever waiting or starting a task",
+        ),
+    )
+}
+
+// A program there listens a tenth of a second after its start.
+fun attachOnWindows(pid: Int): Result<Attached, any Error> {
+    for _ in 1..25 {
+        let open = listening(pid)
+        if open != null {
+            return Ok(open)
+        }
+        sleep(20ms)
+    }
+    return Err(
+        ToolError(
+            "process $pid does not answer: it has ended, is not a Dovy program of yours, was built by an older version of Dovy, runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`",
         ),
     )
 }

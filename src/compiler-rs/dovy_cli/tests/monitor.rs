@@ -5,7 +5,7 @@
 //! that runs: its figures, its fibers' stacks, and the three profilers,
 //! which must find where the program spends its time, waits and allocates.
 
-#![cfg(any(target_os = "macos", target_os = "linux"))]
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
 
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
@@ -75,7 +75,7 @@ fn dovy() -> Command {
 }
 
 fn build(source: &Path, name: &str) -> PathBuf {
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let built = dovy().arg("build").arg(source).arg("-o").arg(&out).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     out
@@ -145,6 +145,8 @@ fn a_running_program_is_watched_and_profiled() {
     let wall = wall.to_str().unwrap();
     ok(&["profile", "wall", &pid, "--for", "1s", "-o", wall], &["(sleeping)", "hot"]);
     ok(&["profile", "show", wall], &["(sleeping)"]);
+    // The same beside the processor's time, and as often.
+    ok(&["profile", "cpu", "--wall", &pid, "--for", "1s", "-o", wall], &["(sleeping)", " hot"]);
     // Every allocation: on a busy machine the few samples of a second may
     // all fall on the texts.
     ok(&["profile", "memory", &pid, "--for", "1s", "--all", "-o", page], &["build (", "Item"]);
@@ -168,28 +170,8 @@ fn a_running_program_is_watched_and_profiled() {
     ok(&["profile", "show", flight], &["samples", "hot"]);
     drop(watched);
 
-    // A program that starts while a tool looks for what killed programs
-    // left keeps its socket: `ps` here takes its time after its list.
-    let slow = tmp.join("slow-ps");
-    std::fs::create_dir_all(&slow).unwrap();
-    std::fs::write(slow.join("ps"), "#!/bin/sh\n/bin/ps \"$@\"\nsleep 2\n").unwrap();
-    assert!(Command::new("chmod").arg("+x").arg(slow.join("ps")).status().unwrap().success());
-    let watched = start(&program, "on");
-    let looks = Command::new(&tool)
-        .args(["monitor", &watched.0.id().to_string(), "--once"])
-        .env("PATH", format!("{}:{}", slow.display(), std::env::var("PATH").unwrap()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    let held = Command::new(&program).env("DOVY_PROFILED", "1").stdout(Stdio::null()).spawn().unwrap();
-    let mut held = Running(held);
-    Running(looks).0.wait().unwrap();
-    let id = Command::new("id").arg("-u").output().unwrap();
-    let socket = format!("/tmp/dovy-{}/{}.sock", String::from_utf8_lossy(&id.stdout).trim(), held.0.id());
-    assert!(held.0.try_wait().unwrap().is_none() && Path::new(&socket).exists(), "{socket} was removed");
-    drop((watched, held));
+    #[cfg(unix)]
+    a_new_program_keeps_its_socket(&program, &tool, tmp);
 
     // One that refuses goes on, and a process that is none is told apart.
     let mut closed = start(&program, "off");
@@ -197,6 +179,32 @@ fn a_running_program_is_watched_and_profiled() {
     let (done, text) = run(&["monitor", &pid, "--once"]);
     assert!(!done && text.contains("does not answer"), "{text}");
     assert!(closed.0.try_wait().unwrap().is_none(), "attaching ended the program");
+}
+
+#[cfg(unix)]
+fn a_new_program_keeps_its_socket(program: &Path, tool: &Path, tmp: &Path) {
+    // A program that starts while a tool looks for what killed programs
+    // left keeps its socket: `ps` here takes its time after its list.
+    let slow = tmp.join("slow-ps");
+    std::fs::create_dir_all(&slow).unwrap();
+    std::fs::write(slow.join("ps"), "#!/bin/sh\n/bin/ps \"$@\"\nsleep 2\n").unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(slow.join("ps")).status().unwrap().success());
+    let watched = start(program, "on");
+    let looks = Command::new(tool)
+        .args(["monitor", &watched.0.id().to_string(), "--once"])
+        .env("PATH", format!("{}:{}", slow.display(), std::env::var("PATH").unwrap()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let held = Command::new(program).env("DOVY_PROFILED", "1").stdout(Stdio::null()).spawn().unwrap();
+    let mut held = Running(held);
+    Running(looks).0.wait().unwrap();
+    let id = Command::new("id").arg("-u").output().unwrap();
+    let socket = format!("/tmp/dovy-{}/{}.sock", String::from_utf8_lossy(&id.stdout).trim(), held.0.id());
+    assert!(held.0.try_wait().unwrap().is_none() && Path::new(&socket).exists(), "{socket} was removed");
+    drop((watched, held));
 }
 
 /// `dovy profile KIND -- PROGRAM`: the recording starts with the program and
@@ -232,6 +240,12 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     let profile = |args: &[&str]| {
         let mut c = dovy();
         c.arg("profile").args(args).env("DOVY_MONITOR", &tool).current_dir(&tmp);
+        #[cfg(windows)]
+        {
+            // CREATE_NEW_PROCESS_GROUP: what stops it does not stop the test.
+            use std::os::windows::process::CommandExt as _;
+            c.creation_flags(0x200);
+        }
         c
     };
     let run = |args: &[&str]| {
@@ -288,12 +302,26 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
         said.read_line(&mut line).unwrap();
         let pid = line.trim().rsplit(' ').next().unwrap().to_string();
         std::thread::sleep(std::time::Duration::from_millis(700));
-        let mut kill = Command::new("kill");
-        kill.args([signal, &pid]);
-        if both {
-            kill.arg(child.0.id().to_string());
+        #[cfg(unix)]
+        {
+            let mut kill = Command::new("kill");
+            kill.args([signal, &pid]);
+            if both {
+                kill.arg(child.0.id().to_string());
+            }
+            assert!(kill.status().unwrap().success(), "{line}");
         }
-        assert!(kill.status().unwrap().success(), "{line}");
+        // Ctrl-Break, the one that can be sent to some programs of a console
+        // alone: it reaches all three, as Ctrl-C does.
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GenerateConsoleCtrlEvent(kind: u32, group: u32) -> i32;
+            }
+            let _ = (signal, both);
+            assert_ne!(unsafe { GenerateConsoleCtrlEvent(1, child.0.id()) }, 0, "{pid}");
+        }
         let status = child.0.wait().unwrap();
         let mut text = String::new();
         std::io::Read::read_to_string(child.0.stdout.as_mut().unwrap(), &mut text).unwrap();
@@ -306,6 +334,9 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
         ("-INT", true, "stopped.dovyrec", 130),
         ("-HUP", true, "closed.dovyrec", 129),
     ] {
+        if cfg!(windows) && (signal, both) != ("-INT", true) {
+            continue;
+        }
         let (status, _, kept) =
             signalled(&["cpu", "--quiet", "-o", file, "--", program, "1000000", "x"], file, signal, both);
         assert!(status == Some(ended) && kept.contains("\thot "), "{status:?} {kept}");
@@ -318,7 +349,8 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(text.contains("waits for"), "{text}");
 
     // What cannot be recorded is said, and does not hang.
-    let (status, text) = run(&["cpu", "--", "/bin/echo", "hello"]);
+    let other = if cfg!(windows) { "C:\\Windows\\System32\\whoami.exe" } else { "/bin/echo" };
+    let (status, text) = run(&["cpu", "--", other]);
     assert!(status == Some(1) && text.contains("it is not a Dovy program"), "{text}");
     let (status, text) = run(&["cpu", "--", "./missing"]);
     assert!(status == Some(1) && text.contains("missing"), "{text}");
@@ -395,10 +427,11 @@ fun main() {
         let out = dovy().args(args).env("DOVY_MONITOR", &tool).current_dir(&tmp).output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{args:?}: {text}");
-        text
+        text.replace('\\', "/")
     };
     for release in [false, true] {
-        let out = tmp.join(if release { "holds-release" } else { "holds" });
+        let name = if release { "holds-release" } else { "holds" };
+        let out = tmp.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         let mut c = dovy();
         c.arg("build").args(release.then_some("--release")).arg(&source).arg("-o").arg(&out);
         let built = c.output().unwrap();
@@ -406,7 +439,7 @@ fun main() {
         let running = start(&out, "on");
         let pid = running.0.id().to_string();
         let text = run(&["profile", "heap", &pid, "-o", "one.dovyrec", "--top", "100"]);
-        let kept = std::fs::read_to_string(tmp.join("one.dovyrec")).unwrap();
+        let kept = std::fs::read_to_string(tmp.join("one.dovyrec")).unwrap().replace('\\', "/");
         // The blocks at the end of a path that starts as `steps`.
         let held = |steps: &[&str], within: &str| {
             kept.lines()
@@ -452,6 +485,7 @@ fun main() {
 
 /// The tool takes the place of `dovy`, so that what an editor or a terminal
 /// sends to `dovy` reaches it, with the arguments as they were.
+#[cfg(unix)]
 #[test]
 fn the_tool_takes_the_place_of_dovy() {
     use std::os::unix::fs::PermissionsExt;
@@ -489,9 +523,10 @@ fn the_flight_recorder_follows_the_manifest() {
             format!("[package]\nname = \"looked\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
         )
         .unwrap();
-        let built = dovy().args(["build", "-o", "looked"]).current_dir(&app).output().unwrap();
+        let looked = format!("looked{}", std::env::consts::EXE_SUFFIX);
+        let built = dovy().args(["build", "-o", &looked]).current_dir(&app).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        let mut c = Command::new(app.join("looked"));
+        let mut c = Command::new(app.join(&looked));
         c.env_remove("DOVY_FLIGHT_RECORDER").stdout(Stdio::piped());
         if let Some(v) = env {
             c.env("DOVY_FLIGHT_RECORDER", v);
@@ -551,10 +586,11 @@ fn a_program_is_built_without_the_monitor_when_asked() {
             format!("[package]\nname = \"quiet\"\nversion = \"0.1.0\"\n\n[profile]\n{setting}\n"),
         )
         .unwrap();
-        let built = dovy().args(["build", "--release", "-o", "quiet"]).current_dir(&app).output().unwrap();
+        let quiet = format!("quiet{}", std::env::consts::EXE_SUFFIX);
+        let built = dovy().args(["build", "--release", "-o", &quiet]).current_dir(&app).output().unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-        let size = std::fs::metadata(app.join("quiet")).unwrap().len();
-        let mut c = Command::new(app.join("quiet"));
+        let size = std::fs::metadata(app.join(&quiet)).unwrap().len();
+        let mut c = Command::new(app.join(&quiet));
         c.env_remove("DOVY_DIAGNOSTICS").stdout(Stdio::piped());
         let mut child = Running(c.spawn().unwrap());
         let mut line = String::new();

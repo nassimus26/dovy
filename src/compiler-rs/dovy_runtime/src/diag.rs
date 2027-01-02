@@ -14,6 +14,10 @@
 //! start a thread, so one starts when a carrier first has nothing to run,
 //! or at the next poll of compiled code after the signal.
 //!
+//! On Windows no signal reaches a program. There it listens from its first
+//! tenth of a second on, on a socket in `%LOCALAPPDATA%\dovy\run`, which
+//! Windows lets only its user enter, and a tool connects to that.
+//!
 //! A program that `dovy profile KIND -- PROGRAM` starts finds
 //! `DOVY_PROFILED` in its environment: it listens at once, runs `fun main`
 //! only when the tool says `go`, and when it ends it stays until the tool
@@ -73,7 +77,7 @@ impl Text {
     /// # Safety
     /// `ptr` is writable for `cap` bytes as long as the text lives, and
     /// `fd` is open.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     unsafe fn to_file(ptr: *mut u8, cap: usize, fd: i32) -> Text {
         Text { ptr, len: 0, cap, fd }
     }
@@ -88,6 +92,9 @@ impl Text {
             // SAFETY: `len` bytes at `ptr` were written.
             unsafe { write(self.fd, self.ptr.cast(), self.len) };
         }
+        #[cfg(windows)]
+        // SAFETY: as above.
+        crate::port::write_file(self.fd, unsafe { core::slice::from_raw_parts(self.ptr, self.len) });
         self.len = 0;
     }
 
@@ -140,6 +147,7 @@ pub(crate) unsafe fn walk(sp: usize, fp: usize, high: usize, out: &mut [usize; D
 #[cfg(not(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
+    windows,
 )))]
 mod os {
     pub fn init() {}
@@ -171,11 +179,16 @@ mod os {
 #[cfg(any(
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
+    windows,
 ))]
 mod os {
     use super::Text;
+    #[cfg(unix)]
+    use crate::sys::{again, handle_free};
     use crate::{fiber, sys};
-    use core::ffi::{c_char, c_int, c_void};
+    #[cfg(unix)]
+    use core::ffi::c_char;
+    use core::ffi::{c_int, c_void};
     use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
     const SIGQUIT: c_int = 3;
@@ -183,7 +196,16 @@ mod os {
     const SIGURG: c_int = 23;
     #[cfg(target_os = "macos")]
     const SIGURG: c_int = 16;
+    /// None of the two comes on Windows, where the program listens from its
+    /// start and is not told that a tool attaches.
+    #[cfg(windows)]
+    const SIGURG: c_int = 0;
 
+    #[cfg(windows)]
+    use crate::port::*;
+    #[cfg(windows)]
+    pub use crate::port::{leaving, symbol, with_copy, word_at};
+    #[cfg(unix)]
     unsafe extern "C" {
         fn getpid() -> c_int;
         fn getuid() -> u32;
@@ -208,8 +230,10 @@ mod os {
         fn close(fd: c_int) -> c_int;
         fn poll(fds: *mut PollFd, n: usize, timeout: c_int) -> c_int;
         fn atexit(f: extern "C" fn()) -> c_int;
+        fn unsetenv(name: *const c_char) -> c_int;
     }
 
+    #[cfg(unix)]
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct PollFd {
@@ -218,11 +242,13 @@ mod os {
         revents: i16,
     }
 
+    #[cfg(unix)]
     const POLLIN: i16 = 1;
 
     /// What marks an executable as a Dovy program, for the tools that list
     /// the running ones: a section named among the first bytes of the file
     /// (Mach-O), or a note a program header points at (ELF).
+    #[cfg(unix)]
     #[used]
     #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__dovy"))]
     #[cfg_attr(target_os = "linux", unsafe(link_section = ".note.dovy"))]
@@ -231,7 +257,7 @@ mod os {
     /// `SIGQUIT` came, `SIGURG` came, and nothing has answered it yet.
     static QUIT: AtomicBool = AtomicBool::new(false);
     static ATTACH: AtomicBool = AtomicBool::new(false);
-    /// 0 with no thread, 1 as it starts, 2 while it runs.
+    /// 0 with no thread, 1 as it starts, 2 while it runs, 3 when it cannot.
     static STATE: AtomicU32 = AtomicU32::new(0);
     /// One of the signals is the runtime's.
     static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -266,9 +292,13 @@ mod os {
         // SAFETY: `write` to a pipe that does not wait; the interrupted
         // code finds its `errno` as it left it.
         unsafe {
+            #[cfg(unix)]
             let saved = *sys::errno_location();
             write(fd, (&raw const byte).cast(), 1);
-            *sys::errno_location() = saved;
+            #[cfg(unix)]
+            {
+                *sys::errno_location() = saved;
+            }
         }
     }
 
@@ -340,15 +370,16 @@ mod os {
         }
         HELD.store(READY, Ordering::SeqCst);
         start_thread();
+        settled();
         if STATE.load(Ordering::SeqCst) != 2 {
             HELD.store(FREE, Ordering::SeqCst);
             return;
         }
         // The signals that end a program end it after its recording is read,
         // unless the program listens for them itself.
-        sys::handle_free(SIGINT, on_end);
-        sys::handle_free(SIGTERM, on_end);
-        sys::handle_free(SIGHUP, on_end);
+        handle_free(SIGINT, on_end);
+        handle_free(SIGTERM, on_end);
+        handle_free(SIGHUP, on_end);
         // SAFETY: a function that lives as long as the program.
         unsafe { atexit(at_exit) };
         let until = sys::now() + GO_WITHIN;
@@ -373,7 +404,7 @@ mod os {
                 wake();
             }
         } else {
-            sys::again(sig);
+            again(sig);
         }
     }
 
@@ -406,7 +437,7 @@ mod os {
         if sig != 0 {
             // What waits in `ended` goes on waiting: the signal ends it.
             remove_socket();
-            sys::again(sig);
+            again(sig);
         }
         let_go(FREE);
     }
@@ -414,20 +445,15 @@ mod os {
     /// Take over both signals, unless something else has or
     /// `DOVY_DIAGNOSTICS` is `off`.
     pub fn init() {
+        #[cfg(unix)]
         core::hint::black_box(&MARK);
         // For this process alone: not for the programs that it starts.
         if sys::env_value(ENDS_NAME).is_some() {
-            unsafe extern "C" {
-                fn unsetenv(name: *const c_char) -> c_int;
-            }
             ENDS.store(true, Ordering::Relaxed);
             // SAFETY: a C string; no other thread runs yet.
             unsafe { unsetenv(ENDS_NAME.as_ptr().cast()) };
         }
         if sys::env_value(PROFILED_NAME).is_some() {
-            unsafe extern "C" {
-                fn unsetenv(name: *const c_char) -> c_int;
-            }
             // SAFETY: as above.
             unsafe { unsetenv(PROFILED_NAME.as_ptr().cast()) };
             HELD.store(ASKED_FOR, Ordering::SeqCst);
@@ -464,13 +490,15 @@ mod os {
 
     fn begin() {
         if sys::env_value(b"DOVY_DIAGNOSTICS\0") != Some(b"off") {
-            let quit = sys::handle_free(SIGQUIT, on_signal);
-            let attach = sys::handle_free(SIGURG, on_signal);
+            let quit = cfg!(windows) || handle_free(SIGQUIT, on_signal);
+            let attach = cfg!(windows) || handle_free(SIGURG, on_signal);
             TAKEN.store(quit || attach, Ordering::Relaxed);
             if quit || attach {
                 crate::flight::init();
                 if HELD.load(Ordering::SeqCst) == ASKED_FOR {
                     hold();
+                } else if cfg!(windows) {
+                    start_thread();
                 }
             }
         }
@@ -501,7 +529,9 @@ mod os {
         if STATE.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return;
         }
+        #[cfg(unix)]
         if !new_pipe(&WAKE) {
+            STATE.store(3, Ordering::SeqCst);
             return;
         }
         // Not `sys::thread_spawn`: this thread touches no object of the
@@ -509,7 +539,9 @@ mod os {
         let mut t = 0;
         // SAFETY: `t` is writable; the thread needs no argument.
         let started = unsafe { pthread_create(&mut t, core::ptr::null(), serve, core::ptr::null_mut()) == 0 };
-        if started {
+        if !started {
+            STATE.store(3, Ordering::SeqCst);
+        } else if cfg!(unix) {
             // SAFETY: the thread just started, which nothing joins.
             unsafe { pthread_detach(t) };
             STATE.store(2, Ordering::SeqCst);
@@ -520,12 +552,39 @@ mod os {
         }
     }
 
+    /// The thread was asked for: wait until it answers, or cannot.
+    fn settled() {
+        HURRY.store(true, Ordering::SeqCst);
+        while STATE.load(Ordering::SeqCst) == 1 {
+            sys::pause(1_000_000);
+        }
+    }
+
+    /// Somebody waits for the thread: it starts to listen at once.
+    static HURRY: AtomicBool = AtomicBool::new(false);
+
+    /// What it takes to listen on Windows is loaded by the thread, for a
+    /// program that runs longer than most commands do.
+    #[cfg(windows)]
+    fn settle() -> bool {
+        for _ in 0..20 {
+            if HURRY.load(Ordering::SeqCst) {
+                break;
+            }
+            sys::pause(5_000_000);
+        }
+        let ok = new_pipe(&WAKE);
+        STATE.store(if ok { 2 } else { 3 }, Ordering::SeqCst);
+        ok
+    }
+
     #[cfg(target_os = "linux")]
     const NONBLOCK: c_int = 0o4000;
     #[cfg(target_os = "macos")]
     const NONBLOCK: c_int = 4;
 
-    /// `/tmp/dovy-UID/PID` followed by `end` and a zero byte.
+    /// `/tmp/dovy-UID/PID`, on Windows `%LOCALAPPDATA%\dovy\run\PID`,
+    /// followed by `end` and a zero byte.
     fn path(end: &[u8]) -> Text {
         let mut t = Text::new();
         path_to(&mut t, end);
@@ -533,13 +592,18 @@ mod os {
     }
 
     fn path_to(t: &mut Text, end: &[u8]) {
-        t.push(b"/tmp/dovy-");
-        // SAFETY: always safe to call.
-        let (uid, pid) = unsafe { (getuid(), getpid()) };
-        t.int(u64::from(uid));
+        #[cfg(unix)]
+        {
+            t.push(b"/tmp/dovy-");
+            // SAFETY: always safe to call.
+            t.int(u64::from(unsafe { getuid() }));
+        }
+        #[cfg(windows)]
+        t.push(folder());
         if !end.is_empty() {
-            t.push(b"/");
-            t.int(pid as u64);
+            t.push(if cfg!(windows) { b"\\" } else { b"/" });
+            // SAFETY: always safe to call.
+            t.int(unsafe { getpid() } as u64);
             t.push(end);
         }
         t.push(b"\0");
@@ -549,19 +613,24 @@ mod os {
     /// and tell the standard error where it is. Safe in a signal handler:
     /// names are built on the stack.
     pub fn file(end: &[u8], write: fn(&mut Text)) {
+        #[cfg(unix)]
         unsafe extern "C" {
             fn open(path: *const c_char, flags: c_int, ...) -> c_int;
         }
+        /// Room for the name of a file.
+        const LONGEST: usize = if cfg!(windows) { 512 } else { 64 };
+        #[cfg(windows)]
+        const FLAGS: c_int = 0;
         #[cfg(target_os = "linux")]
         const FLAGS: c_int = 0o1 | 0o100 | 0o1000 | 0o2_000_000;
         // O_WRONLY, O_CREAT, O_TRUNC and O_CLOEXEC.
         #[cfg(target_os = "macos")]
         const FLAGS: c_int = 0x1 | 0x200 | 0x400 | 0x100_0000;
         static mut ROOM: [u8; 4096] = [0; 4096];
-        let mut names = [[0u8; 64]; 2];
+        let mut names = [[0u8; LONGEST]; 2];
         for (name, end) in names.iter_mut().zip([&b""[..], end]) {
             // SAFETY: the text only gathers, in fewer bytes than it has.
-            let mut t = core::mem::ManuallyDrop::new(unsafe { Text::to_file(name.as_mut_ptr(), 64, 0) });
+            let mut t = core::mem::ManuallyDrop::new(unsafe { Text::to_file(name.as_mut_ptr(), LONGEST, 0) });
             path_to(&mut t, end);
         }
         // SAFETY: C strings; `chmod` succeeds only on a directory of this
@@ -576,7 +645,10 @@ mod os {
                 return;
             }
             write(&mut Text::to_file((&raw mut ROOM).cast(), 4096, fd));
+            #[cfg(unix)]
             close(fd);
+            #[cfg(windows)]
+            close_file(fd);
         }
         let len = names[1].iter().position(|b| *b == 0).unwrap_or(0);
         sys::write_stderr(b"flight recording: ");
@@ -595,8 +667,8 @@ mod os {
     fn open_socket() -> c_int {
         let (dir, sock) = (path(b""), path(b".sock"));
         // `sockaddr_un`: a length byte and the family on macOS, the family
-        // in two bytes on Linux, then the path.
-        let mut addr = [0u8; 106];
+        // in two bytes elsewhere, then the path.
+        let mut addr = [0u8; if cfg!(windows) { 110 } else { 106 }];
         if cfg!(target_os = "macos") {
             (addr[0], addr[1]) = (106, 1);
         } else {
@@ -640,13 +712,12 @@ mod os {
     /// answer: not called on a carrier.
     pub fn own(line: &[u8], out: &mut Text) {
         start();
-        if STATE.load(Ordering::SeqCst) == 0 {
+        settled();
+        if STATE.load(Ordering::SeqCst) != 2 {
             out.push(b"!the program runs with DOVY_DIAGNOSTICS=off or was built with `[profile] monitor = false`\n");
             return;
         }
-        while STATE.load(Ordering::SeqCst) != 2
-            || OWN.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err()
-        {
+        while OWN.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             sys::pause(100_000);
         }
         // SAFETY: the one that set `OWN` to 1 writes these, the thread reads
@@ -681,10 +752,14 @@ mod os {
     /// The thread: answers the signal and the tools attached.
     extern "C" fn serve(_: *mut c_void) -> *mut c_void {
         const CLIENTS: usize = 8;
+        #[cfg(windows)]
+        if !settle() {
+            return core::ptr::null_mut();
+        }
         let mut fds = [PollFd { fd: -1, events: POLLIN, revents: 0 }; CLIENTS + 2];
         let mut lines = [const { Line { bytes: [0; 256], len: 0, holds: false } }; CLIENTS];
         fds[0].fd = WAKE[0].load(Ordering::SeqCst);
-        if HELD.load(Ordering::SeqCst) != FREE {
+        if cfg!(windows) || HELD.load(Ordering::SeqCst) != FREE {
             fds[1].fd = open_socket();
         }
         loop {
@@ -758,8 +833,15 @@ mod os {
         unsafe { setsockopt(fd, 0xffff, 0x1022, (&raw const on).cast(), 4) };
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     fn no_sigpipe(_: c_int) {}
+
+    /// Whether the last call ended early because a signal came.
+    #[cfg(unix)]
+    fn interrupted() -> bool {
+        // SAFETY: errno is thread-local and always readable.
+        unsafe { *sys::errno_location() == 4 }
+    }
 
     /// Write all of `bytes` to a tool; false when it left.
     fn send(fd: c_int, bytes: &[u8]) -> bool {
@@ -773,12 +855,11 @@ mod os {
                 }
                 send(fd, bytes.as_ptr().add(at).cast(), bytes.len() - at, 0x4000)
             };
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             // SAFETY: `bytes` is readable.
             let n = unsafe { write(fd, bytes.as_ptr().add(at).cast(), bytes.len() - at) };
             if n <= 0 {
-                // SAFETY: errno is thread-local and always readable.
-                if n < 0 && unsafe { *sys::errno_location() } == 4 {
+                if n < 0 && interrupted() {
                     continue;
                 }
                 return false;
@@ -803,8 +884,7 @@ mod os {
             // SAFETY: the rest of `bytes` is writable.
             let n = unsafe { read(fd, self.bytes.as_mut_ptr().add(self.len).cast(), self.bytes.len() - self.len) };
             if n <= 0 {
-                // SAFETY: errno is thread-local and always readable.
-                return n < 0 && unsafe { *sys::errno_location() } == 4;
+                return n < 0 && interrupted();
             }
             self.len += n as usize;
             while let Some(end) = self.bytes[..self.len].iter().position(|b| *b == b'\n') {
@@ -842,200 +922,210 @@ mod os {
         }
     }
 
-    /// The word at `a`, or none when the system cannot read that address:
-    /// it refuses to write from there. Called by the diagnostics thread,
-    /// which alone reads the pipe; bytes of a signal that came meanwhile
-    /// are lost, and what they told of is still marked.
-    pub fn word_at(a: usize) -> Option<usize> {
-        let mut bytes = [0u8; 64];
-        let from = WAKE[0].load(Ordering::SeqCst);
-        // SAFETY: `bytes` is writable, the pipe waits for nothing, and
-        // `write` checks the address it is given.
-        unsafe {
-            while read(from, bytes.as_mut_ptr().cast(), bytes.len()) > 0 {}
-            if write(WAKE[1].load(Ordering::SeqCst), a as *const c_void, 8) != 8 {
-                return None;
-            }
-            let n = read(from, bytes.as_mut_ptr().cast(), 8);
-            wake();
-            (n == 8).then(|| usize::from_ne_bytes(bytes[..8].try_into().unwrap_or([0; 8])))
-        }
-    }
+    #[cfg(unix)]
+    pub use look::{symbol, with_copy, word_at};
 
-    /// This process's memory, in a copy of it that runs nothing else.
-    struct Own {
-        /// A pipe that no one else uses: the system refuses to write from
-        /// an address where nothing is.
-        pipe: [c_int; 2],
-        /// The pages that were tried, by number: whether they can be read.
-        tried: crate::heap::Table,
-        /// The megabytes that are known to be there.
-        known: crate::heap::Table,
-    }
+    /// What the thread reads of the program, and finds in it.
+    #[cfg(unix)]
+    mod look {
+        use super::*;
 
-    impl Own {
-        fn page(&mut self, page: usize) -> bool {
-            if self.known.get(page >> 8, 0).is_some() {
-                return true;
-            }
-            if let Some(ok) = self.tried.get(page, 0) {
-                return ok == 1;
-            }
-            let mut byte = 0u8;
-            // SAFETY: `write` checks the address it is given; `byte` is
-            // writable, and the pipe holds one.
-            let ok = unsafe {
-                write(self.pipe[1], (page << 12) as *const c_void, 1) == 1
-                    && read(self.pipe[0], (&raw mut byte).cast(), 1) == 1
-            };
-            self.tried.put(page, 0, u32::from(ok));
-            ok
-        }
-    }
-
-    impl crate::heap::Memory for Own {
-        fn read(&mut self, at: usize, to: &mut [u8]) -> bool {
-            let Some(last) = at.checked_add(to.len().saturating_sub(1)) else { return false };
-            if !(at >> 12..=last >> 12).all(|page| self.page(page)) {
-                return false;
-            }
-            // SAFETY: every page can be read, and no other thread runs here.
-            unsafe { core::ptr::copy_nonoverlapping(at as *const u8, to.as_mut_ptr(), to.len()) };
-            true
-        }
-
-        fn readable(&mut self, at: usize, len: usize) {
-            for part in at >> 20..(at + len) >> 20 {
-                self.known.put(part, 0, 1);
-            }
-        }
-    }
-
-    /// Have a copy of this process, which shares its memory until one of the
-    /// two writes, read the heap and answer. The program waits for the copy
-    /// to be made and no longer, and nothing that goes wrong there harms it.
-    pub fn with_copy(roots: &crate::heap::Roots, out: &mut Text) {
-        unsafe extern "C" {
-            fn fork() -> c_int;
-            fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
-            fn kill(pid: c_int, sig: c_int) -> c_int;
-            fn _exit(status: c_int) -> !;
-            fn signal(sig: c_int, handler: usize) -> usize;
-            #[cfg(target_os = "linux")]
-            fn alarm(seconds: u32) -> u32;
-        }
-        /// How long the copy may take, in milliseconds.
-        const PATIENCE: c_int = 300_000;
-        let mut fds: [c_int; 2] = [-1, -1];
-        // SAFETY: `fds` holds two descriptors; F_SETFD with FD_CLOEXEC.
-        unsafe {
-            if pipe(fds.as_mut_ptr()) != 0 {
-                out.push(b"!the system gives no pipe\n");
-                return;
-            }
-            fcntl(fds[0], 2, 1 as c_int);
-            fcntl(fds[1], 2, 1 as c_int);
-        }
-        // SAFETY: the copy has this thread alone. It takes no lock that
-        // another thread may have held, `malloc`'s aside, which the C
-        // library gives back to the copy, and leaves without running
-        // anything of the program's.
-        let pid = crate::watch::with_blocks(|| unsafe { fork() });
-        if pid == 0 {
-            // SAFETY: as above.
+        /// The word at `a`, or none when the system cannot read that address:
+        /// it refuses to write from there. Called by the diagnostics thread,
+        /// which alone reads the pipe; bytes of a signal that came meanwhile
+        /// are lost, and what they told of is still marked.
+        pub fn word_at(a: usize) -> Option<usize> {
+            let mut bytes = [0u8; 64];
+            let from = WAKE[0].load(Ordering::SeqCst);
+            // SAFETY: `bytes` is writable, the pipe waits for nothing, and
+            // `write` checks the address it is given.
             unsafe {
-                close(fds[0]);
-                // SIGSEGV and SIGBUS end the copy and say nothing.
-                for sig in [11, if cfg!(target_os = "macos") { 10 } else { 7 }] {
-                    signal(sig, 0);
+                while read(from, bytes.as_mut_ptr().cast(), bytes.len()) > 0 {}
+                if write(WAKE[1].load(Ordering::SeqCst), a as *const c_void, 8) != 8 {
+                    return None;
                 }
+                let n = read(from, bytes.as_mut_ptr().cast(), 8);
+                wake();
+                (n == 8).then(|| usize::from_ne_bytes(bytes[..8].try_into().unwrap_or([0; 8])))
+            }
+        }
+
+        /// This process's memory, in a copy of it that runs nothing else.
+        struct Own {
+            /// A pipe that no one else uses: the system refuses to write from
+            /// an address where nothing is.
+            pipe: [c_int; 2],
+            /// The pages that were tried, by number: whether they can be read.
+            tried: crate::heap::Table,
+            /// The megabytes that are known to be there.
+            known: crate::heap::Table,
+        }
+
+        impl Own {
+            fn page(&mut self, page: usize) -> bool {
+                if self.known.get(page >> 8, 0).is_some() {
+                    return true;
+                }
+                if let Some(ok) = self.tried.get(page, 0) {
+                    return ok == 1;
+                }
+                let mut byte = 0u8;
+                // SAFETY: `write` checks the address it is given; `byte` is
+                // writable, and the pipe holds one.
+                let ok = unsafe {
+                    write(self.pipe[1], (page << 12) as *const c_void, 1) == 1
+                        && read(self.pipe[0], (&raw mut byte).cast(), 1) == 1
+                };
+                self.tried.put(page, 0, u32::from(ok));
+                ok
+            }
+        }
+
+        impl crate::heap::Memory for Own {
+            fn read(&mut self, at: usize, to: &mut [u8]) -> bool {
+                let Some(last) = at.checked_add(to.len().saturating_sub(1)) else { return false };
+                if !(at >> 12..=last >> 12).all(|page| self.page(page)) {
+                    return false;
+                }
+                // SAFETY: every page can be read, and no other thread runs here.
+                unsafe { core::ptr::copy_nonoverlapping(at as *const u8, to.as_mut_ptr(), to.len()) };
+                true
+            }
+
+            fn readable(&mut self, at: usize, len: usize) {
+                for part in at >> 20..(at + len) >> 20 {
+                    self.known.put(part, 0, 1);
+                }
+            }
+        }
+
+        /// Have a copy of this process, which shares its memory until one of the
+        /// two writes, read the heap and answer. The program waits for the copy
+        /// to be made and no longer, and nothing that goes wrong there harms it.
+        pub fn with_copy(roots: &crate::heap::Roots, out: &mut Text) {
+            unsafe extern "C" {
+                fn fork() -> c_int;
+                fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+                fn kill(pid: c_int, sig: c_int) -> c_int;
+                fn _exit(status: c_int) -> !;
+                fn signal(sig: c_int, handler: usize) -> usize;
                 #[cfg(target_os = "linux")]
-                alarm(PATIENCE as u32 / 1000);
-                let mut tries: [c_int; 2] = [-1, -1];
-                if pipe(tries.as_mut_ptr()) != 0 {
-                    _exit(1);
+                fn alarm(seconds: u32) -> u32;
+            }
+            /// How long the copy may take, in milliseconds.
+            const PATIENCE: c_int = 300_000;
+            let mut fds: [c_int; 2] = [-1, -1];
+            // SAFETY: `fds` holds two descriptors; F_SETFD with FD_CLOEXEC.
+            unsafe {
+                if pipe(fds.as_mut_ptr()) != 0 {
+                    out.push(b"!the system gives no pipe\n");
+                    return;
                 }
-                let mut own = Own { pipe: tries, tried: crate::heap::Table::new(), known: crate::heap::Table::new() };
-                let mut text = Text::new();
-                crate::heap::snapshot(&mut own, roots, &mut text);
-                let mut at = 0;
-                let bytes = text.bytes();
-                while at < bytes.len() {
-                    let n = write(fds[1], bytes.as_ptr().add(at).cast(), bytes.len() - at);
-                    if n <= 0 {
+                fcntl(fds[0], 2, 1 as c_int);
+                fcntl(fds[1], 2, 1 as c_int);
+            }
+            // SAFETY: the copy has this thread alone. It takes no lock that
+            // another thread may have held, `malloc`'s aside, which the C
+            // library gives back to the copy, and leaves without running
+            // anything of the program's.
+            let pid = crate::watch::with_blocks(|| unsafe { fork() });
+            if pid == 0 {
+                // SAFETY: as above.
+                unsafe {
+                    close(fds[0]);
+                    // SIGSEGV and SIGBUS end the copy and say nothing.
+                    for sig in [11, if cfg!(target_os = "macos") { 10 } else { 7 }] {
+                        signal(sig, 0);
+                    }
+                    #[cfg(target_os = "linux")]
+                    alarm(PATIENCE as u32 / 1000);
+                    let mut tries: [c_int; 2] = [-1, -1];
+                    if pipe(tries.as_mut_ptr()) != 0 {
                         _exit(1);
                     }
-                    at += n as usize;
+                    let mut own =
+                        Own { pipe: tries, tried: crate::heap::Table::new(), known: crate::heap::Table::new() };
+                    let mut text = Text::new();
+                    crate::heap::snapshot(&mut own, roots, &mut text);
+                    let mut at = 0;
+                    let bytes = text.bytes();
+                    while at < bytes.len() {
+                        let n = write(fds[1], bytes.as_ptr().add(at).cast(), bytes.len() - at);
+                        if n <= 0 {
+                            _exit(1);
+                        }
+                        at += n as usize;
+                    }
+                    _exit(0);
                 }
-                _exit(0);
             }
-        }
-        // SAFETY: descriptors of this function; `buffer` is writable.
-        unsafe {
-            close(fds[1]);
-            if pid < 0 {
+            // SAFETY: descriptors of this function; `buffer` is writable.
+            unsafe {
+                close(fds[1]);
+                if pid < 0 {
+                    close(fds[0]);
+                    out.push(b"!the system has no room for a copy of the program\n");
+                    return;
+                }
+                let until = sys::now() + PATIENCE as u64 * 1_000_000;
+                let mut buffer = [0u8; 4096];
+                loop {
+                    let mut from = PollFd { fd: fds[0], events: POLLIN, revents: 0 };
+                    let left = until.saturating_sub(sys::now()) / 1_000_000;
+                    let ready = poll(&mut from, 1, left as c_int);
+                    if ready < 0 && *sys::errno_location() == 4 {
+                        continue;
+                    }
+                    let n = if ready > 0 { read(fds[0], buffer.as_mut_ptr().cast(), buffer.len()) } else { -1 };
+                    if n < 0 && ready > 0 && *sys::errno_location() == 4 {
+                        continue;
+                    }
+                    if n <= 0 {
+                        break;
+                    }
+                    out.push(&buffer[..n as usize]);
+                }
                 close(fds[0]);
-                out.push(b"!the system has no room for a copy of the program\n");
-                return;
-            }
-            let until = sys::now() + PATIENCE as u64 * 1_000_000;
-            let mut buffer = [0u8; 4096];
-            loop {
-                let mut from = PollFd { fd: fds[0], events: POLLIN, revents: 0 };
-                let left = until.saturating_sub(sys::now()) / 1_000_000;
-                let ready = poll(&mut from, 1, left as c_int);
-                if ready < 0 && *sys::errno_location() == 4 {
-                    continue;
+                // It is done, or takes too long.
+                let mut status: c_int = 0;
+                if sys::now() >= until {
+                    kill(pid, 9);
                 }
-                let n = if ready > 0 { read(fds[0], buffer.as_mut_ptr().cast(), buffer.len()) } else { -1 };
-                if n < 0 && ready > 0 && *sys::errno_location() == 4 {
-                    continue;
+                while waitpid(pid, &mut status, 0) < 0 && *sys::errno_location() == 4 {}
+                if status != 0 || out.bytes().is_empty() {
+                    *out = Text::new();
+                    out.push(b"!the heap could not be read\n");
                 }
-                if n <= 0 {
-                    break;
-                }
-                out.push(&buffer[..n as usize]);
-            }
-            close(fds[0]);
-            // It is done, or takes too long.
-            let mut status: c_int = 0;
-            if sys::now() >= until {
-                kill(pid, 9);
-            }
-            while waitpid(pid, &mut status, 0) < 0 && *sys::errno_location() == 4 {}
-            if status != 0 || out.bytes().is_empty() {
-                *out = Text::new();
-                out.push(b"!the heap could not be read\n");
             }
         }
-    }
 
-    /// The function of C or of the runtime that holds `pc`, when the
-    /// executable still names it.
-    pub fn symbol(pc: usize) -> &'static [u8] {
-        #[repr(C)]
-        struct Info {
-            file: *const c_char,
-            base: *mut c_void,
-            name: *const c_char,
-            at: *mut c_void,
-        }
-        unsafe extern "C" {
-            fn dladdr(a: *const c_void, info: *mut Info) -> c_int;
-        }
-        let mut info = Info {
-            file: core::ptr::null(),
-            base: core::ptr::null_mut(),
-            name: core::ptr::null(),
-            at: core::ptr::null_mut(),
-        };
-        // SAFETY: `info` is writable; the name is a C string that lives as
-        // long as its library.
-        unsafe {
-            if dladdr(pc as *const c_void, &mut info) == 0 || info.name.is_null() {
-                return b"";
+        /// The function of C or of the runtime that holds `pc`, when the
+        /// executable still names it.
+        pub fn symbol(pc: usize) -> &'static [u8] {
+            #[repr(C)]
+            struct Info {
+                file: *const c_char,
+                base: *mut c_void,
+                name: *const c_char,
+                at: *mut c_void,
             }
-            core::ffi::CStr::from_ptr(info.name).to_bytes()
+            unsafe extern "C" {
+                fn dladdr(a: *const c_void, info: *mut Info) -> c_int;
+            }
+            let mut info = Info {
+                file: core::ptr::null(),
+                base: core::ptr::null_mut(),
+                name: core::ptr::null(),
+                at: core::ptr::null_mut(),
+            };
+            // SAFETY: `info` is writable; the name is a C string that lives as
+            // long as its library.
+            unsafe {
+                if dladdr(pc as *const c_void, &mut info) == 0 || info.name.is_null() {
+                    return b"";
+                }
+                core::ffi::CStr::from_ptr(info.name).to_bytes()
+            }
         }
     }
 }

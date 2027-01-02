@@ -226,10 +226,10 @@ value Plan(
     }
 
     pub get start: String = match kind {
-        "cpu"    -> "cpu start $hz"
-        "wall"   -> "cpu start $hz wall"
-        "locks"  -> "waits start"
-        else     -> if all { "memory start 1" } else { "memory start" }
+        "cpu"   -> "cpu start $hz"
+        "wall"  -> "cpu start $hz wall"
+        "locks" -> "waits start"
+        else    -> if all { "memory start 1" } else { "memory start" }
     }
 }
 
@@ -280,12 +280,12 @@ fun collect(p: Plan, program: Attached, build: String): Result<String, any Error
             program.ask("cpu stop")?
             program.ask("cpu read")?
         }
-        "heap" -> {
+        "heap"         -> {
             let read = program.ask("heap")?
             program.ask("memory stop")?
             read
         }
-        else   -> {
+        else           -> {
             // Read before it stops: afterwards blocks are freed unseen.
             let read = program.ask("${p.topic} read")?
             program.ask("${p.topic} stop")?
@@ -385,9 +385,6 @@ fun launch(args: List<String>): Result<Int, any Error> {
         return Err(ToolError(USAGE))
     }
     let p = planOf(a.words[0], a)?
-    if os.target().contains("windows") {
-        return Err(ToolError("`dovy profile` does not run on Windows yet"))
-    }
     // From here on Ctrl-C ends the recording, not this program.
     let stop = Stop(os.signals(os.Signal.Hangup))
     _ = stop.asked()
@@ -437,7 +434,10 @@ fun launch(args: List<String>): Result<Int, any Error> {
     }
     // The program goes on from here, or ends.
     program.close()
-    let status = ended(child, stop)?
+    let code = ended(child, stop)?
+    // As Windows says that Ctrl-C ended a program.
+    let interrupted = code == 0xC000013A or code == 0xC000013A - 0x100000000
+    let status = if interrupted { -2 } else { code }
     match text {
         Ok(t)  -> keep(p, t, "${child.id}")?
         Err(e) -> return Err(

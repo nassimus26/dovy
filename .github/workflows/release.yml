@@ -128,6 +128,8 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE NOTICE README.md "dist/$name/"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/release/dovy.exe "dist/$name/"
+            # `dovy monitor` and `dovy profile`, beside `dovy`.
+            target/release/dovy build --release tools/monitor -o "dist/$name/dovy-monitor.exe"
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
             echo "ASSET=dist/$name.zip" >> "$GITHUB_ENV"
           else

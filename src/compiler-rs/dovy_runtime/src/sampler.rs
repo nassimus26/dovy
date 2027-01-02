@@ -74,6 +74,17 @@ impl Sample {
         self.state.store(TAKEN, Ordering::Release);
     }
 
+    /// The same by the diagnostics thread, where it has the stack.
+    #[cfg(windows)]
+    pub(crate) fn put(&self, stack: &[usize], fiber: u64) {
+        for (to, from) in self.stack.iter().zip(stack) {
+            to.store(*from, Ordering::Relaxed);
+        }
+        self.count.store(stack.len(), Ordering::Relaxed);
+        self.fiber.store(fiber as usize, Ordering::Relaxed);
+        self.state.store(TAKEN, Ordering::Release);
+    }
+
     /// Called by the handler before [`Sample::take`]: where the carrier is,
     /// and its registers.
     pub(crate) fn note(&self, place: [usize; 4], registers: impl Iterator<Item = usize>) {
@@ -201,6 +212,17 @@ impl Stacks {
     pub(crate) unsafe fn stack(&self, at: usize) -> &[usize] {
         // SAFETY: guaranteed by the caller.
         unsafe { core::slice::from_raw_parts(self.words.add(at + 3), *self.words.add(at + 2)) }
+    }
+
+    /// The stack at the place `at` of the recording that lies at `of` in
+    /// `mem`, a copy of this process, into `to`, and its length.
+    pub(crate) fn read(mem: &mut impl crate::heap::Memory, of: usize, at: usize, to: &mut [usize; DEPTH]) -> usize {
+        let words = mem.word(of + core::mem::offset_of!(Stacks, words)).unwrap_or(0);
+        let n = if words == 0 || at == 0 { 0 } else { mem.word(words + (at + 2) * 8).unwrap_or(0).min(DEPTH) };
+        for (i, to) in to.iter_mut().take(n).enumerate() {
+            *to = mem.word(words + (at + 3 + i) * 8).unwrap_or(0);
+        }
+        n
     }
 
     /// Count `stack` once more and add `value` to its sum: its place, or 0
@@ -491,6 +513,11 @@ fn request(line: &[u8], out: &mut Text) {
     match (words.next().unwrap_or(b""), words.next().unwrap_or(b"")) {
         (b"stats", _) => crate::fs::stats_text(&mut |b| out.push(b)),
         (b"stacks", _) => stacks(out),
+        (b"program", _) => {
+            let mut path = [0; 4096];
+            let n = sys::exe_path(&mut path);
+            out.push(&path[..n]);
+        }
         (b"cpu", b"start") => {
             let hz = words.next().and_then(number).unwrap_or(99).clamp(1, 10_000);
             if !sys::handle_profile(fiber::on_profile) {

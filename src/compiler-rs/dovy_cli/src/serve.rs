@@ -30,9 +30,6 @@ fn find(name: &str, named: &str) -> Option<PathBuf> {
 fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) -> Result<ExitCode, String> {
     let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     let Some(program) = find(&name, named) else {
-        if cfg!(windows) && source == "tools/monitor" {
-            return Err(format!("`dovy {command}` works on macOS and Linux, not on Windows yet"));
-        }
         return Err(format!(
             "`dovy {command}` runs `{name}`, which is not beside `dovy` nor on PATH: it ships in the release archives, \
              or build it with `dovy build --release {source} -o {name}` (or set {named} to its path)"
@@ -50,6 +47,19 @@ fn start(command: &str, name: &str, source: &str, named: &str, args: &[&str]) ->
     }
     #[cfg(not(unix))]
     {
+        // Ctrl-C reaches both: this process leaves the answer to the other.
+        #[cfg(windows)]
+        {
+            unsafe extern "system" fn left_to_it(kind: u32) -> i32 {
+                i32::from(kind <= 1)
+            }
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn SetConsoleCtrlHandler(handler: unsafe extern "system" fn(u32) -> i32, add: i32) -> i32;
+            }
+            // SAFETY: a handler that lives as long as the program.
+            unsafe { SetConsoleCtrlHandler(left_to_it, 1) };
+        }
         let status = command.status().map_err(|e| format!("cannot run {}: {e}", program.display()))?;
         Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
     }

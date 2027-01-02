@@ -1506,8 +1506,9 @@ mod imp {
         if ok == 0 { 0 } else { n as usize }
     }
 
+    /// No signal interrupts a thread here: [`crate::look`] stops it.
     pub fn handle_profile(_: unsafe extern "C" fn(i32, *const u8, *const u8)) -> bool {
-        false
+        true
     }
 
     /// # Safety
@@ -1528,15 +1529,39 @@ mod imp {
         (core::ptr::null(), 0)
     }
 
+    /// The environment block of this thread, which [`crate::look`] finds its
+    /// number and the bounds of its stack in.
     pub fn thread_id() -> usize {
-        0
+        let v: usize;
+        // SAFETY: the block's own address is a field of it on x64, and a
+        // register on Arm.
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            core::arch::asm!("mov {}, gs:[0x30]", out(reg) v, options(nostack, readonly, preserves_flags));
+            #[cfg(target_arch = "aarch64")]
+            core::arch::asm!("mov {}, x18", out(reg) v, options(nomem, nostack, preserves_flags));
+        }
+        v
     }
 
-    pub fn interrupt(_: usize) -> bool {
-        false
+    /// Stop this thread for `nanos` nanoseconds, less than a second. The
+    /// system counts in milliseconds: for less than half of one, the thread
+    /// only lets others run until it is over.
+    pub fn pause(nanos: u64) {
+        unsafe extern "system" {
+            fn Sleep(ms: u32);
+        }
+        if nanos >= 500_000 {
+            // SAFETY: always safe to call.
+            unsafe { Sleep(nanos.div_ceil(1_000_000).min(999) as u32) };
+            return;
+        }
+        let until = now() + nanos;
+        while now() < until {
+            // SAFETY: as above.
+            unsafe { Sleep(0) };
+        }
     }
-
-    pub fn pause(_: u64) {}
 
     pub fn write_stderr(bytes: &[u8]) {
         write_handle(STD_ERROR_HANDLE, bytes)
@@ -1550,6 +1575,7 @@ mod imp {
     pub fn exit(code: i32) -> ! {
         crate::record::ended(code, false);
         crate::stats::report();
+        crate::diag::leaving();
         // SAFETY: always safe to call; the runtime buffers no output.
         unsafe { ExitProcess(code as u32) }
     }

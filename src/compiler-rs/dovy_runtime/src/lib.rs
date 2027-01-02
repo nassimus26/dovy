@@ -34,8 +34,12 @@ mod heap;
 mod io;
 mod leaks;
 mod live;
+#[cfg(windows)]
+mod look;
 mod net;
 mod pool;
+#[cfg(windows)]
+mod port;
 mod process;
 mod profile;
 mod record;
@@ -4642,6 +4646,7 @@ pub(crate) fn crashed(code: u32, pc: usize, fp: usize) {
     out(b")\n");
     trace::print_interrupted(pc, fp, &mut out);
     sys::write_stderr(&text[..len]);
+    flight::ended();
 }
 
 /// A failure of the runtime itself, with no source position.

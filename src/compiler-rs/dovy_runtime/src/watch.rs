@@ -467,20 +467,28 @@ pub(crate) fn with_blocks<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// Call `f` with the address, the size and the allocating stack of each
-/// recorded block that lives. Inside [`with_blocks`], or in a copy of the
-/// process that was made there.
-pub(crate) fn each_block(f: &mut dyn FnMut(usize, usize, &[usize])) {
-    // SAFETY: nobody changes the recording.
-    unsafe {
-        let heap = &*(&raw const HEAP);
-        for i in 0..heap.room {
-            let b = *heap.blocks.add(i);
-            if b.at != 0 {
-                f(b.at, b.weight, heap.made.stack(b.stack));
-            }
-        }
-    }
+/// How many recorded blocks there may be in `mem`, a copy of this process
+/// that was made in [`with_blocks`].
+pub(crate) fn blocks(mem: &mut impl crate::heap::Memory) -> usize {
+    mem.word(&raw const HEAP as usize + core::mem::offset_of!(Heap, room)).unwrap_or(0)
+}
+
+/// The address, the weight and the length of the allocating stack of the
+/// recorded block `i` in such a copy, if there is one that lives; its stack
+/// into `stack`.
+pub(crate) fn block(
+    mem: &mut impl crate::heap::Memory,
+    i: usize,
+    stack: &mut [usize; DEPTH],
+) -> Option<(usize, usize, usize)> {
+    use core::mem::offset_of;
+    let heap = &raw const HEAP as usize;
+    let b = mem.word(heap + offset_of!(Heap, blocks))? + i * size_of::<Block>();
+    let at = mem.word(b + offset_of!(Block, at)).filter(|at| *at != 0)?;
+    let weight = mem.word(b + offset_of!(Block, weight))?;
+    let place = mem.word(b + offset_of!(Block, stack))?;
+    let n = Stacks::read(mem, heap + offset_of!(Heap, made), place, stack);
+    Some((at, weight, n))
 }
 
 /// The name of the type of the block at `at`, from its header, which may

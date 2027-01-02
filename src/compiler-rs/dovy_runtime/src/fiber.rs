@@ -7632,9 +7632,11 @@ pub(crate) fn interrupt_carriers(foreign: bool) -> usize {
             n += 1;
             return;
         }
-        // A racy read, as a hint: an idle carrier has nothing to show.
+        // A racy read, as a hint: an idle carrier has nothing to show, but
+        // to a snapshot of the heap where its stack cannot be read without.
         // SAFETY: a `bool` in place.
-        if thread == 0 || unsafe { (&raw const w.idle).read_volatile() } || !w.sample.ask() {
+        let idle = unsafe { (&raw const w.idle).read_volatile() } && !(cfg!(windows) && crate::heap::looks());
+        if thread == 0 || idle || !w.sample.ask() {
             return;
         }
         // SAFETY: as above, a racy read of a word.
@@ -7643,13 +7645,44 @@ pub(crate) fn interrupt_carriers(foreign: bool) -> usize {
             n += 1;
             return;
         }
-        if sys::interrupt(thread) {
+        if interrupt(w, thread) {
             n += 1;
         } else {
             w.sample.unask();
         }
     });
     n
+}
+
+/// Have the carrier `w`, whose thread is `thread`, look at its stack.
+#[cfg(not(windows))]
+fn interrupt(_: &Worker, thread: usize) -> bool {
+    sys::interrupt(thread)
+}
+
+/// Look at the stack of the carrier `w` in its stead: no signal reaches it.
+#[cfg(windows)]
+fn interrupt(w: &Worker, thread: usize) -> bool {
+    let mut stack = [0; crate::diag::DEPTH];
+    let (mut id, mut dovy) = (0, true);
+    // SAFETY: the carrier stands still: the fiber it runs is not freed.
+    let mut fiber = || unsafe {
+        let me = (&raw const w.current).read_volatile();
+        if !me.is_null() {
+            id = (*me).id;
+            // A carrier's own fiber runs no Dovy code.
+            dovy = !(w.own_stack && core::ptr::eq(me, &raw const w.base));
+        }
+    };
+    let Some(look) = crate::look::look(thread, &mut stack, &mut fiber) else { return false };
+    if !dovy {
+        return false;
+    }
+    if crate::heap::looks() {
+        w.sample.note(look.place, look.registers.into_iter());
+    }
+    w.sample.put(&stack[..look.count], id);
+    true
 }
 
 /// The handler of the profiler's signal, on the carrier it interrupted.
@@ -7708,6 +7741,15 @@ unsafe fn bounds(w: *mut Worker, sp: usize, fp: usize) -> (usize, usize, usize, 
     }
 }
 
+/// Whether the stacks of other fibers can be read: where a frame record is
+/// found in them, or the system unwinds them.
+const SEEN: bool = CHECKED || cfg!(windows);
+
+/// Whether `main` runs on a stack whose variables and frames can be found.
+fn main_seen() -> bool {
+    cfg!(windows) || MAIN_C_TOP.load(Ordering::Relaxed) != 0
+}
+
 /// The most parked fibers whose stacks are shown.
 const SHOWN: usize = 10_000;
 
@@ -7724,7 +7766,7 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
         lock_since: u64,
         stack: [usize; DEPTH],
     }
-    if !CHECKED || INIT.load(Ordering::Acquire) != 2 {
+    if !SEEN || INIT.load(Ordering::Acquire) != 2 {
         return 0;
     }
     // Room is made before the list's lock is taken, which fibers that
@@ -7788,9 +7830,31 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
             Park::Io(_, true) => b"waiting to write",
         };
         let sp = if idle_sp != 0 { idle_sp } else { (&raw const (*p).sp).read_volatile() as usize };
+        #[cfg(windows)]
+        {
+            let _ = main;
+            (*to).count = if idle_sp != 0 {
+                let w = (&raw const (*p).worker).read_volatile();
+                let mut stack = [0; DEPTH];
+                // The first is where the system waits.
+                let n = crate::look::look((*w).thread.load(Ordering::Acquire), &mut stack, &mut || {})
+                    .map_or(1, |l| l.count);
+                (&mut (*to).stack)[..n - 1].copy_from_slice(&stack[1..n]);
+                n - 1
+            } else if sp != 0 {
+                crate::look::parked(sp, &mut (*to).stack)
+            } else {
+                0
+            };
+            return;
+        }
+        #[cfg(not(windows))]
         let stack = (*p).stack as usize;
+        #[cfg(not(windows))]
         let inside = main || (sp >= stack && sp < stack + STACK_SIZE);
+        #[cfg(not(windows))]
         let high = (sp | (STACK_SIZE - 1)) + 1;
+        #[cfg(not(windows))]
         if sp != 0 && inside && sp + (arch::RETURN_SLOT + 1).max(arch::FRAME_WORDS) * 8 <= high {
             let (from, fp) = if idle_sp != 0 {
                 (sp, 0)
@@ -7802,7 +7866,7 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
     };
     // SAFETY: the first worker, set up before `INIT` was 2.
     unsafe {
-        if MAIN_C_TOP.load(Ordering::Relaxed) != 0 && !(*WORKERS).own_stack {
+        if main_seen() && !(*WORKERS).own_stack {
             look(&raw mut (*WORKERS).base, 0, true);
         }
     }
@@ -7831,7 +7895,7 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
 /// known where its stack is in use: only the end is given.
 pub(crate) fn each_stack(mem: &mut impl crate::heap::Memory, f: &mut dyn FnMut(crate::heap::Stack)) {
     use core::mem::offset_of;
-    if !CHECKED || INIT.load(Ordering::Acquire) != 2 {
+    if !SEEN || INIT.load(Ordering::Acquire) != 2 {
         return;
     }
     let mut look = |mem: &mut dyn FnMut(usize) -> usize, p: usize, main: bool| {
@@ -7843,13 +7907,33 @@ pub(crate) fn each_stack(mem: &mut impl crate::heap::Memory, f: &mut dyn FnMut(c
         let (fresh, off_cpu) = (byte(offset_of!(Fiber, fresh)) != 0, byte(offset_of!(Fiber, off_cpu)) != 0);
         let more = [mem(p + offset_of!(Fiber, context)), if fresh { mem(p + offset_of!(Fiber, arg)) } else { 0 }];
         let mut s = crate::heap::Stack { sp: 0, high: 0, pc: 0, fp: 0, more, registers: 0 };
+        #[cfg(windows)]
+        {
+            let _ = main;
+            if off_cpu && !fresh {
+                s.sp = mem(p + offset_of!(Fiber, sp));
+                s.high = if s.sp != 0 { mem(crate::look::end_word(s.sp)) } else { 0 };
+            } else if !fresh {
+                // On a carrier, whose stack the system keeps the end of.
+                let w = mem(p + offset_of!(Fiber, worker));
+                if w != 0 && mem(w + offset_of!(Worker, current)) == p {
+                    let thread = mem(w + offset_of!(Worker, thread));
+                    s.high = mem(thread + 8);
+                }
+            }
+            f(s);
+            return;
+        }
+        #[cfg(not(windows))]
         let mut idle_sp = 0;
+        #[cfg(not(windows))]
         if !fresh && !off_cpu {
             let w = mem(p + offset_of!(Fiber, worker));
             if w != 0 && mem(w + offset_of!(Worker, current)) == p {
                 idle_sp = mem(w + offset_of!(Worker, idle_sp));
             }
         }
+        #[cfg(not(windows))]
         if !fresh && (off_cpu || idle_sp != 0) {
             let sp = if idle_sp != 0 { idle_sp.next_multiple_of(8) } else { mem(p + offset_of!(Fiber, sp)) };
             let stack = mem(p + offset_of!(Fiber, stack));
@@ -7862,13 +7946,14 @@ pub(crate) fn each_stack(mem: &mut impl crate::heap::Memory, f: &mut dyn FnMut(c
             let stack = if main { MAIN_STACK.load(Ordering::Relaxed) } else { mem(p + offset_of!(Fiber, stack)) };
             s.high = stack + STACK_SIZE;
         }
+        #[cfg(not(windows))]
         f(s);
     };
     let mut word = |a: usize| mem.word(a).unwrap_or(0);
     // SAFETY: addresses of statics, and of the first worker's fiber.
     unsafe {
         let workers = word((&raw const WORKERS) as usize);
-        if MAIN_C_TOP.load(Ordering::Relaxed) != 0 && workers != 0 && !(*WORKERS).own_stack {
+        if main_seen() && workers != 0 && !(*WORKERS).own_stack {
             look(&mut word, workers + offset_of!(Worker, base), true);
         }
         let mut p = word((&raw const dovy_debug_fibers.head) as usize);
@@ -7891,7 +7976,9 @@ pub(crate) fn each_lazy(mem: &mut impl crate::heap::Memory, f: &mut dyn FnMut(us
 
 /// Where `switch` saves the frame pointer, and how many words it pushes in
 /// all, the return address included.
+#[cfg(not(windows))]
 const FP_SLOT: usize = if cfg!(target_arch = "aarch64") { 10 } else { 5 };
+#[cfg(not(windows))]
 const SAVED_WORDS: usize = if cfg!(target_arch = "aarch64") { arch::FRAME_WORDS } else { arch::FRAME_WORDS + 1 };
 
 /// Call `f` on the pool of every worker.
