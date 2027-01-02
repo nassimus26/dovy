@@ -234,7 +234,9 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .home-pkgs h3 small { font-size: .85rem; font-weight: 400; color: var(--ink-2); }
 .home-pkgs dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; margin: 0; }
 @media (max-width: 1000px) { .home-pkgs dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .home-pkgs dl { grid-template-columns: 1fr; gap: 12px; } }
+.home-pkgs .wide { grid-column: span 2; }
+.home-pkgs .all { grid-column: 1 / -1; }
+@media (max-width: 640px) { .home-pkgs dl { grid-template-columns: 1fr; gap: 12px; } .home-pkgs .wide { grid-column: auto; } }
 .home-pkgs dt { font-size: .8rem; font-weight: 700; color: var(--ink-2); margin-bottom: 2px; }
 .home-pkgs dd { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: .92rem; }
 

@@ -41,11 +41,18 @@ GROUPS = [
     ("Services and AI agents", [
         ("mcp", "Tools for AI agents (MCP)", "Lets AI agents call the methods of your service.", "docs/10-web-services.html#tools-for-ai-agents"),
         ("validators", "Validators", "Checks phone numbers, IBANs, postal codes, VAT numbers and more.", SERVICES + "#phone-numbers-bank-accounts-and-national-identifiers"),
+        ("gateway", "API gateway", "One door to several services, with sign-in, limits, timeouts and retries.", "docs/10-web-services.html#an-api-gateway"),
+        ("flags", "Feature flags", "Turns a feature on for a share or a list of users, while the program runs.", SERVICES + "#feature-flags"),
+        ("hypermedia", "Links in responses", "Adds the next page and related addresses to your API's answers.", "docs/10-web-services.html#links-in-responses"),
         ("keystore_java", "Java key stores", "Opens the certificates and keys of a Java application.", None),
     ]),
     ("Messages and background jobs", [
         ("dovyflow", "Dovy-Flow", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/getting-started.html"),
         ("dovyflow_web", "Dovy-Flow web pages", "Watch, start and restart flows from a browser.", "dovy-flow/web.html"),
+        ("dovycache_flow", "Dovy-Flow on Dovy-Cache", "Keeps jobs in Dovy-Cache, or in Redis.", "dovy-flow/on-dovy-cache.html"),
+        ("dovyflow_studio", "Dovy-Flow Studio", "Draws flows in the browser, with versions, trial runs and rights.", "dovy-flow/studio.html"),
+        ("batch", "Batch jobs", "Works through many rows in chunks, and restarts where it stopped.", SERVICES + "#batch-jobs"),
+        ("outbox", "Messages sent with a change", "Saves a message with a database change, then sends it at least once (the outbox).", SERVICES + "#the-outbox-messages-sent-with-a-change"),
         ("jobs", "Background jobs", "Runs work later, with retries and schedules, even after a crash.", "dovy-flow/jobs.html"),
         ("dovydb_flow", "Dovy-Flow on Dovy-DB", "Keeps jobs and flows in Dovy-DB.", "dovy-flow/getting-started.html"),
         ("dovystream", "Dovy-Broker", "Runs a message broker for Kafka's clients, inside your program.", "dovy-broker/getting-started.html"),
@@ -59,6 +66,30 @@ GROUPS = [
     ("Interfaces and 3D", [
         ("ui", "Dovy-UI", "Builds windows, buttons, lists and forms for your application.", "dovy-ui/getting-started.html"),
         ("dovy3d", "Dovy-3D", "Reads, changes and draws 3D models.", "dovy-3d/getting-started.html"),
+        ("dovy3dui", "3D views in Dovy-UI", "Shows a 3D scene in a window, turned and zoomed by mouse or touch.", "dovy-3d/viewport.html"),
+    ]),
+    ("Sign-in for companies", [
+        ("security_ldap", "LDAP and Active Directory", "Signs people in with the company's directory, its groups as roles.", "docs/17-security.html#signing-in-with-an-ldap-directory-or-active-directory"),
+        ("security_saml", "SAML", "Signs people in through the company's SAML 2.0 login page.", "docs/17-security.html#signing-in-with-saml"),
+        ("security_kerberos", "Kerberos", "Signs people in with the session of their Windows or company computer.", "docs/17-security.html#signing-in-with-kerberos"),
+    ]),
+    ("Dovy-DB and Dovy-Cache, part by part", [
+        ("dovydb_server", "Server", "Serves Dovy-DB to PostgreSQL's clients.", "dovy-db/operations.html"),
+        ("dovydb_cluster", "Cluster", "Runs Dovy-DB on several machines, and survives the loss of one.", "dovy-db/clusters.html"),
+        ("dovydb_replica", "Replication", "Keeps the whole database on 3 or 5 machines that agree on each commit.", "dovy-db/replication.html"),
+        ("dovydb_s3", "Backups in S3", "Keeps backups of Dovy-DB in S3 storage.", "dovy-db/backup-and-restore.html"),
+        ("dovydb_migrate", "Schema versioning", "Runs numbered migrations on a Dovy-DB inside your program, for every kind of data.", "docs/30-database-schema-versioning.html"),
+        ("dovydb_replicate", "In step with PostgreSQL", "Keeps Dovy-DB and PostgreSQL in step, in both directions.", "dovy-db/cross-database-replication.html"),
+        ("dovydb_replicate_stream", "Changes to Kafka", "Sends Dovy-DB's changes to Kafka or Dovy-Broker, and reads them back.", "dovy-db/cross-database-replication.html"),
+        ("dovydb_documents", "Documents", "Keeps documents in Dovy-DB, with indexes and queries.", "dovy-db/data-models.html"),
+        ("dovydb_keyspaces", "Keys and values", "Keeps keys and values in Dovy-DB, with expiry.", "dovy-db/data-models.html"),
+        ("dovydb_search", "Full-text search", "Finds words in the texts kept in Dovy-DB.", "dovy-db/full-text-search.html"),
+        ("dovydb_vectors", "Vector search", "Finds the closest in meaning, in Dovy-DB.", "dovy-db/data-models.html"),
+        ("dovydb_hybrid", "Search by words and meaning", "Ranks by words and by meaning together, in Dovy-DB.", "dovy-db/full-text-search.html"),
+        ("dovydb_geo", "Places", "Finds what is near a point or inside an area, in Dovy-DB.", "dovy-db/geospatial.html"),
+        ("dovydb_graph", "Graphs", "Follows links between things kept in Dovy-DB.", "dovy-db/data-models.html"),
+        ("dovydb_timeseries", "Time series", "Keeps measures over time in Dovy-DB.", "dovy-db/data-models.html"),
+        ("dovylua", "Lua scripts", "Runs the Lua scripts of Redis clients in Dovy-Cache.", "dovy-cache/transactions-and-scripts.html"),
     ]),
 ]
 # The parts of Dovy-UI for one system each, folded under "Read more".
@@ -71,10 +102,13 @@ PARTS = [
     ("uimetal", "Metal", "Draws Dovy-UI on the graphics card of a Mac.", RENDERING),
     ("uid3d12", "Direct3D 12", "Draws Dovy-UI on the graphics card on Windows.", RENDERING),
     ("uivulkan", "Vulkan", "Draws Dovy-UI on the graphics card on Linux.", RENDERING),
+    ("uishellios", "iPhone and iPad", "Shows Dovy-UI on iPhone and iPad.", "dovy-ui/platforms.html"),
+    ("uishellandroid", "Android", "Shows Dovy-UI on Android.", "dovy-ui/platforms.html"),
+    ("uiweb", "Web browser", "Shows Dovy-UI in a web page.", "dovy-ui/the-web.html"),
 ]
 MORE = "More packages"
 # Former name -> today's: the former one is listed only until the other is out.
-FORMER = {"jobs": "dovyflow"}
+FORMER = {"jobs": "dovyflow", "dovydb_jobs": "dovydb_flow", "dovycache_jobs": "dovycache_flow"}
 
 
 def published(index):
@@ -125,7 +159,10 @@ def home(index):
         links = [f'<a href="ecosystem.html#pkg-{html.escape(r[0]["name"])}">{html.escape(r[1])}</a>' for r in rows]
         if parts and any(r[0]["name"] == "ui" for r in rows):
             links.append(f'<a href="ecosystem.html#{slug(UI_PARTS)}">{UI_PARTS}</a>')
-        out += f'        <div><dt>{html.escape(title)}</dt><dd>{"".join(links)}</dd></div>\n'
+        # A long list takes two columns of the page, one of packages new to
+        # GROUPS the whole width.
+        wide = ' class="all"' if title == MORE else ' class="wide"' if len(rows) > 10 else ""
+        out += f'        <div{wide}><dt>{html.escape(title)}</dt><dd>{"".join(links)}</dd></div>\n'
     return out + '        '
 
 
