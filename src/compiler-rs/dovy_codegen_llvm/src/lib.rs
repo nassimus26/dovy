@@ -2690,7 +2690,7 @@ impl<'m, 'p> FnGen<'m, 'p> {
                 DbgTy::Float { bits: 64 } => add_part(out, at, 8, "double"),
                 DbgTy::Int { bits, .. } | DbgTy::Float { bits } => add_whole(out, at, u32::from(bits) / 8),
                 DbgTy::Tag(tag) => add_whole(out, at, u32::from(self.m.program.tags[tag as usize].bytes)),
-                DbgTy::Bytes | DbgTy::Class(_) => add_part(out, at, 8, "ptr"),
+                DbgTy::Bytes | DbgTy::Class(_) | DbgTy::List(_) => add_part(out, at, 8, "ptr"),
                 DbgTy::String => add_part(out, at, 8, "ptr") && add_part(out, at + 8, 8, "i64"),
                 DbgTy::Value(v) => self.add_parts(v, at, out),
             };

@@ -7,28 +7,21 @@
 //! run them, stop on lines, step and read variables. `dovy dap` stands in
 //! front of it: it builds the program named in the `launch` request,
 //! points the request at the executable, teaches lldb to show Dovy values
-//! (strings as text), shows parked fibers as threads through an lldb
-//! plugin (`dap_fibers.py`), and passes every other message through
-//! unchanged. Logical stacks are added here as the runtime grows them.
+//! and to evaluate Dovy expressions (`dap_values.py`), which the watches,
+//! the hovers and the conditions of breakpoints then use ([`Desk`]), and
+//! shows parked fibers as threads through an lldb plugin (`dap_fibers.py`).
+//! Every other message passes through unchanged. Logical stacks are added
+//! here as the runtime grows them.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// lldb commands run before the program starts: readable Dovy values.
-const INIT_COMMANDS: &[&str] = &[
-    // A string is UTF-8 bytes and a length, not terminated by zero; one of up to 7
-    // bytes may lie in the pointer's own word, whose lowest bit is then set.
-    "type summary add --category dovy -x \"^String$\" --python-script \"p = valobj.GetChildMemberWithName('ptr').GetValueAsUnsigned(); n = valobj.GetChildMemberWithName('len').GetValueAsUnsigned(); e = lldb.SBError(); b = (p.to_bytes(8, 'little')[1:n + 1] if p & 1 else valobj.GetProcess().ReadMemory(p, n, e)) if n else b''; return chr(34) + (b or b'').decode('utf-8', 'replace') + chr(34)\"",
-    // A list is the address of a block: a header of 16 bytes, then the length.
-    "type summary add --category dovy -x \"^List$\" --python-script \"n = valobj.GetChildAtIndex(0).GetValueAsUnsigned(); c = valobj.GetProcess().ReadUnsignedFromMemory(n + 16, 8, lldb.SBError()) if n else 0; return str(c) + (' element' if c == 1 else ' elements')\"",
-    // An object is a pointer to its fields; those that are objects too are
-    // only named, since they may lead back to it.
-    "type summary add --category dovy -x \"^[A-Z][^*]* [*]$\" --python-script \"t = valobj.GetType().GetPointeeType(); k = lambda c: (c.GetType().GetPointeeType().GetName() + '(...)' if c.GetValueAsUnsigned() else 'null') if c.TypeIsPointerType() else (c.GetSummary() or c.GetValue() or '...'); f = [valobj.GetChildAtIndex(i) for i in range(min(valobj.GetNumChildren(), 6))]; return '' if t.GetTypeClass() != lldb.eTypeClassStruct or not valobj.GetValueAsUnsigned() else t.GetName() + '(' + ', '.join(c.GetName() + ' = ' + k(c) for c in f) + (', ...' if valobj.GetNumChildren() > 6 else '') + ')'\"",
-    "type category enable dovy",
-];
+/// What teaches lldb to show Dovy's values and to evaluate its expressions.
+const VALUES: &str = include_str!("dap_values.py");
 
 /// Run the adapter on standard input and output.
 pub fn run() -> Result<(), String> {
@@ -42,47 +35,33 @@ pub fn run() -> Result<(), String> {
     let to_adapter = child.stdin.take().unwrap();
     let from_adapter = child.stdout.take().unwrap();
 
-    // Messages from lldb-dap go to the editor unchanged, but for one
-    // thing. lldb-dap answers the first `threads` request after
-    // `configurationDone` with the threads it saw at launch, so that an
-    // editor can pause a running program; an editor that asks only once
-    // the program stops (as `dovy dap`'s tests do, and as some editors
-    // do) would see that stale list, without its carriers and parked
-    // fibers. When the program stops before the editor asked, the adapter
-    // asks first, and its answer is dropped. Both directions write to the
-    // editor, so they share a lock on standard output; both write to
-    // lldb-dap, so it is shared too.
+    // Messages pass through the desk, which changes a few. Both directions
+    // write to the editor, so they share a lock on standard output; both
+    // write to lldb-dap, so it is shared too.
     let out = std::sync::Arc::new(std::sync::Mutex::new(()));
     let out2 = out.clone();
     let to_adapter = std::sync::Arc::new(std::sync::Mutex::new(Some(to_adapter)));
     let to_adapter2 = to_adapter.clone();
-    let launch_threads = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let launch_threads2 = launch_threads.clone();
+    let desk = std::sync::Arc::new(std::sync::Mutex::new(Desk::default()));
+    let desk2 = desk.clone();
     let pump = std::thread::spawn(move || {
         let mut from_adapter = BufReader::new(from_adapter);
-        let mut own: Vec<i64> = Vec::new();
         while let Ok(Some(body)) = read_message(&mut from_adapter) {
-            if let Ok(m) = serde_json::from_slice::<Value>(&body) {
-                if m["type"] == "response" && m["request_seq"].as_i64().is_some_and(|s| own.contains(&s)) {
-                    own.retain(|s| Some(*s) != m["request_seq"].as_i64());
-                    continue;
-                }
-                if m["type"] == "event"
-                    && m["event"] == "stopped"
-                    && launch_threads2.swap(false, std::sync::atomic::Ordering::SeqCst)
-                {
-                    let seq = OWN_SEQ + own.len() as i64;
-                    let request = json!({ "seq": seq, "type": "request", "command": "threads", "arguments": {} });
-                    if to_adapter2
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .is_some_and(|a| forward(a, &serde_json::to_vec(&request).unwrap()).is_ok())
-                    {
-                        own.push(seq);
+            let mut passed = Some(body);
+            if let Ok(m) = serde_json::from_slice::<Value>(passed.as_ref().unwrap()) {
+                let (own, answer) = desk2.lock().unwrap().from_adapter(m);
+                if let Some(a) = to_adapter2.lock().unwrap().as_mut() {
+                    for request in own {
+                        let _ = forward(a, &serde_json::to_vec(&request).unwrap());
                     }
                 }
+                match answer {
+                    Answer::Same => {}
+                    Answer::Nothing => passed = None,
+                    Answer::Other(m) => passed = Some(serde_json::to_vec(&m).unwrap()),
+                }
             }
+            let Some(body) = passed else { continue };
             let _guard = out2.lock().unwrap();
             let mut stdout = std::io::stdout().lock();
             if stdout.write_all(&frame(&body)).and_then(|()| stdout.flush()).is_err() {
@@ -100,13 +79,6 @@ pub fn run() -> Result<(), String> {
                 continue;
             }
         };
-        if message["type"] == "request" {
-            match message["command"].as_str() {
-                Some("configurationDone") => launch_threads.store(true, std::sync::atomic::Ordering::SeqCst),
-                Some("threads") => launch_threads.store(false, std::sync::atomic::Ordering::SeqCst),
-                _ => {}
-            }
-        }
         if message["type"] == "request" && message["command"] == "launch" {
             if let Err(e) = prepare_launch(&mut message) {
                 let _guard = out.lock().unwrap();
@@ -115,6 +87,8 @@ pub fn run() -> Result<(), String> {
             }
             forward(to_adapter.lock().unwrap().as_mut().unwrap(), &serde_json::to_vec(&message).unwrap())?;
         } else {
+            let sent = desk.lock().unwrap().from_editor(&message);
+            let body = sent.map_or(body, |m| serde_json::to_vec(&m).unwrap());
             forward(to_adapter.lock().unwrap().as_mut().unwrap(), &body)?;
         }
     }
@@ -145,6 +119,271 @@ const ADAPTER_EXIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// The sequence numbers of the adapter's own requests to lldb-dap, far
 /// above an editor's.
 const OWN_SEQ: i64 = 1 << 40;
+
+/// What becomes of a message of lldb-dap's on its way to the editor.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Same,
+    Other(Value),
+    Nothing,
+}
+
+/// What an own request to lldb-dap was for.
+enum Asked {
+    /// Nothing that its answer changes.
+    Aside,
+    /// An editor's `evaluate`, by `dovy_eval`.
+    Eval(Value),
+    /// The value that `dovy_eval` found, by lldb's name for it: an answer
+    /// to the editor's request, whose children can be asked for.
+    Kept(Value, Value),
+    /// The editor's `evaluate` as it was, after `dovy_eval` could not tell:
+    /// a command of lldb's, a register. With what `dovy_eval` said.
+    Plain(Value, Option<String>),
+    /// The conditions of the breakpoints that this request set.
+    Conditions(Value),
+}
+
+/// The messages that are more than passed on, in the two directions.
+///
+/// - lldb-dap answers the first `threads` request after
+///   `configurationDone` with the threads it saw at launch, so that an
+///   editor can pause a running program; an editor that asks only once the
+///   program stops would see that stale list, without its carriers and
+///   parked fibers. When the program stops before the editor asked, the
+///   adapter asks first, and its answer is dropped.
+/// - An `evaluate` is a Dovy expression, read by `dovy_eval`
+///   (`dap_values.py`); what that cannot tell goes to lldb as it is.
+/// - The condition of a breakpoint is a Dovy expression too: lldb would
+///   read it as C, so the breakpoint is set without it, and `dovy_condition`
+///   gives it to the breakpoint before the editor hears of it.
+/// - A variable's `evaluateName`, which an editor watches it by, is the
+///   Dovy expression for it: `lines[0].name`.
+#[derive(Default)]
+struct Desk {
+    launched: bool,
+    sent: i64,
+    asked: HashMap<i64, Asked>,
+    /// Whether a breakpoint had a condition, and the requests that set
+    /// breakpoints since then that are not answered yet.
+    conditional: bool,
+    conditions: HashMap<i64, Value>,
+    /// The expression of the value whose children a reference gives, and
+    /// the `scopes` and `variables` requests not answered yet.
+    paths: HashMap<i64, String>,
+    open: HashMap<i64, Option<String>>,
+}
+
+impl Desk {
+    fn ask(&mut self, what: Asked, command: &str, arguments: Value) -> Value {
+        let seq = OWN_SEQ + self.sent;
+        self.sent += 1;
+        self.asked.insert(seq, what);
+        json!({ "seq": seq, "type": "request", "command": command, "arguments": arguments })
+    }
+
+    /// What goes to lldb-dap instead of the editor's `m`; None for `m`.
+    fn from_editor(&mut self, m: &Value) -> Option<Value> {
+        if m["type"] != "request" {
+            return None;
+        }
+        let seq = m["seq"].as_i64()?;
+        let arguments = &m["arguments"];
+        match m["command"].as_str()? {
+            "configurationDone" => self.launched = true,
+            "threads" => self.launched = false,
+            "scopes" => {
+                self.open.insert(seq, None);
+            }
+            "variables" => {
+                let path = self.paths.get(&arguments["variablesReference"].as_i64()?)?.clone();
+                self.open.insert(seq, Some(path));
+            }
+            "evaluate" => {
+                let expression = arguments["expression"].as_str()?.trim();
+                // lldb's own: a command behind its mark, a register.
+                if expression.is_empty() || expression.contains('\n') || expression.starts_with(['`', '$']) {
+                    return None;
+                }
+                let asked = json!({
+                    "expression": format!("`dovy_eval {expression}"), "context": "repl", "frameId": arguments["frameId"],
+                });
+                return Some(self.ask(Asked::Eval(m.clone()), "evaluate", asked));
+            }
+            "setBreakpoints" | "setFunctionBreakpoints" => {
+                let mut bare = m.clone();
+                let mut any = false;
+                for b in bare["arguments"]["breakpoints"].as_array_mut()? {
+                    any |= b.as_object_mut()?.remove("condition").is_some_and(|c| c.as_str().is_some_and(|c| c != ""));
+                }
+                // A breakpoint that had a condition loses it where it has
+                // none now, so every answer counts once one had one.
+                self.conditional |= any;
+                if self.conditional {
+                    self.conditions.insert(seq, m.clone());
+                    return Some(bare);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// What lldb-dap is asked for after its message `m`, and what the
+    /// editor gets.
+    fn from_adapter(&mut self, mut m: Value) -> (Vec<Value>, Answer) {
+        if m["type"] == "event" && m["event"] == "stopped" && std::mem::take(&mut self.launched) {
+            return (vec![self.ask(Asked::Aside, "threads", json!({}))], Answer::Same);
+        }
+        let Some(seq) = m["request_seq"].as_i64().filter(|_| m["type"] == "response") else {
+            return (Vec::new(), Answer::Same);
+        };
+        if let Some(asked) = self.asked.remove(&seq) {
+            return self.answered(asked, m);
+        }
+        if let Some(request) = self.conditions.remove(&seq) {
+            let of = |v: &Value| v["breakpoints"].as_array().cloned().unwrap_or_default();
+            let conditions: serde_json::Map<String, Value> = of(&m["body"])
+                .iter()
+                .zip(of(&request["arguments"]))
+                .filter_map(|(made, asked)| {
+                    let condition = asked["condition"].as_str().filter(|c| !c.trim().is_empty());
+                    Some((made["id"].as_i64()?.to_string(), json!(condition)))
+                })
+                .collect();
+            let command = format!("`dovy_condition {}", Value::Object(conditions));
+            let asked = json!({ "expression": command, "context": "repl" });
+            return (vec![self.ask(Asked::Conditions(request), "evaluate", asked)], Answer::Same);
+        }
+        match self.open.remove(&seq) {
+            Some(None) => {
+                for scope in m["body"]["scopes"].as_array().into_iter().flatten() {
+                    if let (Some("Locals"), Some(r)) = (scope["name"].as_str(), scope["variablesReference"].as_i64()) {
+                        self.paths.insert(r, String::new());
+                    }
+                }
+                (Vec::new(), Answer::Same)
+            }
+            Some(Some(path)) => {
+                for v in m["body"]["variables"].as_array_mut().into_iter().flatten() {
+                    let Some(name) = v["name"].as_str() else { continue };
+                    let here = child_path(&path, name);
+                    if let Some(r) = v["variablesReference"].as_i64().filter(|r| *r > 0) {
+                        self.paths.insert(r, here.clone());
+                    }
+                    // A key that is an object or a range is no expression.
+                    if name.contains('(') || name.contains("..") {
+                        v.as_object_mut().unwrap().remove("evaluateName");
+                    } else {
+                        v["evaluateName"] = json!(here);
+                    }
+                    tidy(v);
+                }
+                (Vec::new(), Answer::Other(m))
+            }
+            None => (Vec::new(), Answer::Same),
+        }
+    }
+
+    /// The answer `m` to an own request.
+    fn answered(&mut self, asked: Asked, mut m: Value) -> (Vec<Value>, Answer) {
+        let to = |request: &Value, m: &mut Value| {
+            m["request_seq"] = request["seq"].clone();
+            m["command"] = request["command"].clone();
+        };
+        match asked {
+            Asked::Aside => (Vec::new(), Answer::Nothing),
+            Asked::Conditions(request) => {
+                // An lldb without Python reads the conditions itself.
+                if told(&m).is_none() {
+                    let again = self.ask(Asked::Aside, request["command"].as_str().unwrap(), request["arguments"].clone());
+                    return (vec![again], Answer::Nothing);
+                }
+                (Vec::new(), Answer::Nothing)
+            }
+            Asked::Eval(request) => {
+                let found = told(&m);
+                let problem = found.as_ref().and_then(|f| f["error"].as_str()).map(str::to_string);
+                let Some(found) = found.filter(|_| problem.is_none()) else {
+                    let plain = self.ask(Asked::Plain(request.clone(), problem), "evaluate", request["arguments"].clone());
+                    return (vec![plain], Answer::Nothing);
+                };
+                if let Some(name) = found["name"].as_str() {
+                    let asked = json!({
+                        "expression": name, "context": "watch", "frameId": request["arguments"]["frameId"],
+                    });
+                    return (vec![self.ask(Asked::Kept(request, found), "evaluate", asked)], Answer::Nothing);
+                }
+                to(&request, &mut m);
+                m["body"] = json!({ "result": found["result"], "type": found["type"], "variablesReference": 0 });
+                (Vec::new(), Answer::Other(m))
+            }
+            Asked::Kept(request, found) => {
+                to(&request, &mut m);
+                if m["success"] != true {
+                    m["success"] = json!(true);
+                    m["body"] = json!({ "variablesReference": 0 });
+                }
+                m["body"]["result"] = found["result"].clone();
+                m["body"]["type"] = found["type"].clone();
+                if let (Some(r), Some(e)) =
+                    (m["body"]["variablesReference"].as_i64(), request["arguments"]["expression"].as_str())
+                {
+                    let e = e.trim();
+                    let simple = e.chars().all(|c| c.is_alphanumeric() || "_.[]\"".contains(c));
+                    self.paths.insert(r, if simple { e.to_string() } else { format!("({e})") });
+                }
+                (Vec::new(), Answer::Other(m))
+            }
+            Asked::Plain(request, problem) => {
+                to(&request, &mut m);
+                if let Some(problem) = problem.filter(|_| m["success"] != true) {
+                    m["message"] = json!(problem);
+                    m["body"] = json!({ "error": { "id": 1, "format": problem, "showUser": false } });
+                }
+                (Vec::new(), Answer::Other(m))
+            }
+        }
+    }
+}
+
+/// What a command of `dap_values.py` wrote, in the answer to the `evaluate`
+/// that ran it: a line of JSON. None when lldb does not know the command.
+fn told(m: &Value) -> Option<Value> {
+    let text = m["body"]["result"].as_str()?;
+    text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok().filter(Value::is_object))
+}
+
+/// A variable as Dovy has it: lldb writes an object as its address and a
+/// number as C would before what `dap_values.py` says of it.
+fn tidy(v: &mut Value) {
+    let kind = v["type"].as_str().unwrap_or_default().to_string();
+    let object = kind.strip_suffix(" *");
+    if let Some(name) = object {
+        v["type"] = json!(name);
+    }
+    if object.is_none() && !["Float", "f64", "f32", "Char"].contains(&kind.as_str()) {
+        return;
+    }
+    if let Some((_, said)) = v["value"].as_str().and_then(|t| t.split_once(' ')) {
+        let said = said.to_string();
+        if object.is_some() && said == "null" {
+            v["variablesReference"] = json!(0);
+        }
+        v["value"] = json!(said);
+    }
+}
+
+/// The expression of the child `name` of the value that `path` gives.
+fn child_path(path: &str, name: &str) -> String {
+    // lldb-dap tells two variables of one name apart by their lines.
+    let name = name.split(" @ ").next().unwrap();
+    match path {
+        "" => name.to_string(),
+        _ if name.starts_with('[') => format!("{path}{name}"),
+        _ => format!("{path}.{name}"),
+    }
+}
 
 /// Read one message: `Content-Length` headers, a blank line, the body.
 pub(crate) fn read_message(input: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
@@ -217,7 +456,7 @@ fn prepare_launch(message: &mut Value) -> Result<(), String> {
         let exe = build_for_debugging(path.as_deref())?;
         args["program"] = json!(exe.display().to_string());
     }
-    let mut commands: Vec<Value> = INIT_COMMANDS.iter().map(|c| json!(c)).collect();
+    let mut commands: Vec<Value> = value_commands().into_iter().map(Value::String).collect();
     commands.extend(fiber_commands().into_iter().map(Value::String));
     if let Some(existing) = args["initCommands"].as_array() {
         commands.extend(existing.iter().cloned());
@@ -229,16 +468,28 @@ fn prepare_launch(message: &mut Value) -> Result<(), String> {
 /// The lldb plugin that lists parked fibers as threads (chapter 20.3).
 const FIBERS_PLUGIN: &str = include_str!("dap_fibers.py");
 
-/// The commands that load the fibers plugin: written to a file of
-/// `dovy`'s own, since lldb loads such plugins from a path. Threads the
-/// plugin does not list are lldb's own, so the carriers stay.
-pub fn fiber_commands() -> Vec<String> {
+/// The path of the lldb script `name`, holding `text`: a file of `dovy`'s
+/// own, since lldb loads scripts from a path.
+fn script(name: &str, text: &str) -> Option<PathBuf> {
     let dir = dovy_pkg::resolve::dovy_home().join("debug");
-    let file = dir.join(format!("dovy_fibers_{}.py", env!("CARGO_PKG_VERSION").replace('.', "_")));
-    let fresh = std::fs::read_to_string(&file).is_ok_and(|t| t == FIBERS_PLUGIN);
-    if !fresh && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, FIBERS_PLUGIN).is_err()) {
-        return Vec::new();
+    let file = dir.join(format!("{name}_{}.py", env!("CARGO_PKG_VERSION").replace('.', "_")));
+    let fresh = std::fs::read_to_string(&file).is_ok_and(|t| t == text);
+    if !fresh && (std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, text).is_err()) {
+        return None;
     }
+    Some(file)
+}
+
+/// The commands that load what shows Dovy's values.
+fn value_commands() -> Vec<String> {
+    let file = script("dovy_values", VALUES);
+    file.map(|f| format!("command script import \"{}\"", f.display())).into_iter().collect()
+}
+
+/// The commands that load the fibers plugin. Threads the plugin does not
+/// list are lldb's own, so the carriers stay.
+pub fn fiber_commands() -> Vec<String> {
+    let Some(file) = script("dovy_fibers", FIBERS_PLUGIN) else { return Vec::new() };
     vec![
         "settings set target.experimental.os-plugin-reports-all-threads false".into(),
         format!("settings set target.process.python-os-plugin-path \"{}\"", file.display()),

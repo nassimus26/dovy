@@ -229,8 +229,9 @@ fn add_relocation(
         .map_err(|e| Error(format!("relocating debug information: {e}")))
 }
 
-/// Per variable of `func`: the first line of the function's file that
-/// writes it. None for a parameter, and where no such line is known.
+/// Per variable of `func`: the first line of the function's file, after
+/// the function's own, that writes it. None for a parameter, and where no
+/// such line is known.
 fn declared_lines(func: &Function) -> Vec<Option<u32>> {
     let mut first: HashMap<LocalId, Option<u32>> =
         func.vars.iter().filter(|v| !v.param && !v.by_ref).map(|v| (v.local, None)).collect();
@@ -242,18 +243,22 @@ fn declared_lines(func: &Function) -> Vec<Option<u32>> {
             Stmt::Assign(dst, _) | Stmt::Copy { dst, .. } => vec![*dst],
             Stmt::Call { dest, args, .. } => dest.iter().copied().chain(args.iter().filter_map(address)).collect(),
         };
+        // Code of another file, as a quote's, has lines of its own: the
+        // variable then shows everywhere. Where the function starts, its
+        // variables are only emptied.
+        let at = if s.loc.file == func.loc.file { s.loc.line } else { 0 };
+        if s.loc.line == 0 || at != 0 && at <= func.loc.line {
+            continue;
+        }
         for place in written {
             if let Base::Local(l) = place.base
                 && let Some(line) = first.get_mut(&l)
             {
-                // Code of another file, as a quote's, has lines of its own:
-                // the variable then shows everywhere.
-                let at = if s.loc.file == func.loc.file { s.loc.line } else { 0 };
                 *line = Some(line.map_or(at, |l| l.min(at)));
             }
         }
     }
-    func.vars.iter().map(|v| first.get(&v.local).copied().flatten().filter(|l| *l > func.loc.line)).collect()
+    func.vars.iter().map(|v| first.get(&v.local).copied().flatten().filter(|l| *l > 0)).collect()
 }
 
 /// The code of `func` where a variable declared on `line` has its value:
@@ -438,11 +443,6 @@ impl<'p> Dwarf<'p> {
         id
     }
 
-    fn bytes(&mut self) -> UnitEntryId {
-        let byte = self.ty(DbgTy::Int { bits: 8, signed: false });
-        self.pointer(byte)
-    }
-
     fn ty(&mut self, ty: DbgTy) -> UnitEntryId {
         if let Some(&id) = self.types.get(&ty) {
             return id;
@@ -460,15 +460,23 @@ impl<'p> Dwarf<'p> {
                 self.base(&name, enc, bits / 8)
             }
             DbgTy::Float { bits } => self.base(if bits == 64 { "Float" } else { "f32" }, DW_ATE_float, bits / 8),
-            // A list, by a name that `dovy dap` shows with its length: the
-            // address of its block.
             DbgTy::Bytes => {
-                let block = self.bytes();
+                let byte = self.ty(DbgTy::Int { bits: 8, signed: false });
+                self.pointer(byte)
+            }
+            // The address of the list's block, as a pointer to what its
+            // elements are: `dovy dap` knows where they are in the block.
+            DbgTy::List(l) => {
+                let list = self.program.lists[l as usize].clone();
                 let root = self.unit.unit.root();
                 let id = self.unit.unit.add(root, DW_TAG_structure_type);
+                // A list may hold what holds such a list.
+                self.types.insert(ty, id);
                 let e = self.unit.unit.get_mut(id);
-                e.set(DW_AT_name, AttributeValue::String(b"List".to_vec()));
+                e.set(DW_AT_name, AttributeValue::String(list.name.into_bytes()));
                 e.set(DW_AT_byte_size, AttributeValue::Udata(u64::from(self.program.ptr_bytes)));
+                let elem = self.ty(list.elem.unwrap_or(DbgTy::Bytes));
+                let block = self.pointer(elem);
                 let m = self.unit.unit.add(id, DW_TAG_member);
                 let e = self.unit.unit.get_mut(m);
                 e.set(DW_AT_name, AttributeValue::String(b"block".to_vec()));
@@ -518,8 +526,7 @@ impl<'p> Dwarf<'p> {
         e.set(DW_AT_name, AttributeValue::String(layout.name.clone().into_bytes()));
         e.set(DW_AT_byte_size, AttributeValue::Udata((header + layout.size) as u64));
         for f in &layout.fields {
-            // A string's bytes are no list.
-            let ty = if l == dovy_mir::STRING && f.ty == DbgTy::Bytes { self.bytes() } else { self.ty(f.ty) };
+            let ty = self.ty(f.ty);
             let m = self.unit.unit.add(id, DW_TAG_member);
             let e = self.unit.unit.get_mut(m);
             e.set(DW_AT_name, AttributeValue::String(f.name.clone().into_bytes()));
@@ -546,7 +553,8 @@ impl<'p> Dwarf<'p> {
         for (i, (name, fields)) in layout.variants.iter().enumerate() {
             let st = self.unit.unit.add(root, DW_TAG_structure_type);
             let e = self.unit.unit.get_mut(st);
-            e.set(DW_AT_name, AttributeValue::String(name.clone().into_bytes()));
+            // By this name `dovy dap` finds the fields of the variant.
+            e.set(DW_AT_name, AttributeValue::String(format!("{}.{name}", layout.name).into_bytes()));
             e.set(DW_AT_byte_size, AttributeValue::Udata(layout.size as u64));
             for f in fields {
                 let ty = self.ty(f.ty);

@@ -149,6 +149,8 @@ fn lower_with(
         task_entries: HashMap::new(),
         class_ids: HashMap::new(),
         pending_classes: Vec::new(),
+        list_ids: HashMap::new(),
+        pending_lists: Vec::new(),
         bits_layout: None,
         digits_layout: None,
         frame_layouts: HashMap::new(),
@@ -294,9 +296,18 @@ fn lower_with(
         l.program.exports.clear();
         return Some(l.program);
     }
-    // Classes named only in debug information get their layouts now.
-    while let Some(ty) = l.pending_classes.pop() {
-        l.layout(ty);
+    // Classes and lists named only in debug information are described now:
+    // a value's layout may hold a list of such values, so a list's elements
+    // could not be described where it was met.
+    loop {
+        if let Some(ty) = l.pending_classes.pop() {
+            l.layout(ty);
+        } else if let Some(ty) = l.pending_lists.pop() {
+            let elem = l.list_elem(ty).unwrap();
+            l.program.lists[l.list_ids[&ty] as usize].elem = l.dbg_ty(elem);
+        } else {
+            break;
+        }
     }
     l.program.entry = hir.entry.map(|f| l.funcs[&(f, Vec::new())]);
     if let Some(found) = l.alone.as_ref().filter(|a| !a.fields.is_empty() || !a.params.is_empty()) {
@@ -588,6 +599,10 @@ struct Lower<'a> {
     /// a class can describe a field of its own type.
     class_ids: HashMap<Ty, LayoutId>,
     pending_classes: Vec<Ty>,
+    /// The list types named in debug information, by their places in
+    /// [`Program::lists`], and those whose elements are not described yet.
+    list_ids: HashMap<Ty, u32>,
+    pending_lists: Vec<Ty>,
     /// The layout of `bits_intrinsic`, once made.
     bits_layout: Option<LayoutId>,
     digits_layout: Option<LayoutId>,
@@ -1728,6 +1743,19 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// The place in [`Program::lists`] of the list type `ty`.
+    fn list_names(&mut self, ty: Ty) -> u32 {
+        if let Some(&l) = self.list_ids.get(&ty) {
+            return l;
+        }
+        let l = self.program.lists.len() as u32;
+        let name = self.show(ty);
+        self.program.lists.push(crate::ListNames { name, elem: None });
+        self.list_ids.insert(ty, l);
+        self.pending_lists.push(ty);
+        l
+    }
+
     /// The type the debugger shows for a value of `ty`.
     fn dbg_ty(&mut self, ty: Ty) -> Option<DbgTy> {
         Some(match ty {
@@ -1743,7 +1771,7 @@ impl<'a> Lower<'a> {
             Ty::Float(hir::FloatTy::F16) => DbgTy::Float { bits: 16 },
             Ty::Float(hir::FloatTy::BF16) => DbgTy::Int { bits: 16, signed: false },
             _ if self.is_raw_ptr(ty) => DbgTy::Int { bits: 64, signed: false },
-            _ if self.list_elem(ty).is_some() => DbgTy::Bytes,
+            _ if self.list_elem(ty).is_some() => DbgTy::List(self.list_names(ty)),
             Ty::Adt(_) | Ty::App(_) => match self.hir.adt(self.tys.adt_of(ty).unwrap().0).kind {
                 AdtKind::Value | AdtKind::Enum => DbgTy::Value(self.layout(ty)),
                 AdtKind::Class => DbgTy::Class(self.class_layout_id(ty)),

@@ -86,6 +86,7 @@ fn dbg(t: DbgTy) -> String {
         DbgTy::Value(l) => format!("value{}", l.0),
         DbgTy::Class(l) => format!("class{}", l.0),
         DbgTy::Tag(t) => format!("tag{t}"),
+        DbgTy::List(l) => format!("list{l}"),
     }
 }
 
@@ -332,6 +333,9 @@ pub fn write(program: &Program) -> String {
             let _ = write!(out, " {v}");
         }
         out.push('\n');
+    }
+    for l in &program.lists {
+        let _ = writeln!(out, "list {} {}", text(&l.name), l.elem.map_or_else(|| "-".into(), dbg));
     }
     let signed = |(t, s): (MTy, bool)| format!("{}:{}", mty(t), flag(s));
     for c in &program.foreigns {

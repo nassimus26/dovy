@@ -1,0 +1,114 @@
+// Every collection, for `shows_every_collection` of tests/debugger.rs: it stops where
+// `sum` is printed and compares what the debugger shows with what is printed here.
+import collections.{BiMap, BitSet, Deque, EnumMap, EnumSet, IdentityMap, LinkedList, MultiMap, MultiSet, PersistentList, PersistentMap, PersistentSet, Pool, PriorityQueue, RangeMap, RangeSet, RecencyMap, SmallList, SortedMap, SortedMultiMap, SortedMultiSet, SortedSet, Table, Trie}
+
+class Line(pub name: String, pub price: f64, pub count: Int)
+
+class Node(pub value: Int, pub left: Node?, pub right: Node?)
+
+enum Discount {
+    None
+    Percent(rate: f64)
+    Lots(names: List<String>, of: Int)
+}
+
+enum Colour { Red, Green, Blue }
+
+enum Tree {
+    Leaf(value: Int)
+    Branch(kids: List<Tree>)
+}
+
+value Point(pub x: Int, pub y: Int)
+
+fun main() {
+    let lines = [Line("tea", 4.5, 2), Line("bread", 3.25, 1)]
+    let numbers = [3, 1, 2]
+    let empty: List<Int> = []
+    let words = ["a", "bcd", "a longer text than seven bytes"]
+    let flags = [true, false]
+    let nested = [[1, 2], [3]]
+    let points = [Point(1, 2), Point(3, 4)]
+    let maybe: List<Int?> = [1, null]
+    let pair = ("x", 7)
+    var prices = ["tea": 4.5, "bread": 3.25, "milk": 1.0]
+    prices.remove("bread")
+    let byName = ["tea": lines[0]]
+    let set = Set.of([5, 6])
+    var deque = Deque.of([2, 3])
+    deque.addFirst(1)
+    var linked = LinkedList<String>()
+    linked.addLast("one")
+    linked.addLast("two")
+    let queue = PriorityQueue.of([4, 2, 9])
+    let sorted = SortedMap.of([("b", 2), ("a", 1)])
+    let sortedSet = SortedSet.of([3, 1])
+    var multi = MultiMap<String, Int>()
+    multi.put("k", 1)
+    multi.put("k", 2)
+    var bag = MultiSet<String>()
+    bag.add("x")
+    bag.add("x")
+    var bits = BitSet()
+    bits.add(3)
+    bits.add(70)
+    var persistent = PersistentList<Int>()
+    for i in 0..<70 {
+        persistent.add(i)
+    }
+    var pmap = PersistentMap<String, Int>()
+    pmap["p"] = 1
+    pmap["q"] = 2
+    var trie = Trie<Int>()
+    trie["ab"] = 1
+    trie["abc"] = 2
+    trie["x"] = 3
+    var byColour = EnumMap<Colour, Int>()
+    byColour[Colour.Blue] = 3
+    var colours = EnumSet<Colour>()
+    colours.add(Colour.Green)
+    var both = BiMap<String, Int>()
+    both["one"] = 1
+    var ids = IdentityMap<Line, Int>()
+    ids[lines[1]] = 7
+    var pset = PersistentSet<Int>()
+    pset.add(4)
+    var pool = Pool<String>()
+    _ = pool.insert("in")
+    var ranges = RangeSet<Int>()
+    ranges.add(1, 5)
+    var rated = RangeMap<Int, String>()
+    rated.put(0, 10, "low")
+    var recent = RecencyMap<String, Int>(2)
+    recent["a"] = 1
+    recent["b"] = 2
+    recent["c"] = 3
+    let small: SmallList<Int, 4> = [1, 2]
+    let spilled: SmallList<Int, 2> = [1, 2, 3]
+    var counted = SortedMultiSet<String>()
+    counted.add("z")
+    var several = SortedMultiMap<String, Int>()
+    several.put("m", 1)
+    var cells = Table<String, Int, Bool>()
+    cells.set("r", 1, true)
+    let view = sorted.headMap("b")
+    let percent = Discount.Percent(0.1)
+    let lots = Discount.Lots(["u", "v"], 2)
+    let nothing = Discount.None
+    let tree = Tree.Branch([Tree.Leaf(1), Tree.Branch([Tree.Leaf(2)])])
+    let root = Node(5, Node(3, null, null), Node(8, null, null))
+    let some: Int? = 12
+    let none: String? = null
+    let big = (0..<5000).toList()
+    let letter = 'é'
+    var sum = 0.0
+    for line in lines {
+        sum += line.price * f64(line.count)
+    }
+    print("$sum $numbers $empty $words $flags $nested ${points.count} ${maybe.count} $pair $prices ${byName.count} $set $deque $linked $queue $sorted $sortedSet $multi $bag $bits ${persistent.count} $pmap $trie ${byColour.count} ${colours.count} ${root.value} $some $none ${big.count} $letter")
+    print("$both ${ids.count} $pset $pool $ranges $rated $recent $small $spilled $counted $several ${cells.count} $view")
+    print(match percent { Discount.Percent(r) -> "$r", _ -> "" })
+    print(match lots { Discount.Lots(n, _) -> "$n", _ -> "" })
+    print(match nothing { Discount.None -> "none", _ -> "" })
+    print(match tree { Tree.Branch(k) -> "${k.count}", _ -> "" })
+}

@@ -352,7 +352,7 @@ impl<'p> Types<'p> {
             },
             DbgTy::Float { bits: 32 } => 0x0040,
             DbgTy::Float { .. } => 0x0041,
-            DbgTy::Bytes => T_64PUCHAR,
+            DbgTy::Bytes | DbgTy::List(_) => T_64PUCHAR,
             DbgTy::String => self.structure(dovy_mir::STRING, 0),
             DbgTy::Value(l) => self.structure(l, 0),
             DbgTy::Class(l) => {

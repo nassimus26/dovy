@@ -193,6 +193,8 @@ pub struct Program {
     pub type_infos: Vec<TypeInfo>,
     /// The enum tags the debug information names.
     pub tags: Vec<TagNames>,
+    /// The list types the debug information names.
+    pub lists: Vec<ListNames>,
     /// In a program built for a recorded run, the options of its command
     /// line that may give a secret ([`dovy_hir::hidden_options`]); the trace
     /// table has them after the files, each after [`HIDDEN`].
@@ -332,6 +334,7 @@ impl Program {
             locks: dovy_hir::effects::Locks::default(),
             type_infos: Vec::new(),
             tags: Vec::new(),
+            lists: Vec::new(),
             hidden: Vec::new(),
             entry: None,
             ptr_bytes,
@@ -482,6 +485,16 @@ pub enum DbgTy {
     /// The tag of an enum, shown as the name of its variant: an index
     /// into [`Program::tags`].
     Tag(u32),
+    /// A list, a pointer to its block: an index into [`Program::lists`].
+    List(u32),
+}
+
+/// A list type: its name, and the type of its elements when they have one
+/// that a debugger shows.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ListNames {
+    pub name: String,
+    pub elem: Option<DbgTy>,
 }
 
 /// The variant names an enum's tag stands for.

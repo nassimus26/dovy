@@ -33,7 +33,7 @@ fun main() {
 
 /// Lists, objects and a variable that has no value yet where it stops, on
 /// line 8.
-const SHAPES: &str = r#"class Line(name: String, price: f64, count: Int)
+const SHAPES: &str = r#"class Line(pub name: String, pub price: f64, pub count: Int)
 
 fun main() {
     let lines = [Line("tea", 4.5, 2), Line("bread", 3.25, 1)]
@@ -274,7 +274,21 @@ fn stops_on_a_line_and_shows_dovy_values() {
     drop(child);
 }
 
-/// A list shows its length, an object its fields, and a variable nothing
+/// The variables of the frame that the program stops in next.
+fn stop(s: &mut Session) -> (Value, Vec<Value>) {
+    let stopped = s.wait("stopped", |m| m["event"] == "stopped");
+    let stack = s.request("stackTrace", json!({ "threadId": stopped["body"]["threadId"] }));
+    let scopes = s.request("scopes", json!({ "frameId": stack["stackFrames"][0]["id"] }));
+    let vars = s.request("variables", json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] }));
+    (stack["stackFrames"][0].clone(), vars["variables"].as_array().unwrap().clone())
+}
+
+/// What an editor shows for a variable of `vars`.
+fn shown<'v>(vars: &'v [Value], name: &str) -> Option<&'v str> {
+    vars.iter().find(|v| v["name"] == name).map(|v| v["value"].as_str().unwrap())
+}
+
+/// A list shows its elements, an object its fields, and a variable nothing
 /// before the line that declares it has run.
 #[test]
 #[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
@@ -292,28 +306,146 @@ fn shows_lists_and_objects_and_no_variable_too_early() {
     };
     s.request("setBreakpoints", at(&[8, 11]));
     s.request("configurationDone", json!({}));
-    let mut stop = |s: &mut Session| -> Vec<(String, String)> {
-        let stopped = s.wait("stopped", |m| m["event"] == "stopped");
-        let stack = s.request("stackTrace", json!({ "threadId": stopped["body"]["threadId"] }));
-        let scopes = s.request("scopes", json!({ "frameId": stack["stackFrames"][0]["id"] }));
-        let vars = s.request("variables", json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] }));
-        let text = |v: &Value| v.as_str().unwrap().to_string();
-        vars["variables"].as_array().unwrap().iter().map(|v| (text(&v["name"]), text(&v["value"]))).collect()
-    };
-    let value = |vars: &[(String, String)], name: &str| vars.iter().find(|v| v.0 == name).map(|v| v.1.clone());
-
-    let first = stop(&mut s);
-    assert_eq!(value(&first, "lines").as_deref(), Some("2 elements"), "{first:?}");
-    assert_eq!(value(&first, "none").as_deref(), Some("0 elements"), "{first:?}");
-    assert_eq!(value(&first, "sum").as_deref(), Some("0"), "{first:?}");
-    let line = value(&first, "line").unwrap_or_default();
-    assert!(line.ends_with("Line(name = \"tea\", price = 4.5, count = 2)"), "{first:?}");
-    assert_eq!(value(&first, "after"), None, "{first:?}");
+    let (_, first) = stop(&mut s);
+    let tea = "Line(name = \"tea\", price = 4.5, count = 2)";
+    let bread = "Line(name = \"bread\", price = 3.25, count = 1)";
+    assert_eq!(shown(&first, "lines"), Some(format!("2 elements [{tea}, {bread}]").as_str()), "{first:?}");
+    assert_eq!(shown(&first, "none"), Some("0 elements"), "{first:?}");
+    assert_eq!(shown(&first, "sum"), Some("0.0"), "{first:?}");
+    assert_eq!(shown(&first, "line"), Some(tea), "{first:?}");
+    assert_eq!(shown(&first, "after"), None, "{first:?}");
 
     s.request("setBreakpoints", at(&[11]));
     s.request("continue", json!({ "threadId": 1 }));
-    let last = stop(&mut s);
-    assert_eq!(value(&last, "after").as_deref(), Some("13.25"), "{last:?}");
+    let (_, last) = stop(&mut s);
+    assert_eq!(shown(&last, "after"), Some("13.25"), "{last:?}");
+
+    s.send("disconnect", json!({ "terminateDebuggee": true }));
+    drop(s);
+    drop(child);
+}
+
+/// Every collection of the library shows its elements and opens to them; a
+/// watch and the condition of a breakpoint are Dovy expressions, and each
+/// value shown can be watched by the name the editor is given.
+#[test]
+#[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
+fn shows_every_collection_and_evaluates_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("prog.dovy");
+    let text = include_str!("debugger/collections.dovy");
+    std::fs::write(&source, text).unwrap();
+    let Some((mut s, child)) = start(dir.path()) else { return };
+    let line = |what: &str| text.lines().position(|l| l.contains(what)).unwrap() + 1;
+
+    s.send("launch", json!({ "program": source.display().to_string(), "cwd": dir.path().display().to_string() }));
+    s.wait("initialized", |m| m["event"] == "initialized");
+    s.request(
+        "setBreakpoints",
+        json!({ "source": { "path": source.display().to_string() }, "breakpoints": [
+            { "line": line("sum += line.price"), "condition": "line.count == 1 and lines.count == 2" },
+            { "line": line("print(\"$sum") },
+        ] }),
+    );
+    s.request("configurationDone", json!({}));
+    let (_, vars) = stop(&mut s);
+    assert_eq!(shown(&vars, "line"), Some("Line(name = \"bread\", price = 3.25, count = 1)"), "{vars:?}");
+    s.request("continue", json!({ "threadId": 1 }));
+    let (frame, vars) = stop(&mut s);
+
+    let numbers = "3 elements [3, 1, 2]";
+    for (name, value) in [
+        ("numbers", numbers),
+        ("words", "3 elements [\"a\", \"bcd\", \"a longer text than seven bytes\"]"),
+        ("flags", "2 elements [true, false]"),
+        ("nested", "2 elements [[1, 2], [3]]"),
+        ("points", "2 elements [Point(x = 1, y = 2), Point(x = 3, y = 4)]"),
+        ("maybe", "2 elements [1, null]"),
+        ("pair", "(\"x\", 7)"),
+        ("prices", "2 elements [\"tea\": 4.5, \"milk\": 1.0]"),
+        ("set", "2 elements [5, 6]"),
+        ("deque", "3 elements [1, 2, 3]"),
+        ("linked", "2 elements [\"one\", \"two\"]"),
+        ("queue", "3 elements [2, 4, 9]"),
+        ("sorted", "2 elements [\"a\": 1, \"b\": 2]"),
+        ("sortedSet", "2 elements [1, 3]"),
+        ("view", "1 element [\"a\": 1]"),
+        ("multi", "1 element [\"k\": [1, 2]]"),
+        ("bag", "1 element [\"x\": 2]"),
+        ("bits", "2 elements [3, 70]"),
+        ("persistent", "70 elements [0, 1, 2, 3, 4, 5, ...]"),
+        ("trie", "3 elements [\"ab\": 1, \"abc\": 2, \"x\": 3]"),
+        ("byColour", "1 element [Blue: 3]"),
+        ("colours", "1 element [Green]"),
+        ("both", "1 element [\"one\": 1]"),
+        ("ids", "1 element [Line(name = \"bread\", price = 3.25, count = 1): 7]"),
+        ("pset", "1 element [4]"),
+        ("pool", "1 element [\"in\"]"),
+        ("ranges", "1 element [1..<5: 5]"),
+        ("rated", "1 element [0..<10: \"low\"]"),
+        ("recent", "2 elements [\"b\": 2, \"c\": 3]"),
+        ("small", "2 elements [1, 2]"),
+        ("spilled", "3 elements [1, 2, 3]"),
+        ("counted", "1 element [\"z\": 1]"),
+        ("several", "1 element [\"m\": [1]]"),
+        ("cells", "1 element [\"r\": [1: true]]"),
+        ("percent", "Percent(rate = 0.1)"),
+        ("lots", "Lots(names = [\"u\", \"v\"], of = 2)"),
+        ("nothing", "None"),
+        ("tree", "Branch(kids = [Leaf(value = 1), Branch(kids = [...])])"),
+        ("some", "12"),
+        ("none", "null"),
+        ("big", "5000 elements [0, 1, 2, 3, 4, 5, ...]"),
+        ("letter", "'é'"),
+        ("sum", "12.25"),
+    ] {
+        assert_eq!(shown(&vars, name), Some(value), "{name}");
+    }
+    // The entries of a `PersistentMap` have no order of their own.
+    assert!(shown(&vars, "pmap").unwrap().starts_with("2 elements ["), "{vars:?}");
+
+    let evaluate = |s: &mut Session, expression: &str| -> Value {
+        let seq = s.send("evaluate", json!({ "expression": expression, "frameId": frame["id"], "context": "watch" }));
+        s.wait("evaluate", |m| m["type"] == "response" && m["request_seq"] == seq)
+    };
+    for (expression, value) in [
+        ("lines.count", "2"),
+        ("lines[1].name", "\"bread\""),
+        ("prices[\"tea\"] * 2.0", "9.0"),
+        ("sum + lines[0].price * f64(lines[0].count)", "21.25"),
+        ("pair.1 + 1", "8"),
+        ("-7 / 2", "-3"),
+        ("3 in numbers and not flags[1]", "true"),
+        ("percent == Discount.None", "false"),
+        ("root.left.left == null", "true"),
+        ("none ?? \"x\"", "\"x\""),
+        ("trie[\"abc\"]", "2"),
+        ("numbers", numbers),
+    ] {
+        let r = evaluate(&mut s, expression);
+        assert_eq!(r["body"]["result"], value, "{expression}: {r}");
+    }
+    for (expression, problem) in [("lines[5]", "index 5 of 2 elements"), ("nope", "no variable `nope` here")] {
+        let r = evaluate(&mut s, expression);
+        assert_eq!((&r["success"], &r["message"]), (&json!(false), &json!(problem)), "{r}");
+    }
+
+    // Each value opens, and is found again by its name.
+    let mut names = 0;
+    let mut open: Vec<(Value, u32)> = vars.iter().map(|v| (v.clone(), 0)).collect();
+    while let Some((v, depth)) = open.pop() {
+        if let Some(name) = v["evaluateName"].as_str() {
+            let r = evaluate(&mut s, name);
+            assert_eq!(r["body"]["result"], v["value"], "{name}: {r}");
+            names += 1;
+        }
+        let reference = &v["variablesReference"];
+        if depth < 3 && reference.as_i64().unwrap() > 0 {
+            let kids = s.request("variables", json!({ "variablesReference": reference }));
+            open.extend(kids["variables"].as_array().unwrap().iter().take(6).map(|k| (k.clone(), depth + 1)));
+        }
+    }
+    assert!(names > 120, "{names} names");
 
     s.send("disconnect", json!({ "terminateDebuggee": true }));
     drop(s);
