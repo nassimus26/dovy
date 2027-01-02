@@ -15,7 +15,7 @@ A component is a function marked `@View`. It describes what to show; Dovy-UI cal
 | `task { }` | A fiber tied to the component: cancelled when it leaves the tree |
 
 ```kotlin dovy preview
-import ui.*
+import dovy.ui.*
 
 @View
 fun Counter(start: Int = 0) {

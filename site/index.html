@@ -61,7 +61,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20270101blood">
+<link rel="stylesheet" href="style.css?v=20270102edit">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -116,7 +116,7 @@
         <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, and no borrow checker to fight.</p>
         <p class="lead"><strong>Not just another language. The best of each and more, without the drawbacks.</strong></p>
         <p class="lead"><strong>Safe by default:</strong> buffer overflows, use after free, null errors, data races, integer overflow and uninitialized data are <a href="safety.html">refused by the compiler or stopped at run time</a>, in every build.</p>
-        <p class="lead"><strong>Proved, not hoped:</strong> a type can say <code>Int where it in 1..65535</code>, a function can promise its result, and an ordinary <code>if</code> is the proof. <a href="#tab=proofs" id="see-proofs">See the smart compiler</a>.</p>
+        <p class="lead"><strong>Proved, not hoped:</strong> a type can say <code>List&lt;Int&gt; where it.count &gt; 0</code>, and an ordinary <code>if scores.count &gt; 0</code> is the proof. Inside it, the average can never divide by zero; <code>average([])</code> does not compile. <a href="#tab=proofs" id="see-proofs">See the smart compiler</a>.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
           <a class="btn" href="benchmarks.html">See the benchmarks</a>
@@ -420,6 +420,7 @@ fun main() {
         <button type="button" role="tab" id="tab-cluster" aria-controls="panel-cluster" aria-selected="false" aria-pressed="false">Cluster</button>
         <button type="button" role="tab" id="tab-db" aria-controls="panel-db" aria-selected="false" aria-pressed="false">Live database</button>
         <button type="button" role="tab" id="tab-c" aria-controls="panel-c" aria-selected="false" aria-pressed="false">C library</button>
+        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" aria-pressed="false">Window &amp; graphics</button>
       </div>
     <div class="two taste" id="panel-proofs" role="tabpanel" aria-labelledby="tab-proofs">
       <div>
@@ -428,18 +429,25 @@ fun main() {
         <ul class="ticks">
           <li>A <code>Port</code> is still an <code>Int</code>, with a condition. A wrong constant does not compile.</li>
           <li>Inside <code>if typed is Port</code> the condition is known, so no check is left in the program.</li>
-          <li><code>NonEmpty</code> makes the average of an empty list a compile error, not a division by zero.</li>
+          <li>Inside <code>if scores.count &gt; 0</code> the list is known to be <code>NonEmpty</code>, so its average can't divide by zero. Writing <code>average([])</code> is a compile error.</li>
           <li><code>requires</code> and <code>ensures</code> state what a function needs and what it gives back.</li>
           <li>What cannot be proved is checked when the program runs; <code>dovy check --facts</code> shows which is which, and why.</li>
         </ul>
         <p class="fine"><span class="pill done">Works today</span> This program, its output and the error were checked with Dovy 0.5.7.</p>
       </div>
       <div class="code-card">
-        <div class="code-head"><span></span><span></span><span></span><em>port.dovy</em></div>
+        <div class="code-head"><span></span><span></span><span></span><em>scores.dovy</em></div>
 <pre><code class="dovy">type Port = Int where it in 1..65535
 type NonEmpty&lt;T&gt; = List&lt;T&gt; where it.count &gt; 0
 
 fun average(xs: NonEmpty&lt;Int&gt;): Int = xs.sum() / xs.count
+
+fun report(scores: List&lt;Int&gt;): String {
+    if scores.count &gt; 0 {
+        return "average ${average(scores)}"   // proved by the `if`
+    }
+    return "no scores yet"
+}
 
 fun take(n: Int, stock: Int): Int
     requires 0 &lt;= n and n &lt;= stock
@@ -451,25 +459,27 @@ fun take(n: Int, stock: Int): Int
 fun connect(port: Port): String = "listening on $port"
 
 fun main() {
+    print(report([12, 15, 18]))
+    print(report([]))
     let typed = "70000".toInt() ?? 0
     if typed is Port {
-        print(connect(typed))   // proved by the `if`
+        print(connect(typed))                 // proved by the `if`
     } else {
         print("$typed is not a port")
     }
-    print(connect(8080))        // proved while compiling
-    print(average([12, 15, 18]))
+    print(connect(8080))                      // proved while compiling
     print(take(2, stock = 5))
 }</code></pre>
-        <div class="code-out"><span class="prompt">$ dovy run port.dovy</span>
+        <div class="code-out"><span class="prompt">$ dovy run scores.dovy</span>
+average 15
+no scores yet
 70000 is not a port
 listening on 8080
-15
 3
 
-<span class="prompt">$ dovy run port.dovy    # with connect(70000)</span>
-error: this is never a `Port`: it is 70000
-help: a `Port` meets `it in 1..65535`</div>
+<span class="prompt">$ dovy run scores.dovy    # with average([])</span>
+error: this is never a `NonEmpty`: its count is 0
+help: a `NonEmpty` meets `it.count &gt; 0`</div>
       </div>
     </div>
     <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
@@ -715,6 +725,54 @@ fun main() {
 [9, 7, 5, 3, 1]</div>
       </div>
     </div>
+    <div class="two taste" id="panel-ui" role="tabpanel" aria-labelledby="tab-ui" hidden>
+      <div>
+        <h2>Edit it, run it, see it</h2>
+        <p>This is Dovy code, and you can change it. <strong>Run</strong> opens a window with what your version draws.</p>
+        <button type="button" class="ui-shot ui-run" aria-label="Run the program">
+          <img src="img/dovy-sketch.webp" width="1080" height="880" loading="lazy" alt="The program's window: a flower with eight red petals and a yellow heart, a slider for the petals and a button named Grow">
+          <span class="run">&#9654; Run</span>
+        </button>
+        <ul class="ticks">
+          <li>Try <code>Color(90, 170, 235)</code> for the petals, or <code>size * 0.7</code> for their radius.</li>
+          <li><code>window.slider</code> and <code>window.button</code> add controls. When one changes, the code runs again.</li>
+          <li><code>circle</code>, <code>rect</code>, <code>polygon</code> and <code>text</code> draw in a space 480 wide and 270 high.</li>
+          <li>A mistake is explained in the window, with its line.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> Your code stays in your browser. Dovy's script engine runs it there, and <a href="ecosystem.html#pkg-ui">Dovy-UI</a> draws the window, both built from Dovy to WebAssembly (about 6&nbsp;MB, loaded at the first Run). <code>window</code> is this page's small drawing library; native programs use <a href="tutorials/14-user-interfaces.html#graphics-in-a-window">Dovy-UI itself</a>.</p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>flower.dovy</em></div>
+<pre><code class="dovy" id="ui-code">import dovy.math
+import window
+
+window.title("My flower")
+let petals = window.slider("Petals", 3, 24, 8)
+let clicks = window.button("Grow")
+
+// Change a number or a color, then press Run.
+let petal = Color(255, 99, 71)
+let heart = Color(250, 200, 40)
+let size = 50.0 + 8.0 * f64(clicks)
+
+let x = window.width() / 2.0
+let y = window.height() / 2.0
+
+for i in 0..&lt;petals {
+    let turn = math.TAU * f64(i) / f64(petals)
+    let px = x + size * math.cos(turn)
+    let py = y + size * math.sin(turn)
+    window.circle(px, py, size * 0.4, petal)
+}
+window.circle(x, y, size * 0.6, heart)
+window.text(12, 12, "$petals petals", 15, petal)</code></pre>
+        <div class="run-bar"><button type="button" class="run ui-run">&#9654; Run</button><button type="button" class="ui-reset" hidden>Reset</button><small>Edit the code, then run it. Ctrl+Enter works too.</small></div>
+      </div>
+      <dialog class="ui-dialog" id="ui-dialog" aria-label="Your program's window">
+        <div class="code-head"><span></span><span></span><span></span><em>Your program</em><button type="button" class="ui-close" aria-label="Close the window">&times;</button></div>
+        <div class="ui-screen"></div>
+      </dialog>
+    </div>
       </div>
     </div>
   </section>
@@ -913,7 +971,7 @@ dovy run</code></pre></div>
   </div>
 </footer>
 <script src="home-examples.js?v=20270102a" defer></script>
-<script src="common.js?v=20270102a" defer></script>
+<script src="common.js?v=20270102edit" defer></script>
 <script src="app.js?v=20270102tally" defer></script>
 <script src="suite.js?v=20261224a" defer></script>
 <script src="search.js?v=20261220a" defer></script>

@@ -17,7 +17,7 @@ Both use the same finders, actions and expectations, the same as the application
 ## Component tests
 
 ```kotlin dovy preview
-import ui.test.*
+import dovy.ui.*
 
 @Variants(theme = [Theme.Light, Theme.Dark], textScale = [1.0, 2.0])
 test "the counter cannot go below zero" {
@@ -35,7 +35,7 @@ Component tests render headlessly on the CPU rasterizer with bundled fonts and a
 ## Application tests
 
 ```kotlin dovy preview
-import ui.test.*
+import dovy.ui.*
 
 test "a new user signs up and sees the welcome screen" {
     let app = launch(fakes = [test.http])
