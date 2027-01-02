@@ -30,7 +30,9 @@ Useful build options:
 | `--target <name>` | Builds for another target, such as `linux-arm64` or `wasm32-wasi` |
 | `-o <path>` | Writes the executable somewhere else |
 | `--cpu <level>` | Instruction-set baseline of release code: `native`, `x86-64-v3`, `apple-m1`... |
-| `--pgo record` / `--pgo <dir>` | Profile-guided optimization: record a profile, then build with it |
+| `--pgo <file.dovyrec>` | Profile-guided optimization with what `dovy profile cpu` recorded of a running program; repeat it, or name a directory, for several recordings |
+| `--pgo auto` | The same with the project's `bench` blocks, run and recorded by the build |
+| `--pgo record` / `--pgo <dir>` | The same with exact counts: build a program that records a profile, then build with it |
 | `--explain` | Writes what the optimizer did, line by line, and why it did not |
 | `--size-report` | Lists what the binary contains and why each part is there |
 | `--timings` | Says how long each phase of the build took |

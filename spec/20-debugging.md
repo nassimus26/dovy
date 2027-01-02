@@ -165,7 +165,15 @@ Output is a flame graph (interactive HTML, and the folded-stack text format), a 
 
 ### From production profiles to faster builds
 
-A recording from production is a valid optimization profile. `dovy build --release --pgo prod.dovyrec` (or several recordings, merged and weighted by sample count) uses it for inlining, block layout, hot and cold splitting, devirtualization of `dyn` and trait calls by observed type, loop unrolling and the choice of `@MultiVersion` variants. This is how an ahead-of-time compiler gets the adaptive optimization of a runtime that recompiles hot code: the program is optimized for what it actually did, offline and repeatably. Recordings keep their build id; `dovy build` maps them onto changed sources by function and line, and reports how much of the profile still matched.
+A recording from production is a valid optimization profile. `dovy build --release --pgo prod.dovyrec` (or several recordings, merged and weighted by sample count) uses it for inlining, block layout, hot and cold splitting, devirtualization of `dyn` and trait calls by observed type, and loop unrolling; the choice of `@MultiVersion` variants follows when those exist. This is how an ahead-of-time compiler gets the adaptive optimization of a runtime that recompiles hot code: the program is optimized for what it actually did, offline and repeatably. Recordings keep their build id; `dovy build` maps them onto changed sources by function and line, and reports how much of the profile still matched.
+
+How it is done, in both compilers:
+
+- The stacks become LLVM's sample profile, one entry for each function whoever called it, since a recording does not say which frames were inlined. Time in C code and in the runtime counts for the Dovy line that called it. Samples of a fiber that waited are left out, and the flight recorder's files are accepted for their `cpu` samples. A recording of waits, memory or the heap is an error, as is one without samples.
+- A function is found by its name and file, or, when the file moved, by the one file that has it. Its lines are moved by the one distance at which most of what was seen falls on lines with code again, and its calls on lines that call the same functions. A function edited in its middle therefore matches in part. The build prints `pgo: N% of the samples matched`, warns under 50%, and is an error when nothing matched.
+- A line is not one place in the code. In a build that follows a recording, the debug information tells apart (by DWARF discriminators) a line's innermost loop, the code around it, its failure paths, which count as never run, and each function a call through a method table can reach. Stack traces are the same.
+- A call through a method table is compared with its known targets by how often each was seen; where the table has more than four, LLVM compares with those that were seen most.
+- Samples are time, not counts: a line that takes long looks as if it ran more often. `--pgo record` gives exact counts.
 
 ### Formats and integration
 

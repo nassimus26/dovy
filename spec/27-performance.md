@@ -54,7 +54,7 @@ The targets apply on every tier-1 native target. On WebAssembly the scalar, nume
 - **Post-link layout.** `--layout-opt` reorders functions and blocks of the final binary using the profile.
 - **CPU selection.** `--cpu native`, named baselines such as `x86-64-v3` and `armv9`, and `@MultiVersion` for functions that choose their instruction set at startup.
 
-**Status:** release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds ([21.8](21-implementation.md#the-backend-interface)). `--explain` is described in 27.4. PGO works with recordings: `--pgo record` builds a program that writes a profile each time it runs (into `target/pgo` in a project, `<name>.pgo` beside a single file), and `--pgo <path>` (that directory, a `.profraw` or a `.profdata`) merges the recording with `llvm-profdata` and optimizes with it. A function changed since the recording is optimized without its profile, with a warning. `--pgo auto` waits for `dovy bench`, and recordings from `dovy profile` and the flight recorder for those tools. Whole-program optimization across bound C libraries, post-link layout and CPU selection come later in Phase 3, step 1.
+**Status:** release builds compile with LLVM at full optimization within each program, with stack traces identical to dev builds ([21.8](21-implementation.md#the-backend-interface)). `--explain` is described in 27.4. PGO works with recordings: `--pgo record` builds a program that writes a profile each time it runs (into `target/pgo` in a project, `<name>.pgo` beside a single file), and `--pgo <path>` (that directory, a `.profraw` or a `.profdata`) merges the recording with `llvm-profdata` and optimizes with it. A function changed since the recording is optimized without its profile, with a warning. `--pgo record` is not supported on Windows yet. `--pgo prod.dovyrec` takes recordings of `dovy profile cpu` and of the flight recorder, several when the option is repeated or names a directory of them ([20.9](20-debugging.md#from-production-profiles-to-faster-builds)); `--pgo auto` runs the project's `bench` blocks with `dovy bench --cpu-profile` and builds with those recordings. Both are for 64-bit programs, not for WebAssembly or boards. What a recording gains in speed has not been measured. Whole-program optimization across bound C libraries, post-link layout and CPU selection come later in Phase 3, step 1.
 
 ## 27.4 Checks that cost nothing in hot loops
 
@@ -123,7 +123,7 @@ Safety is not traded for speed. The compiler removes the cost instead, and repor
 - each loop vectorized, unrolled or not, with the vectorizer's reason;
 - every check (overflow, index, division, conversion), reference-count operation and allocation left inside a loop, with a count at the top.
 
-`@Hot` turns each of those inside a function's loops into a `perf-hot-loop` warning in release builds; with `--pgo`, so does every loop nest the profile shows as hot.
+`@Hot` turns each of those inside a function's loops into a `perf-hot-loop` warning in release builds; with `--pgo`, so does every loop nest the profile shows as hot (with a recording of `dovy profile cpu`: whose line was on the stack in one sample of a hundred or more).
 
 ## 27.5 SIMD: portable vectors, first class from the first release
 
