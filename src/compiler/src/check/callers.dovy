@@ -46,7 +46,7 @@ extend Checker {
     // Whether the calls of `f` can prove its checks.
     internal fun asksCallers(f: Int): Bool {
         if (
-            cx.onlyChecked and cx.factsOf == null and cx.unproved == "allow"
+            cx.onlyChecked and cx.factsOf == null and cx.unproved == "allow" and not cx.keepsKnown
         ) or incr != null or not self.isPrivateFun(f) {
             return false
         }

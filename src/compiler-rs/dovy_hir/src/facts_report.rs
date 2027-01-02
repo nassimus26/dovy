@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dovy_syntax::TextRange;
 
-use crate::Diagnostic;
+use crate::{Body, Diagnostic, ExprKind, FuncId, Hir};
 
 /// One condition of the listing.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct Entry {
     pub file: usize,
     pub func: String,
@@ -39,6 +39,37 @@ pub(crate) struct Entry {
     pub given: Option<String>,
     /// How a test of the value is remembered.
     pub held: Held,
+}
+
+impl Entry {
+    /// Moves the condition by `delta` bytes, with the body it stands in.
+    pub fn shift(&mut self, delta: i64) {
+        let mv = |at: u32| (i64::from(at) + delta) as u32;
+        self.range = crate::incremental::move_range(self.range, delta);
+        self.needs = shifted(&self.needs, mv);
+        for (text, at) in &mut self.facts {
+            *text = shifted(text, mv);
+            *at = mv(*at);
+        }
+        if let Held::Let(at) = &mut self.held {
+            *at = mv(*at);
+        }
+    }
+}
+
+/// `text` with the ranges of [`text_at`] moved by `mv`.
+fn shifted(text: &str, mv: impl Fn(u32) -> u32) -> String {
+    if !text.contains('\u{1}') {
+        return text.to_string();
+    }
+    let part = |(n, part): (usize, &str)| match part.split_once('-').filter(|_| n % 2 == 1) {
+        Some((a, b)) => match (a.parse(), b.parse()) {
+            (Ok(a), Ok(b)) => format!("{}-{}", mv(a), mv(b)),
+            _ => part.to_string(),
+        },
+        None => part.to_string(),
+    };
+    text.split('\u{1}').enumerate().map(part).collect::<Vec<_>>().join("\u{1}")
 }
 
 /// Whether a test of a value says something of it later: only a place has
@@ -88,15 +119,22 @@ fn own_name(name: &str, test: &dyn Fn(&str) -> String) -> String {
     format!("put it in a `let` and test that, as {}", test(&own))
 }
 
-/// Where a condition stands in the listing, and among those the lint
-/// `unproved-condition` reports.
+/// Where a condition stands in the listing, among those the lint
+/// `unproved-condition` reports, and in `Body::conditions`.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Listed {
     pub report: Option<usize>,
     pub unproved: Option<usize>,
+    pub body: Option<usize>,
 }
 
-/// One condition as data (`--facts --json`), its texts whole.
+/// The conditions of a body ([`keep_known`]), which [`conditions_of`] gives.
+#[derive(Debug, Clone, Default)]
+pub struct Conditions(pub(crate) Vec<Entry>);
+
+/// One condition as data (`--facts --json`, and for an editor), its texts
+/// whole.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Condition {
     pub file: usize,
     pub function: String,
@@ -137,10 +175,12 @@ pub fn only_check() {
     ONLY_CHECKED.store(true, Ordering::Relaxed);
 }
 
-/// Whether what is known of each variable read is kept, for an editor.
+/// Whether what is known of each variable read is kept, for an editor, and
+/// the conditions of each body.
 static KEEPS_KNOWN: AtomicBool = AtomicBool::new(false);
 
-/// Keeps it in every check from now on (`Body::known`).
+/// Keeps it in every check from now on (`Body::known`,
+/// [`conditions_of`]).
 pub fn keep_known() {
     KEEPS_KNOWN.store(true, Ordering::Relaxed);
 }
@@ -191,13 +231,18 @@ pub(crate) fn proved_by_calls(at: usize, calls: impl Iterator<Item = (usize, u32
     if let Some((_, found)) = &mut *REPORT.lock().unwrap()
         && let Some(e) = found.get_mut(at)
     {
-        e.proved = true;
-        e.limit = "";
-        let mut from: Vec<u32> = calls.filter(|c| c.0 == e.file).map(|c| c.1).collect();
-        from.sort_unstable();
-        from.dedup();
-        e.facts = from.into_iter().map(|at| ("the call".into(), at)).collect();
+        by_calls(e, calls);
     }
+}
+
+/// The same of the condition `e`.
+pub(crate) fn by_calls(e: &mut Entry, calls: impl Iterator<Item = (usize, u32)>) {
+    e.proved = true;
+    e.limit = "";
+    let mut from: Vec<u32> = calls.filter(|c| c.0 == e.file).map(|c| c.1).collect();
+    from.sort_unstable();
+    from.dedup();
+    e.facts = from.into_iter().map(|at| ("the call".into(), at)).collect();
 }
 
 /// The program's own conditions among `found`, in order and each once.
@@ -237,22 +282,95 @@ fn filled(text: &str, source: &str, show: impl Fn(&str) -> String) -> String {
 /// What the last check found for [`request_report`], as data.
 pub fn take_conditions(files: &[(&str, &str)]) -> Option<Vec<Condition>> {
     let (_, found) = REPORT.lock().unwrap().take()?;
-    let condition = |e: Entry| {
-        let source = files[e.file].1;
-        Condition {
-            file: e.file,
-            range: e.range,
-            kind: e.kind,
-            needs: filled(&e.needs, source, one_line),
-            proved: e.proved,
-            facts: e.facts.iter().map(|(text, at)| (filled(text, source, one_line), *at as usize)).collect(),
-            limit: e.limit,
-            given: e.given,
-            function: e.func,
-            name: e.name,
-        }
+    Some(in_order(found, files).into_iter().map(|e| condition(e, files)).collect())
+}
+
+fn condition(e: Entry, files: &[(&str, &str)]) -> Condition {
+    let source = files[e.file].1;
+    Condition {
+        file: e.file,
+        range: e.range,
+        kind: e.kind,
+        needs: filled(&e.needs, source, one_line),
+        proved: e.proved,
+        facts: e.facts.iter().map(|(text, at)| (filled(text, source, one_line), *at as usize)).collect(),
+        limit: e.limit,
+        given: e.given,
+        function: e.func,
+        name: e.name,
+    }
+}
+
+/// The conditions of the program that `wanted` picks, when they are kept
+/// ([`keep_known`]).
+fn kept(hir: &Hir, files: &[(&str, &str)], wanted: impl Fn(&Body, &Entry) -> bool) -> Vec<Condition> {
+    let bodies = hir.funcs.iter().filter_map(|f| f.body.as_ref());
+    let wanted = &wanted;
+    let found: Vec<Entry> = bodies.flat_map(|b| b.conditions.0.iter().filter(move |e| wanted(b, e))).cloned().collect();
+    in_order(found, files).into_iter().map(|e| condition(e, files)).collect()
+}
+
+/// Those of the file `file` that stand in `within`, or touch it.
+pub fn conditions_of(hir: &Hir, files: &[(&str, &str)], file: usize, within: TextRange) -> Vec<Condition> {
+    kept(hir, files, |_, e| e.file == file && e.range.intersect(within).is_some())
+}
+
+/// Those that the clause `text` of `func` asks for: of its calls for a
+/// `requires`, and where it ends for an `ensures`.
+pub fn conditions_of_clause(
+    hir: &Hir,
+    files: &[(&str, &str)],
+    func: FuncId,
+    ensures: bool,
+    text: &str,
+) -> Vec<Condition> {
+    let span = hir.func(func).span;
+    let same = |f: FuncId| hir.func(f).span == span;
+    if ensures {
+        let bodies = hir.funcs.iter().filter(|f| f.span == span).filter_map(|f| f.body.as_ref());
+        let found = bodies.flat_map(|b| &b.conditions.0).filter(|e| e.kind == "ensures" && e.needs == text);
+        return in_order(found.cloned().collect(), files).into_iter().map(|e| condition(e, files)).collect();
+    }
+    let calls = |b: &Body, at: TextRange| {
+        b.exprs.iter().any(|x| x.span.range == at && matches!(x.kind, ExprKind::Call { func, .. } if same(func)))
     };
-    Some(in_order(found, files).into_iter().map(condition).collect())
+    kept(hir, files, |b, e| e.kind == "requires" && e.needs == text && calls(b, e.range))
+}
+
+/// Those of the values that must meet the condition `text` of the type
+/// called `name`.
+pub fn conditions_of_type(hir: &Hir, files: &[(&str, &str)], name: &str, text: &str) -> Vec<Condition> {
+    kept(hir, files, |_, e| e.kind == "type" && e.name == name && e.needs == text)
+}
+
+/// The type of a parameter as written, when it is one with a condition.
+pub fn type_of_param(hir: &Hir, func: FuncId, index: usize) -> Option<String> {
+    let of = hir.func(func).params[index].ty;
+    hir.param_conds.get(&(func, index)).map(|c| &hir.conds[*c as usize]).filter(|c| c.ty == of).map(|c| c.name.clone())
+}
+
+/// The same of the result.
+pub fn type_of_result(hir: &Hir, func: FuncId) -> Option<String> {
+    let of = hir.func(func).ret;
+    hir.ret_conds.get(&func).map(|c| &hir.conds[*c as usize]).filter(|c| c.ty == of).map(|c| c.name.clone())
+}
+
+/// What `func` asks of its callers and promises them (32.2, 32.6), a line
+/// each: its clauses, then the types of its parameters and of its result
+/// that have a condition.
+pub fn contract_of(hir: &Hir, func: FuncId) -> Vec<String> {
+    let clauses = hir.contracts.get(&func).into_iter().flatten();
+    let mut out: Vec<String> =
+        clauses.map(|c| format!("{} {}", if c.ensures { "ensures" } else { "requires" }, one_line(&c.text))).collect();
+    let params = (0..hir.func(func).params.len()).filter_map(|i| hir.param_conds.get(&(func, i)));
+    for c in params.chain(hir.ret_conds.get(&func)) {
+        let c = &hir.conds[*c as usize];
+        let line = format!("type {} = {} where {}", c.name, hir.show(c.ty), one_line(&c.text));
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
 }
 
 /// The lint `unproved-condition` (32.8), for a program without errors: each

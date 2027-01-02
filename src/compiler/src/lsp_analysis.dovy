@@ -8,7 +8,7 @@
 
 import check.{Checker, Body, children}
 import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
-import hir.{Tags, Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_SCRIPT, wrappersOf}
+import hir.{Tags, Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_LAZY_GETTER, SOURCE_SCRIPT, wrappersOf}
 import syntax.{Tree, Kind}
 import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
 
@@ -333,8 +333,9 @@ internal class Analysis(
             if src.file >= 0 and src.file < files.count and src.tree === files[src.file].tree and src.node >= 0 {
                 file = src.file
                 let tree = src.tree
-                // A constant's node is its value; the name is its parent's.
-                let node = if src.kind == SOURCE_CONST and tree.parents[src.node] >= 0 then tree.parents[src.node] else src.node
+                // A constant's node is its value, and the one of a `lazy let`
+                // its name; the name is its parent's.
+                let node = if (src.kind == SOURCE_CONST or src.kind == SOURCE_LAZY_GETTER) and tree.parents[src.node] >= 0 then tree.parents[src.node] else src.node
                 let n = tree.child(node, Kind.NAME)
                 if n >= 0 {
                     s = tree.starts[n]
@@ -1228,13 +1229,29 @@ internal class Analysis(
     fun factual(ty: Type, tags: Tags?, f: Int): String =
         program.showWithFacts(ty, tags ?? Tags(), program.parameterNames(f), { t -> show(t) })
 
+    // `ty` as written, when it is one with the condition `cond`.
+    fun typeWritten(ty: Type, cond: Int?): String? {
+        let c = program.conds[cond ?? return null]
+        return if c.ty == ty then c.name else null
+    }
+
+    // `const`, or `lazy let` for a value of the whole program, each a
+    // function without parameters to the checker; or "".
+    fun valueWord(f: Int): String {
+        let kind = cx.source(f).kind
+        if program.funcs[f].kind != FuncKind.Free or funcStart[f] < 0 {
+            return ""
+        }
+        return if kind == SOURCE_CONST then "const" else if kind == SOURCE_LAZY_GETTER then "lazy let" else ""
+    }
+
     internal fun paramLabels(f: Int): List<String> {
         var out: List<String> = []
         for (i, p) in program.funcs[f].params.indexed() {
             if p.name == "self" {
                 continue
             }
-            var ty = factual(p.ty, program.paramFacts[f * 4096 + i], f)
+            var ty = typeWritten(p.ty, program.paramConds[f * 4096 + i]) ?? factual(p.ty, program.paramFacts[f * 4096 + i], f)
             let args = types.argsOf(p.ty)
             if p.variadic {
                 if types.adtOf(p.ty) >= 0 and args.count == 1 {
@@ -1258,7 +1275,12 @@ internal class Analysis(
         if def.kind == FuncKind.Ctor {
             return describe(Sym(T_ADT, def.owner, 0))
         }
-        let ret = if def.ret == UNIT then "" else ": ${factual(def.ret, program.retFacts[f], f)}"
+        let gives = typeWritten(def.ret, program.retConds[f]) ?? factual(def.ret, program.retFacts[f], f)
+        let word = valueWord(f)
+        if word != "" {
+            return "$word ${def.name}: $gives"
+        }
+        let ret = if def.ret == UNIT then "" else ": $gives"
         let staticText = if def.kind == FuncKind.Static then "static " else ""
         return "${staticText}fun ${def.name}(${paramLabels(f).join(", ")})$ret"
     }
@@ -1399,6 +1421,25 @@ internal class Analysis(
         return out
     }
 
+    // Whether `at` is in the value that the variable declared at `name` is
+    // given, which cannot name it.
+    fun beingGiven(file: Int, name: Place, at: Int): Bool {
+        let tree = files[file].tree
+        if name.end > tree.text.byteCount {
+            return false
+        }
+        let decl = ancestorOf(tree, nodeAt(tree, name.start, name.end), [Kind.LOCAL_DECL, Kind.USE_STMT])
+        if decl < 0 {
+            return false
+        }
+        if at <= tree.ends[decl] {
+            return true
+        }
+        // `let x = ` with nothing after it yet.
+        let last = tokenAt(tree, tree.ends[decl], true)
+        return last >= 0 and tree.kinds[last] == Kind.EQ and not text(file, tree.ends[decl], at).contains("\n")
+    }
+
     // The names in scope at `offset` of `file`: its function's locals bound
     // before it, then the package's functions and types.
     internal fun namesAt(file: Int, offset: Int): List<Named> {
@@ -1413,9 +1454,11 @@ internal class Analysis(
                 for l in b.locals {
                     if not l.isSelf and written(l.name) {
                         let d = defOf(Sym(T_LOCAL, f, i))
-                        let bound = if d != null then (d).end <= offset else b.params.contains(i)
+                        let bound = if d != null then (d).end <= offset and not beingGiven(file, d, offset) else b.params.contains(i)
                         if bound {
-                            mine.add(Named(l.name, M_LOCAL, show(l.ty)))
+                            // Code being written does not say every type.
+                            let ty = show(l.ty)
+                            mine.add(Named(l.name, M_LOCAL, if ty.contains("{error}") then "" else ty))
                         }
                     }
                     i += 1

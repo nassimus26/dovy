@@ -1717,3 +1717,153 @@ fn the_sources_of_the_library_are_shown() {
     }
     assert!(shown_by[0] == shown_by[2] && shown_by[1] == shown_by[3], "the two compilers show other sources");
 }
+
+fn complete(c: &mut Pair, label: &str, doc: &str, at: Value) {
+    c.request(label, "textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": at }));
+}
+
+/// What is proved and what is checked, on hover and inline, the contract of
+/// a function, the tests written before what is not proved, and completion
+/// in a clause, before and after a line is added above.
+#[test]
+fn what_is_proved_and_what_is_checked() {
+    const TEXT: &str = r#"type Port = Int where it in 1..65535
+type Names = List<String> where it.count > 0
+
+const LIMIT: Int = 100
+
+lazy let START: Int = LIMIT * 2
+
+/// Half of a count.
+fun half(n: Int, by: Int = 2): Int
+    requires n > 0 and by > 0
+    requires n != 7
+    ensures result <= n {
+    if by > 1 {
+        return n - by * by
+    }
+    n / 2
+}
+
+value Room(seats: Int, taken: List<Int>) {
+    pub fun take(count: Int): Int
+        requires count <= self.seats and count >= 0
+        ensures result >= 0 {
+        self.seats - count
+    }
+
+    fun at(i: Int): Int = taken[i]
+}
+
+trait Counter {
+    fun next(by: Int): Int
+        requires by > 0
+}
+
+class Up(var n: Int) : Counter {
+    pub fun next(by: Int): Int {
+        n += by
+        n
+    }
+}
+
+pub fun open(port: Port, names: Names): Port {
+    print(names[0])
+    port
+}
+
+fun pick(xs: List<Int>, i: Int): Int {
+    xs[i]
+}
+
+pub fun some(a: Int, b: Int, xs: List<Int>, room: Room, names: List<String>): Int {
+    let q = a / b + a % b
+    print(xs[a])
+    print(half(a, by = 3) + half(xs.count))
+    print(half(a + 1, b))
+    print(room.take(a))
+    print(room.at(a))
+    print(Up(1).next(b))
+    let p = open(a, names)
+    if xs[q] > 1 {
+        print(half(4, 3))
+    } else if xs[b] > 1 {
+        print(pick(xs, 0))
+    }
+    for i in 0..<xs.count {
+        print(xs[i] + q * p)
+    }
+    let small = u8(a)
+    let each = xs.map { x -> x / b }
+    let whole = if b > 2 then xs[b] else 0
+    let port: Port = b
+    if a == 1 {
+        print(half(0))
+    }
+    LIMIT + whole + START + port + Int(small) + each.count
+}
+
+fun main() {
+    print(some(3, 1, [1, 2, 3, 4], Room(3, [1]), ["a"]))
+    print(pick([1, 2], 1))
+}
+"#;
+    let (_dir, root) = project(TEXT);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "proofs");
+    c.initialize(&root, json!({}));
+    c.open(&doc, TEXT);
+    c.diagnostics("diagnostics", &doc);
+    // `half(0)` can never be called: without it there is no error.
+    let sound = TEXT.replace("half(0)", "half(1)");
+    let moved = sound.replace("/// Half", "// A line more.\n/// Half");
+    for (version, text) in [(1, TEXT), (2, sound.as_str()), (3, moved.as_str())] {
+        if version > 1 {
+            c.change(&doc, version, text);
+            c.diagnostics("diagnostics", &doc);
+        }
+        let end = pos(text.lines().count() as u32, 0);
+        let all = json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": end } });
+        let hints = c.request("the hints", "textDocument/inlayHint", all).to_string();
+        assert!(hints.contains("checked: n > 0 and by > 0"), "{hints}");
+        for (line, written) in text.lines().enumerate().filter(|_| version > 1) {
+            // Where each name, number and sign starts.
+            let same = |a: char, b: char| a.is_alphanumeric() && b.is_alphanumeric();
+            let starts = written.char_indices().scan(' ', |last, (i, ch)| {
+                let begins = !ch.is_whitespace() && !same(std::mem::replace(last, ch), ch);
+                Some(begins.then_some(i))
+            });
+            for i in starts.flatten() {
+                let at = pos(line as u32, i as u32);
+                let params = json!({ "textDocument": { "uri": doc }, "position": at });
+                c.request(&format!("hover at {line}:{i}"), "textDocument/hover", params.clone());
+                if version == 2 {
+                    let label = format!("actions at {line}:{i}");
+                    actions(&mut c, &label, &doc, at.clone(), at);
+                    c.request(&format!("signature at {line}:{i}"), "textDocument/signatureHelp", params);
+                }
+            }
+        }
+    }
+    for needle in ["requires n", "where it", "ensures res", "let q = a", "print(xs["] {
+        complete(&mut c, needle, &doc, at(&moved, needle, 0, needle.len() as u32));
+    }
+    let unfinished = [
+        "fun third(n: Int): Int req\n\nfun main() {\n    print(1)\n}\n",
+        "fun third(n: Int): Int\n    requires n > 0\n    ens {\n    n / 3\n}\n\nfun main() {\n    print(third(3))\n}\n",
+        "fun third(n: Int): Int\n    requires n > 0 and \n\nfun main() {\n    print(1)\n}\n",
+        "type Port = Int wh\n\nfun main() {\n    print(1)\n}\n",
+        "fun main() {\n    let first = 1\n    let second = \n}\n",
+        "fun main() {\n    let first = 1\n    let second = fi\n}\n",
+        "fun main() {\n    let first = 1\n    let second = first + unknown\n    second\n}\n",
+    ];
+    for (version, text) in (4..).zip(unfinished) {
+        c.change(&doc, version, text);
+        c.diagnostics("diagnostics", &doc);
+        // At the end of the line that is being written.
+        let ends = [" req", "ens", "and ", " wh", "second = ", "second = fi", "+ unknown"];
+        let needle = ends[version as usize - 4];
+        complete(&mut c, &format!("completion in {text:?}"), &doc, at(text, needle, 0, needle.len() as u32));
+    }
+    c.finish();
+}

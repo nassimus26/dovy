@@ -650,6 +650,11 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
         whole.tests = all
         out.add(whole)
     }
+    if not out.any({ x -> x.title == TEST_FIRST }) {
+        for x in testFirst(a, file, s) {
+            out.add(x)
+        }
+    }
     for x in addType(a, file, s, e) {
         out.add(x)
     }
@@ -908,28 +913,7 @@ fun requireBefore(a: Analysis, file: Int, s: Int, e: Int, test: String, isNamed:
     }
     let name = test.__slice(0, cut)
     let ty = test.__slice(cut + 4, test.byteCount)
-    let tree = a.files[file].tree
-    var n = nodeIn(a, file, s, e)
-    while true {
-        if n < 0 or MAY_SKIP.contains(tree.kinds[n]) {
-            return []
-        }
-        if tree.kinds[n] == Kind.BIN_EXPR and childrenOf(tree, n).any({ c -> SKIP_WORDS.contains(tree.kinds[c]) }) {
-            return []
-        }
-        let p = tree.parents[n]
-        if p >= 0 and tree.kinds[p] == Kind.BLOCK {
-            break
-        }
-        n = p
-    }
-    let text = a.files[file].text
-    let st = tree.starts[n]
-    let ls = lineStartOf(text, st)
-    let indent = text.__slice(ls, st)
-    if not isBlank(indent) {
-        return []
-    }
+    let (ls, indent) = beforeStatement(a, file, s, e) ?? return []
     if not isNamed {
         return [Edit(file, ls, ls, "${indent}require($test)\n")]
     }
@@ -947,6 +931,59 @@ fun requireBefore(a: Analysis, file: Int, s: Int, e: Int, test: String, isNamed:
     }
     let given = a.text(file, s, e)
     return [Edit(file, ls, ls, "${indent}let $own = $given\n${indent}require($own is $ty)\n"), Edit(file, s, e, own)]
+}
+
+// `require(...)` of the condition that the call, the index or the division
+// at `s` needs and that is not proved there.
+fun testFirst(a: Analysis, file: Int, s: Int): List<Action> {
+    let found = proofsAt(a, file, s).filter { c ->
+        not c.proved and (c.kind == "requires" or c.kind == "index" or c.kind == "division")
+    }
+    if found.isEmpty {
+        return []
+    }
+    let (at, indent) = beforeStatement(a, file, found[0].start, found[0].end) ?? return []
+    var text = ""
+    for c in found {
+        let test = testOfProof(a, c) ?? return []
+        text = "$text${indent}require($test)\n"
+    }
+    let out = Action(TEST_FIRST, "quickfix", -1, [Edit(file, at, at, text)], false)
+    out.fixClass = "compiles"
+    return [out]
+}
+
+// The place before the statement that `s..e` is in, where all of that
+// statement runs and nothing else is on its line, and its indentation.
+fun beforeStatement(a: Analysis, file: Int, s: Int, e: Int): (Int, String)? {
+    let tree = a.files[file].tree
+    var n = nodeIn(a, file, s, e)
+    var from = -1
+    while true {
+        if n < 0 {
+            return null
+        }
+        let k = tree.kinds[n]
+        // What an `if` or a `match` tests always runs.
+        let tested = (k == Kind.IF_EXPR or k == Kind.MATCH_EXPR) and from >= 0 and tree.nodes(n)[0] == from
+        if MAY_SKIP.contains(k) and not tested {
+            return null
+        }
+        if k == Kind.BIN_EXPR and childrenOf(tree, n).any({ c -> SKIP_WORDS.contains(tree.kinds[c]) }) {
+            return null
+        }
+        from = n
+        let p = tree.parents[n]
+        if p >= 0 and tree.kinds[p] == Kind.BLOCK {
+            break
+        }
+        n = p
+    }
+    let text = a.files[file].text
+    let st = tree.starts[n]
+    let ls = lineStartOf(text, st)
+    let indent = text.__slice(ls, st)
+    return if isBlank(indent) then (ls, indent) else null
 }
 
 // `typed`, `port: Port`, as the declaration of the parameter it names, of

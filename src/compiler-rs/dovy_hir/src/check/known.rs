@@ -526,17 +526,26 @@ impl BodyCk<'_> {
     }
 
     /// Whether what is proved and what is not is listed, or what is not is
-    /// reported (32.8).
+    /// reported (32.8), or kept for an editor.
     pub(super) fn reports(&self) -> bool {
-        self.cx.unproved_lint.is_some() || crate::facts_report::asked()
+        self.cx.unproved_lint.is_some() || crate::facts_report::asked() || self.keeps_conditions()
     }
 
-    /// Adds `entry` to the listing, and to what is not proved.
+    /// Whether the conditions of this body are kept for an editor.
+    pub(super) fn keeps_conditions(&self) -> bool {
+        crate::facts_report::keeps_known() && !self.cx.hir.std_files.contains(&self.file)
+    }
+
+    /// Adds `entry` to the listing, to what is not proved, and to the body.
     pub(super) fn tell(&mut self, entry: crate::facts_report::Entry) -> crate::facts_report::Listed {
         let mut at = crate::facts_report::Listed::default();
         if self.cx.unproved_lint.is_some() && !entry.proved {
             at.unproved = Some(self.cx.unproved.len());
             self.cx.unproved.push((self.func, entry.clone()));
+        }
+        if self.keeps_conditions() && entry.file == self.file {
+            at.body = Some(self.body.conditions.0.len());
+            self.body.conditions.0.push(entry.clone());
         }
         at.report = crate::facts_report::record(entry);
         at

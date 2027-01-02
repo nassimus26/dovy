@@ -39,6 +39,11 @@ const KEYWORDS: &[&str] = &[
     "enum", "trait", "import", "pub", "true", "false", "null", "self", "async", "await", "is", "as", "use",
 ];
 
+/// The words of a condition, and those that begin one after the header of
+/// a function.
+const CONDITION_WORDS: &[&str] = &["and", "or", "not", "in", "is", "true", "false", "null"];
+const CLAUSES: &[&str] = &["requires", "ensures"];
+
 /// The completions at `offset` of `file`.
 pub fn complete(a: &Analysis, file: usize, offset: usize) -> Vec<Item> {
     let text = &a.files[file].text;
@@ -96,9 +101,42 @@ pub fn complete(a: &Analysis, file: usize, offset: usize) -> Vec<Item> {
         }
     }
     out.extend(a.name_of_condition(file, before.len()).map(|(l, d)| Item::new(l, Member::Local, d)));
-    out.extend(a.names_at(file, offset).into_iter().map(|(l, k, d)| Item::new(l, k, d)));
-    out.extend(KEYWORDS.iter().map(|k| Item::new(*k, Member::Keyword, "")));
+    let in_condition = a.in_condition(file, start);
+    // A condition names no constant (32.16).
+    let named = |d: &str| !in_condition || !d.starts_with("const ");
+    out.extend(a.names_at(file, offset).into_iter().filter(|x| named(&x.2)).map(|(l, k, d)| Item::new(l, k, d)));
+    let clauses = a.clauses_allowed(file, start);
+    let words = if in_condition { CONDITION_WORDS } else { KEYWORDS };
+    out.extend(clauses.iter().chain(words).map(|k| Item::new(*k, Member::Keyword, "")));
     out
+}
+
+impl Analysis {
+    /// The clauses that can begin at `start`: after the header of a function
+    /// or one of its clauses, `where` after the type of an alias.
+    fn clauses_allowed(&self, file: usize, start: usize) -> &'static [&'static str] {
+        let root = self.files[file].parse.syntax();
+        let before = self.files[file].text[..start].trim_end();
+        let Some(last) = root.token_at_offset(TextSize::of(before)).left_biased() else { return &[] };
+        let end = last.text_range().end();
+        let is = |k| move |n: &SyntaxNode| n.kind() == k;
+        let of = |n: &SyntaxNode, k| n.children().find(is(k));
+        if let Some(d) = last.parent_ancestors().find(is(TYPE_ALIAS)) {
+            let typed = d.children().any(|c| c.kind() == PATH_TYPE && c.text_range().end() == end);
+            return if typed && of(&d, WHERE_CLAUSE).is_none() { &["where"] } else { &[] };
+        }
+        let Some(d) = last.parent_ancestors().find(is(FUN_DECL)) else { return &[] };
+        let after = of(&d, PARAM_LIST).is_some_and(|p| p.text_range().end() <= end);
+        let header = of(&d, FUN_BODY).is_none_or(|b| end <= b.text_range().start());
+        let in_clause = last.parent_ancestors().any(|n| n.kind() == CONTRACT);
+        let whole = match last.kind() {
+            IDENT | R_PAREN | R_BRACK => true,
+            GT | QUESTION => !in_clause,
+            INT_NUMBER | FLOAT_NUMBER | TRUE_KW | FALSE_KW | NULL_KW => in_clause,
+            _ => false,
+        };
+        if after && header && whole { CLAUSES } else { &[] }
+    }
 }
 
 /// The names given to arguments already in a call's list.
