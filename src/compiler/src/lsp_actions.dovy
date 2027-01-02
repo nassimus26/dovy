@@ -546,7 +546,7 @@ fun possibleCycles(a: Analysis, out: inout List<LspProblem>) {
 // refactorings that apply.
 internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: Int, e: Int): List<Action> {
     var out: List<Action> = []
-    var onKnown = false
+    var onKnown = -1
     var i = 0
     while i < problems.count {
         let p = problems[i]
@@ -565,6 +565,25 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
         }
         if p.message.startsWith("`match` does not handle every") {
             add(&out, "Add the missing arms", missingArms(a, file, p.start, p.end), true, i, "compiles")
+        }
+        if p.message.contains(" does not implement the member") {
+            add(&out, "Implement the missing members", missingMembers(a, file, p.start, p.end, p.message), true, i, "compiles")
+        }
+        let unknown = unknownName(a, p)
+        if unknown != null {
+            let text = a.files[file].text
+            let dotted = p.end < text.byteCount and text.__byte(p.end) == 46
+            let paths = importsFor(a, a.library.read(), file, unknown.0, dotted, unknown.1)
+            // One that is surely meant: nothing else has the name, and no
+            // other is close to it.
+            let sure = paths.count == 1 and not help.startsWith("did you mean")
+            for path in paths {
+                add(&out, "Import `$path`", [addImport(a, file, path)], sure, i, "compiles")
+            }
+            let made = missingFunction(a, file, p.start, p.end)
+            if made != null {
+                add(&out, "Create the function `${made.0}`", made.1, false, i, "compiles")
+            }
         }
         if p.message.startsWith("the result of this call is dropped") {
             add(&out, "Drop it with `let _ =`", [Edit(file, p.start, p.start, "let _ = ")], true, i, "proven")
@@ -601,7 +620,9 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
                 add(&out, "Remove this $what", cleaned.edits, true, i, fixClass)
                 out[out.count - 1].tests = [i]
             }
-            onKnown = onKnown or p.severity == 2
+            if p.severity == 2 and onKnown < 0 {
+                onKnown = i
+            }
         } else if code == "possible-cycle" {
             let tree = a.files[file].tree
             let field = ancestorOf(tree, nodeIn(a, file, p.start, p.end), [Kind.FIELD, Kind.BODY_FIELD])
@@ -641,8 +662,9 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
                 all.add(k)
             }
         }
-        if onKnown and tests.count > 1 {
-            let every = Action(title, "quickfix", -1, cleaned.edits, false)
+        // An editor shows a quick fix with the problem it is of.
+        if onKnown >= 0 and tests.count > 1 {
+            let every = Action(title, "quickfix", onKnown, cleaned.edits, false)
             every.tests = all
             out.add(every)
         }
@@ -673,7 +695,29 @@ internal fun actionsAt(a: Analysis, problems: List<LspProblem>, file: Int, s: In
     for x in changeSignature(a, file, s, e) {
         out.add(x)
     }
+    let sorted = organised(a, problems, file)
+    if not sorted.isEmpty {
+        out.add(Action("Organise the imports", "source.organizeImports", -1, sorted, false))
+    }
     return out
+}
+
+// The name that the problem says nothing has, and whether it is an
+// annotation's.
+fun unknownName(a: Analysis, p: LspProblem): (String, Bool)? {
+    for open in ["there is no annotation `", "cannot find `", "unknown type `", "cannot find the type `"] {
+        let m = p.message
+        if not m.startsWith(open) or not m.endsWith("`") or m.byteCount <= open.byteCount {
+            continue
+        }
+        let name = m.__slice(open.byteCount, m.byteCount - 1)
+        // `T`, a part of a longer path, is not what the import would name.
+        if name.contains(".") or not a.text(p.file, p.start, p.end).contains(name) {
+            return null
+        }
+        return (name, open.startsWith("there"))
+    }
+    return null
 }
 
 fun add(out: inout List<Action>, title: String, edits: List<Edit>, preferred: Bool, problem: Int, fixClass: String) {
@@ -697,7 +741,7 @@ fun between(text: String, open: String, close: String): String? {
     return text.__slice(start, end)
 }
 
-fun isBlank(text: String): Bool = text.trim() == ""
+internal fun isBlank(text: String): Bool = text.trim() == ""
 
 internal fun lineStartOf(text: String, at: Int): Int {
     var i = at
@@ -708,7 +752,7 @@ internal fun lineStartOf(text: String, at: Int): Int {
 }
 
 // The range of `s..e` with its line, when nothing else is on it.
-fun wholeLines(text: String, s: Int, e: Int): (Int, Int) {
+internal fun wholeLines(text: String, s: Int, e: Int): (Int, Int) {
     let ls = lineStartOf(text, s)
     var le = e
     while le < text.byteCount and text.__byte(le) != 10 {
@@ -948,7 +992,7 @@ fun testFirst(a: Analysis, file: Int, s: Int): List<Action> {
         let test = testOfProof(a, c) ?? return []
         text = "$text${indent}require($test)\n"
     }
-    let out = Action(TEST_FIRST, "quickfix", -1, [Edit(file, at, at, text)], false)
+    let out = Action(TEST_FIRST, "refactor.rewrite", -1, [Edit(file, at, at, text)], false)
     out.fixClass = "compiles"
     return [out]
 }

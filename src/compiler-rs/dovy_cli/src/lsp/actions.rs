@@ -10,7 +10,7 @@ use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{NodeOrToken, SyntaxNode, TextRange, TextSize};
 
 use super::analysis::{Analysis, Target, short};
-use super::{known, proofs};
+use super::{create, known, proofs};
 
 /// A problem shown in the editor: an error or warning of the checker, or
 /// a lint.
@@ -53,7 +53,7 @@ impl FixClass {
 pub struct Action {
     pub title: String,
     /// `quickfix`, `refactor.extract`, `refactor.inline`, `refactor.rewrite`,
-    /// `source.fixAll.dovy`.
+    /// `source.fixAll.dovy`, `source.organizeImports`.
     pub kind: &'static str,
     /// The problem it fixes.
     pub problem: Option<usize>,
@@ -503,7 +503,7 @@ fn possible_cycles(a: &Analysis, out: &mut Vec<Problem>) {
 /// the refactorings that apply.
 pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange) -> Vec<Action> {
     let mut out = Vec::new();
-    let mut on_known = false;
+    let mut on_known = None;
     for (i, p) in problems.iter().enumerate() {
         if p.file != file || !(p.range.intersect(range).is_some() || p.range.contains_range(range)) {
             continue;
@@ -531,6 +531,23 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
         }
         if p.message.starts_with("`match` does not handle every") {
             add("Add the missing arms".into(), missing_arms(a, file, p.range), true, FixClass::Compiles);
+        }
+        if p.message.contains(" does not implement the member") {
+            let edits = create::missing_members(a, file, p.range, &p.message);
+            add("Implement the missing members".into(), edits, true, FixClass::Compiles);
+        }
+        if let Some((name, annotation)) = unknown_name(a, p) {
+            let text = &a.files[file].text[usize::from(p.range.end())..];
+            let paths = a.imports_for(file, name, text.starts_with('.'), annotation);
+            // One that is surely meant: nothing else has the name, and no
+            // other is close to it.
+            let sure = paths.len() == 1 && !help.starts_with("did you mean");
+            for path in paths {
+                add(format!("Import `{path}`"), vec![a.add_import(file, &path)], sure, FixClass::Compiles);
+            }
+            if let Some((name, edits)) = create::missing_function(a, file, p.range) {
+                add(format!("Create the function `{name}`"), edits, false, FixClass::Compiles);
+            }
         }
         if p.message.starts_with("the result of this call is dropped") {
             let at = TextRange::empty(p.range.start());
@@ -575,7 +592,9 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
                     let class = if same && p.severity == 2 { FixClass::Proven } else { FixClass::Compiles };
                     add(format!("Remove this {what}"), edits, true, class);
                 }
-                on_known |= p.severity == 2;
+                if p.severity == 2 {
+                    on_known = on_known.or(Some(i));
+                }
             }
             Some("possible-cycle") => {
                 let field = node_at(a, file, p.range)
@@ -614,11 +633,12 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
     {
         let all: Vec<usize> = (0..problems.len()).filter(|&i| of_file(&&problems[i])).collect();
         let title = "Remove every useless test of this file".to_string();
-        let action = |kind| Action { title, kind, problem: None, edits, preferred: false, class: None, tests: all };
-        if on_known && tests().nth(1).is_some() {
-            out.push(action.clone()("quickfix"));
+        let action = |kind, problem| Action { title, kind, problem, edits, preferred: false, class: None, tests: all };
+        // An editor shows a quick fix with the problem it is of.
+        if on_known.is_some() && tests().nth(1).is_some() {
+            out.push(action.clone()("quickfix", on_known));
         }
-        out.push(action("source.fixAll.dovy"));
+        out.push(action("source.fixAll.dovy", None));
     }
     if !out.iter().any(|x| x.title == TEST_FIRST) {
         out.extend(test_first(a, file, range));
@@ -629,7 +649,29 @@ pub fn actions(a: &Analysis, problems: &[Problem], file: usize, range: TextRange
     out.extend(extract_function(a, file, range));
     out.extend(inline_function(a, file, range));
     out.extend(change_signature(a, file, range));
+    out.push(Action {
+        title: "Organise the imports".into(),
+        kind: "source.organizeImports",
+        problem: None,
+        edits: a.organised(file, problems),
+        preferred: false,
+        class: None,
+        tests: Vec::new(),
+    });
+    out.retain(|x| !x.edits.is_empty());
     out
+}
+
+/// The name that the problem says nothing has, and whether it is an
+/// annotation's.
+fn unknown_name<'p>(a: &Analysis, p: &'p Problem) -> Option<(&'p str, bool)> {
+    let of = |open| p.message.strip_prefix(open).and_then(|m| m.strip_suffix('`'));
+    let (name, annotation) = match of("there is no annotation `") {
+        Some(n) => (n, true),
+        None => (of("cannot find `").or(of("unknown type `")).or(of("cannot find the type `"))?, false),
+    };
+    // `T`, a part of a longer path, is not what the import would name.
+    (!name.contains('.') && a.text(p.file, p.range).contains(name)).then_some((name, annotation))
 }
 
 fn between<'s>(text: &'s str, open: &str, close: &str) -> Option<&'s str> {
@@ -639,7 +681,7 @@ fn between<'s>(text: &'s str, open: &str, close: &str) -> Option<&'s str> {
 }
 
 /// The range of `node` with its line, when nothing else is on it.
-fn whole_lines(text: &str, r: TextRange) -> TextRange {
+pub(super) fn whole_lines(text: &str, r: TextRange) -> TextRange {
     let (start, end): (usize, usize) = (r.start().into(), r.end().into());
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
@@ -802,7 +844,8 @@ fn test_first(a: &Analysis, file: usize, range: TextRange) -> Option<Action> {
     }
     Some(Action {
         title: TEST_FIRST.into(),
-        kind: "quickfix",
+        // Of no problem: an editor may show a quick fix with one only.
+        kind: "refactor.rewrite",
         problem: None,
         edits: vec![(file, at, edit)],
         preferred: false,

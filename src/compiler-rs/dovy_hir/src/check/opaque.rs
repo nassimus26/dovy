@@ -12,7 +12,8 @@
 //! place are a list of their own, which no proof about numbers reads.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
+// The editor checks on a thread of its own, which takes the facts with it.
+use std::sync::Arc as Rc;
 
 use dovy_syntax::TextRange;
 use smallvec::smallvec;

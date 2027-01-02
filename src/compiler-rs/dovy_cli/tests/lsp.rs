@@ -12,6 +12,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+mod lsp_writing;
+use lsp_writing::{FIXED, FOLDED, IMPORTS, SHAPES, TYPED};
+
 const MAIN: &str = r#"/// A point on the plane.
 value Point(x: Int, y: Int) {
     pub fun sum(): Int { x + y }
@@ -2104,7 +2107,7 @@ fn a_clause_is_completed() {
     let l = offered(alias, 5, "Int wh");
     assert!(has(&l, "where"), "{l:?}");
     let l = offered(PROOFS, 6, "    print(xs[a");
-    assert!(has(&l, "let") && !has(&l, "requires") && !has(&l, "where"), "{l:?}");
+    assert!(has(&l, "if") && !has(&l, "requires") && !has(&l, "where"), "{l:?}");
 }
 
 #[test]
@@ -2176,4 +2179,273 @@ fn a_variable_is_not_offered_for_its_own_value() {
             assert!(!i["detail"].as_str().unwrap_or("").contains("{error}"), "{i}");
         }
     }
+}
+
+/// A project with a package `shapes`, `text` open as its program, in an
+/// editor that fills in arguments.
+fn writing(text: &str) -> (tempfile::TempDir, Client, String) {
+    let (dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, text).unwrap();
+    std::fs::create_dir(root.join("src/shapes")).unwrap();
+    std::fs::write(root.join("src/shapes/it.dovy"), SHAPES).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    let capabilities = json!({ "textDocument": { "completion": { "completionItem": { "snippetSupport": true } } } });
+    c.request("initialize", json!({ "processId": null, "rootUri": uri(&root), "capabilities": capabilities }));
+    c.notify("initialized", json!({}));
+    let open = json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": text } });
+    c.notify("textDocument/didOpen", open);
+    (dir, c, doc)
+}
+
+fn completed(c: &mut Client, doc: &str, at: Value) -> Vec<Value> {
+    let r = c.request("textDocument/completion", json!({ "textDocument": { "uri": doc }, "position": at }));
+    r["items"].as_array().unwrap().clone()
+}
+
+/// `text` with `edits`, all of its own positions.
+fn edited(text: &str, edits: &[(Value, String)]) -> String {
+    let mut places: Vec<(usize, usize, &str)> =
+        edits.iter().map(|(r, new)| (byte_of(text, &r["start"]), byte_of(text, &r["end"]), new.as_str())).collect();
+    places.sort();
+    let mut out = text.to_string();
+    for (start, end, new) in places.into_iter().rev() {
+        out.replace_range(start..end, new);
+    }
+    out
+}
+
+fn additional(item: &Value) -> Vec<(Value, String)> {
+    let all = item["additionalTextEdits"].as_array().into_iter().flatten();
+    all.map(|e| (e["range"].clone(), e["newText"].as_str().unwrap().to_string())).collect()
+}
+
+#[test]
+fn completion_imports_documents_and_fills_in() {
+    let (_dir, mut c, doc) = writing(TYPED);
+    let mut offered = |needle: &str| completed(&mut c, &doc, after(TYPED, needle));
+    fn named<'a>(l: &'a [Value], name: &str) -> &'a Value {
+        l.iter().find(|i| i["label"] == name).unwrap_or_else(|| panic!("{name} among {l:?}"))
+    }
+    let has = |l: &[Value], name: &str| l.iter().any(|i| i["label"] == name);
+
+    // A function: what it does, and the arguments it needs.
+    let l = offered("let sum = ad");
+    let add = named(&l, "add");
+    assert_eq!(add["documentation"]["value"], "Adds two numbers.");
+    assert_eq!((&add["insertText"], &add["insertTextFormat"]), (&json!("add(${1:first}, ${2:second})"), &json!(2)));
+    let ready = named(&offered("let sure = rea"), "ready").clone();
+    assert_eq!((&ready["insertText"], &ready["insertTextFormat"]), (&json!("ready()"), &Value::Null));
+    assert_eq!(named(&offered("let most = LIM"), "LIMIT")["insertText"], Value::Null);
+    // One that has its arguments already gets its name alone.
+    assert_eq!(named(&offered("let again = ad"), "add")["insertText"], Value::Null);
+
+    // What no import brings yet comes with its import, after what is here.
+    let l = offered("let disc = Dis");
+    let disc = named(&l, "Disc");
+    assert_eq!((&disc["detail"], &disc["sortText"]), (&json!("import shapes.Disc"), &json!("~Disc")));
+    assert_eq!(disc["documentation"]["value"], "A disc of some radius.");
+    let text = edited(TYPED, &additional(disc));
+    assert!(text.starts_with("import dovy.math.{PI}\nimport shapes.Disc\n\nenum Mood"), "{text}");
+    let l = offered("let text = enco");
+    let encode: Vec<&Value> = l.iter().filter(|i| i["detail"] == "import dovy.format.json.encode").collect();
+    assert_eq!(encode.len(), 1, "{l:?}");
+    assert_eq!(encode[0]["insertText"], "encode($1)");
+    let text = edited(TYPED, &additional(encode[0]));
+    assert!(text.starts_with("import dovy.format.json.encode\nimport dovy.math.{PI}\n"), "{text}");
+    let l = offered("let half = hal");
+    assert!(has(&l, "halve") && !has(&l, "halved"), "{l:?}");
+    // What an import brings is here.
+    let l = offered("let pi = P");
+    assert_eq!(named(&l, "PI")["additionalTextEdits"], Value::Null);
+
+    let l = offered("let mood = Mood.");
+    assert_eq!(named(&l, "Loud")["insertText"], "Loud(${1:level})");
+    assert_eq!(named(&l, "Loud")["documentation"]["value"], "As loud as its level.");
+    assert_eq!(named(&l, "Other")["insertText"], "Other($1)");
+    assert_eq!(named(&l, "Calm")["insertText"], Value::Null);
+    assert!(!has(&l, "Soft"), "{l:?}");
+    let l = offered("let part = box.");
+    assert_eq!(named(&l, "open")["insertText"], "open()");
+    assert_eq!(named(&l, "open")["documentation"]["value"], "What is in it.");
+    assert_eq!(named(&l, "twice")["insertText"], Value::Null);
+
+    // A type's place takes types: those of the language and the parameters
+    // around too, and no function.
+    let l = offered("other: Bo");
+    for name in ["Box", "Mood", "Int", "String", "Bool", "f32", "List", "T", "dyn", "any"] {
+        assert!(has(&l, name), "{name} among {l:?}");
+    }
+    for name in ["add", "ready", "PI", "print", "let", "if", "halve"] {
+        assert!(!has(&l, name), "{name} among {l:?}");
+    }
+
+    // Each word where it can stand.
+    let words = |l: &[Value]| -> Vec<String> {
+        l.iter().filter(|i| i["kind"] == 14).map(|i| i["label"].as_str().unwrap().to_string()).collect()
+    };
+    let all = |l: &[Value], here: &[&str], not: &[&str]| {
+        let l = words(l);
+        assert!(here.iter().all(|w| l.iter().any(|x| x == w)), "{here:?} among {l:?}");
+        assert!(!not.iter().any(|w| l.iter().any(|x| x == w)), "{not:?} among {l:?}");
+    };
+    all(&offered("let sum = ad"), &["if", "match", "await", "not", "null"], &["let", "import", "enum", "and"]);
+    all(&offered("print(1) a"), &["and", "or", "is", "as", "in"], &["let", "import", "match"]);
+    all(&offered("    w"), &["while", "let", "var", "for", "return", "if", "assert"], &["import", "enum", "pub"]);
+    let declaring = ["fun", "pub", "import", "enum", "class", "value", "trait", "type", "const", "open", "test"];
+    all(&offered("\no"), &declaring, &["while", "return", "override", "and"]);
+
+    let l = offered("@Giv");
+    assert_eq!(additional(named(&l, "Given"))[0].1, "\nimport shapes.Given");
+    assert!(has(&l, "Deprecated"));
+}
+
+/// The place after the first `needle` of `text`.
+fn after(text: &str, needle: &str) -> Value {
+    let end = text.find(needle).expect("the needle is there") + needle.len();
+    let line = text[..end].matches('\n').count() as u32;
+    pos(line, (end - text[..end].rfind('\n').map_or(0, |i| i + 1)) as u32)
+}
+
+#[test]
+fn fixes_write_what_is_missing() {
+    let (_dir, mut c, doc) = writing("fun main() {}\n");
+    c.diagnostics(&doc);
+    let mut version = 1;
+    let mut done = Vec::new();
+    for (text, needle, title, whole) in FIXED {
+        version += 1;
+        change(&mut c, &doc, version, text);
+        let place = at(text, needle, 0, needle.len() as u32 - 1);
+        let r = c.request(
+            "textDocument/codeAction",
+            json!({ "textDocument": { "uri": doc }, "range": { "start": place, "end": place }, "context": {} }),
+        );
+        let found = r.as_array().unwrap().iter().find(|a| a["title"] == *title);
+        let found = found.unwrap_or_else(|| panic!("`{title}` for {text}: {r}"));
+        // An editor shows a quick fix with its problem.
+        assert_eq!((&found["kind"], found["diagnostics"].as_array().map(Vec::len)), (&json!("quickfix"), Some(1)));
+        let edits = actions(&mut c, &doc, place.clone(), place);
+        let fixed = edited(text, find(&edits, title));
+        c.diagnostics(&doc);
+        version += 1;
+        change(&mut c, &doc, version, &fixed);
+        let left: Vec<Value> = c.diagnostics(&doc).into_iter().filter(|d| d["severity"] == 1).collect();
+        assert!(!whole || left.is_empty(), "{fixed}\n{left:?}");
+        done.push(fixed);
+    }
+    let holds = |what: &str| assert!(done.iter().any(|t| t.contains(what)), "{what} in {}", done.join("\n---\n"));
+    holds("// A program.\n\nimport shapes.halve\n\n/// Starts.\nfun main()");
+    holds("import shapes.{Disc, disclose}\n");
+    holds("    Mood.Loud(_) -> fail(\"not handled yet\")\n    Mood.Angry -> ");
+    holds("    fun area(by: Int): Float {\n        fail(\"not written yet\")\n    }\n\n    get name: String {\n");
+    holds("    static fun unit(): Self {\n");
+    holds("= 1\n\n    fun all(): List<Int> {\n");
+    holds("fun weigh(size: Int, value: String, value2: List<f64>, size2: Int): Int {\n    fail(\"not written yet\")");
+    holds("fun known(value: Int): Bool {\n");
+}
+
+#[test]
+fn imports_are_put_in_order() {
+    let (_dir, mut c, doc) = writing(IMPORTS);
+    let all = json!({ "start": pos(0, 0), "end": pos(0, 0) });
+    let ask = |c: &mut Client, only: Value| {
+        let context = json!({ "diagnostics": [], "only": only });
+        c.request(
+            "textDocument/codeAction",
+            json!({ "textDocument": { "uri": doc }, "range": all, "context": context }),
+        )
+    };
+    let r = ask(&mut c, json!(["source.organizeImports"]));
+    let edits: Vec<(Value, String)> = r[0]["edit"]["changes"][&doc]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["range"].clone(), e["newText"].as_str().unwrap().to_string()))
+        .collect();
+    let text = edited(IMPORTS, &edits);
+    let wanted =
+        "import dovy.math.{E, PI}\nimport shapes.{Disc, disclose, halve}\n\n// Apart.\nimport dovy.format.json\n\n";
+    assert!(text.starts_with(wanted), "{text}");
+    // Asked for by its kind only, and not offered when nothing changes.
+    let r = ask(&mut c, Value::Null);
+    assert!(!r.as_array().unwrap().iter().any(|a| a["kind"] == "source.organizeImports"), "{r}");
+    change(&mut c, &doc, 2, &text);
+    assert_eq!(ask(&mut c, json!(["source.organizeImports"])), json!([]));
+}
+
+#[test]
+fn parts_of_a_text_fold_and_selections_grow() {
+    let (_dir, mut c, doc) = writing(FOLDED);
+    let folds = c.request("textDocument/foldingRange", json!({ "textDocument": { "uri": doc } }));
+    let line = |n: u64, e: u64| json!({ "startLine": n, "endLine": e });
+    let kind = |n: u64, e: u64, k: &str| json!({ "startLine": n, "endLine": e, "kind": k });
+    let wanted = [
+        kind(0, 1, "comment"),
+        kind(2, 3, "imports"),
+        line(6, 8),
+        line(9, 17),
+        line(10, 14),
+        line(11, 13),
+        line(15, 16),
+    ];
+    assert_eq!(folds, json!(wanted));
+    let places = [at(FOLDED, "a > b", 0, 0), at(FOLDED, "b\n    }", 0, 0)];
+    let r = c.request("textDocument/selectionRange", json!({ "textDocument": { "uri": doc }, "positions": places }));
+    assert_eq!(r.as_array().unwrap().len(), 2);
+    let mut shown = Vec::new();
+    let mut now = &r[0];
+    while !now.is_null() {
+        let (s, e) = (byte_of(FOLDED, &now["range"]["start"]), byte_of(FOLDED, &now["range"]["end"]));
+        shown.push(&FOLDED[s..e]);
+        now = &now["parent"];
+    }
+    assert_eq!(&shown[..2], ["a", "a > b"]);
+    assert!(shown[2].starts_with("if a > b {") && shown[2].ends_with('}'), "{shown:?}");
+    assert_eq!(shown.last(), Some(&FOLDED));
+}
+
+#[test]
+fn completion_does_not_wait_for_the_check() {
+    let text = lsp_writing::long_program();
+    let (_dir, mut c, doc) = writing(&text);
+    c.diagnostics(&doc);
+    let (line, mut version) = (at(&text, "print(step1", 0, 0)["line"].as_u64().unwrap() as u32, 1);
+    let mut typed = |c: &mut Client, line: u32, column: u32, new: &str| {
+        version += 1;
+        let range = json!({ "start": pos(line, column), "end": pos(line, column) });
+        let changes = json!([{ "range": range, "text": new }]);
+        let doc = json!({ "uri": doc, "version": version });
+        c.notify("textDocument/didChange", json!({ "textDocument": doc, "contentChanges": changes }));
+    };
+    typed(&mut c, line, 0, "    let fresh = ori\n");
+    let has = |l: &[Value], name: &str| l.iter().any(|i| i["label"] == name);
+    let l = completed(&mut c, &doc, pos(line, 19));
+    assert!(has(&l, "origin") && has(&l, "step7") && !has(&l, "fresh"), "{} items", l.len());
+    // What the check has not seen yet, and the members of what it has.
+    typed(&mut c, line, 19, "gin\n    fr");
+    let l = completed(&mut c, &doc, pos(line + 1, 6));
+    assert!(has(&l, "fresh"), "{} items", l.len());
+    typed(&mut c, line + 1, 6, "esh\n    origin.");
+    let l = completed(&mut c, &doc, pos(line + 2, 11));
+    assert!(has(&l, "x") && has(&l, "y") && !has(&l, "step7"), "{l:?}");
+
+    // What needs the check waits for it, unless the text changes or the
+    // editor takes it back.
+    c.id += 1;
+    let hover = json!({ "textDocument": { "uri": doc }, "position": pos(line, 8) });
+    c.write(json!({ "jsonrpc": "2.0", "id": c.id, "method": "textDocument/hover", "params": hover }));
+    let first = c.id;
+    typed(&mut c, line + 2, 11, "x");
+    c.id += 1;
+    c.write(json!({ "jsonrpc": "2.0", "id": c.id, "method": "textDocument/hover", "params": hover }));
+    let second = c.id;
+    c.notify("$/cancelRequest", json!({ "id": second }));
+    let shown = hovered(&mut c, &doc, pos(line, 8));
+    assert!(shown.contains("let fresh: Point"), "{shown}");
+    let code = |c: &Client, id: i64| c.notes.iter().find(|m| m["id"] == id).map(|m| m["error"]["code"].clone());
+    // Either was answered where the check was done first.
+    assert!([Some(json!(-32801)), Some(Value::Null)].contains(&code(&c, first)), "{:?}", code(&c, first));
+    assert!([Some(json!(-32800)), Some(Value::Null)].contains(&code(&c, second)), "{:?}", code(&c, second));
 }

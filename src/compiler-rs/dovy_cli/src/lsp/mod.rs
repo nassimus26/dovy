@@ -13,21 +13,27 @@
 //! Messages are handled in the order they come. The ones waiting when the
 //! server is done with one are taken together: a burst of edits costs one
 //! check, and every request is answered from the check of the texts the
-//! editor had sent before it.
+//! editor had sent before it. A program that takes long to check is checked
+//! on another thread: completion answers from what the last check knew,
+//! moved to where the text is now, and the rest waits.
 
 pub mod actions;
 pub mod analysis;
 mod completion;
+mod create;
 mod known;
 mod lines;
 mod migrated;
 mod names;
+mod packages;
 mod proofs;
+mod ranges;
 pub mod trial;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 
 use dovy_syntax::{SyntaxKind, TextRange, TextSize};
 use serde_json::{Value, json};
@@ -116,30 +122,100 @@ pub fn source(name: &str) -> Result<PathBuf, String> {
 
 /// Serve the protocol on standard input and output until the editor says
 /// `exit`. Whether it said `shutdown` first.
+///
+/// A program that takes long to check is checked on a thread of its own:
+/// what the editor asks meanwhile waits for it, except what can be answered
+/// without, which is the completion of what is typed.
 pub fn run() -> Result<bool, String> {
-    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    let (tx, rx) = std::sync::mpsc::channel::<Event>();
+    let input = tx.clone();
     std::thread::spawn(move || {
-        let mut input = BufReader::new(std::io::stdin().lock());
-        while let Ok(Some(body)) = crate::dap::read_message(&mut input) {
+        let mut from = BufReader::new(std::io::stdin().lock());
+        while let Ok(Some(body)) = crate::dap::read_message(&mut from) {
             let message = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            if tx.send(message).is_err() {
-                break;
+            if input.send(Event::Message(message)).is_err() {
+                return;
             }
         }
+        let _ = input.send(Event::End);
     });
     let mut server = Server::new(Box::new(std::io::stdout()));
-    while let Ok(first) = rx.recv() {
+    server.wake = Some(tx);
+    loop {
+        // Typing goes on, most likely: a long check waits for a pause.
+        let first = if server.is_due() { rx.recv_timeout(PAUSE) } else { rx.recv().map_err(RecvTimeoutError::from) };
+        let first = match first {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Timeout) => {
+                server.go_on();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ok(server.shut_down),
+        };
         let mut batch = vec![first];
         batch.extend(rx.try_iter());
-        for message in batch {
-            if let Some(clean) = server.handle(message) {
-                return Ok(clean);
+        for event in batch {
+            match event {
+                Event::Message(message) => {
+                    if let Some(clean) = server.take(message) {
+                        return Ok(clean);
+                    }
+                }
+                // The editor closed the stream without `exit`.
+                Event::End => return Ok(server.shut_down),
+                Event::Checked => {}
             }
         }
-        server.refresh();
+        if !server.is_due() {
+            server.go_on();
+        }
     }
-    // The editor closed the stream without `exit`.
-    Ok(server.shut_down)
+}
+
+/// What the server waits for.
+enum Event {
+    Message(Value),
+    /// A check on another thread ended.
+    Checked,
+    /// The editor closed the stream.
+    End,
+}
+
+/// A check that took longer than this is made on another thread.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How long the typing stops before such a check starts.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// What an editor is told of a request it took back, and of one whose
+/// document changed before it was answered: it asks again.
+const CANCELLED: i64 = -32800;
+const MODIFIED: i64 = -32801;
+
+/// What a check reads, apart from the server.
+struct Job {
+    session: dovy_hir::incremental::Session,
+    texts: Vec<String>,
+    migrations: Vec<(String, String)>,
+    files: Vec<JobFile>,
+    deps: Vec<String>,
+    single: bool,
+}
+
+struct JobFile {
+    path: Option<PathBuf>,
+    display: String,
+    user: bool,
+    script: bool,
+}
+
+/// What a check found.
+struct Checked {
+    session: dovy_hir::incremental::Session,
+    analysis: Analysis,
+    problems: Vec<actions::Problem>,
+    meta: Option<crate::config::Meta>,
+    took: std::time::Duration,
 }
 
 /// An open document.
@@ -190,6 +266,15 @@ pub struct Server {
     initialized: bool,
     /// The editor watches files for the server.
     watch: bool,
+    /// The editor fills in the arguments of what it completes.
+    snippets: bool,
+    /// Where a check on another thread says that it ended; none for a
+    /// server that checks on its own thread only.
+    wake: Option<Sender<Event>>,
+    /// The project checked on another thread, and where its result comes.
+    checking: Option<(usize, Receiver<Checked>)>,
+    /// The requests that wait for a check.
+    waiting: Vec<Value>,
 }
 
 impl Server {
@@ -205,6 +290,10 @@ impl Server {
             shut_down: false,
             initialized: false,
             watch: false,
+            snippets: false,
+            wake: None,
+            checking: None,
+            waiting: Vec::new(),
         }
     }
 
@@ -219,6 +308,110 @@ impl Server {
 
     fn log(&mut self, message: &str) {
         self.notify("window/logMessage", json!({ "type": 3, "message": message }));
+    }
+
+    /// Handle one message, or keep it for when the program is checked.
+    fn take(&mut self, message: Value) -> Option<bool> {
+        let method = message["method"].as_str().unwrap_or("");
+        let params = &message["params"];
+        if method == "$/cancelRequest" {
+            let of = |m: &Value| m["id"] == params["id"];
+            if let Some(i) = self.waiting.iter().position(of) {
+                self.waiting.remove(i);
+                self.refuse(&params["id"], CANCELLED, "the request was cancelled");
+            }
+            return None;
+        }
+        if method == "textDocument/didChange" {
+            // Its positions are those of the text before.
+            let doc = &params["textDocument"]["uri"];
+            let of = |m: &Value| m["params"]["textDocument"]["uri"] == *doc;
+            let (old, kept): (Vec<Value>, Vec<Value>) = std::mem::take(&mut self.waiting).into_iter().partition(of);
+            self.waiting = kept;
+            for m in old {
+                self.refuse(&m["id"], MODIFIED, "the document changed");
+            }
+        }
+        if message.get("id").is_none() || !self.initialized || self.shut_down || !self.behind() {
+            return self.handle(message);
+        }
+        let now = match method {
+            "initialize" | "shutdown" | "textDocument/documentSymbol" | "textDocument/formatting" => true,
+            "textDocument/foldingRange" | "textDocument/selectionRange" => true,
+            "textDocument/completion" => match self.completion_meanwhile(params) {
+                Some(result) => {
+                    self.send(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }));
+                    return None;
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if now {
+            return self.handle(message);
+        }
+        self.waiting.push(message);
+        None
+    }
+
+    fn refuse(&mut self, id: &Value, code: i64, message: &str) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
+    }
+
+    /// Whether a program that takes long to check is behind what the editor
+    /// has.
+    fn behind(&self) -> bool {
+        self.wake.is_some() && (self.checking.is_some() || self.projects.iter().any(|p| p.dirty && p.took > SLOW))
+    }
+
+    /// Whether a long check is to start.
+    fn is_due(&self) -> bool {
+        self.checking.is_none() && self.behind()
+    }
+
+    /// Once the messages that came are handled: check what changed, answer
+    /// what waited for it.
+    fn go_on(&mut self) {
+        if let Some((i, result)) = &self.checking {
+            let i = *i;
+            match result.try_recv() {
+                Ok(checked) => {
+                    self.checking = None;
+                    self.install(i, checked);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => panic!("the check of the program stopped"),
+            }
+        }
+        if let Some(wake) = self.wake.clone()
+            && let Some(i) = self.projects.iter().position(|p| p.dirty && p.took > SLOW)
+        {
+            let job = self.job(i);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let worker = std::thread::Builder::new().name("dovy-check".into()).stack_size(crate::COMPILER_STACK);
+            let run = move || {
+                // A check that stops half way drops `tx`, which says so.
+                let _ = tx.send(job.run());
+                let _ = wake.send(Event::Checked);
+            };
+            if worker.spawn(run).is_ok() {
+                self.projects[i].dirty = false;
+                self.checking = Some((i, rx));
+                return;
+            }
+        }
+        self.refresh();
+        for message in std::mem::take(&mut self.waiting) {
+            self.handle(message);
+        }
+    }
+
+    /// Wait for the check on the other thread, if there is one.
+    fn settle(&mut self) {
+        if let Some((i, result)) = self.checking.take() {
+            let checked = result.recv().expect("the check of the program ends");
+            self.install(i, checked);
+        }
     }
 
     /// Handle one message; `Some` when the server is to stop, with whether
@@ -415,6 +608,10 @@ impl Server {
                 let offered = &params["capabilities"]["general"]["positionEncodings"];
                 let utf8 = offered.as_array().is_some_and(|a| a.iter().any(|e| e == "utf-8"));
                 self.enc = if utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
+                self.snippets =
+                    params["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"]
+                        .as_bool()
+                        .unwrap_or(false);
                 Ok(json!({
                     "capabilities": {
                         "positionEncoding": if utf8 { "utf-8" } else { "utf-16" },
@@ -427,7 +624,7 @@ impl Server {
                         "callHierarchyProvider": true,
                         "typeHierarchyProvider": true,
                         "codeActionProvider": {
-                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy"],
+                            "codeActionKinds": ["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy", "source.organizeImports"],
                         },
                         "referencesProvider": true,
                         "documentHighlightProvider": true,
@@ -435,7 +632,9 @@ impl Server {
                         "workspaceSymbolProvider": true,
                         "renameProvider": { "prepareProvider": true },
                         "documentFormattingProvider": true,
-                        "completionProvider": { "triggerCharacters": ["."] },
+                        "completionProvider": { "triggerCharacters": [".", "@"] },
+                        "foldingRangeProvider": true,
+                        "selectionRangeProvider": true,
                         "signatureHelpProvider": { "triggerCharacters": ["(", ","], "retriggerCharacters": [","] },
                         "semanticTokensProvider": {
                             "legend": { "tokenTypes": semantic::TYPES, "tokenModifiers": semantic::MODIFIERS },
@@ -477,6 +676,8 @@ impl Server {
             "textDocument/rename" => self.rename(params),
             "textDocument/formatting" => self.format(params),
             "textDocument/completion" => self.completion(params),
+            "textDocument/foldingRange" => Ok(self.folding_ranges(params)),
+            "textDocument/selectionRange" => Ok(self.selection_ranges(params)),
             "textDocument/signatureHelp" => self.signature_help(params),
             "textDocument/semanticTokens/full" => self.semantic_tokens(params),
             _ => Err((METHOD_NOT_FOUND, format!("`{method}` is not supported"))),
@@ -527,6 +728,7 @@ impl Server {
     }
 
     fn reload(&mut self, project_key: &Path) {
+        self.settle();
         let Some(i) = self.projects.iter().position(|p| p.key == project_key) else { return };
         let single = self.projects[i].single;
         match load(project_key, single) {
@@ -562,6 +764,7 @@ impl Server {
     /// Check the projects whose files changed, and publish what changed in
     /// the diagnostics.
     pub fn refresh(&mut self) {
+        self.settle();
         for i in 0..self.projects.len() {
             if self.projects[i].dirty || self.projects[i].analysis.is_none() {
                 self.check(i);
@@ -603,6 +806,13 @@ impl Server {
     }
 
     fn check(&mut self, i: usize) {
+        let checked = self.job(i).run();
+        self.projects[i].dirty = false;
+        self.install(i, checked);
+    }
+
+    /// What is needed to check project `i`, its session taken with it.
+    fn job(&mut self, i: usize) -> Job {
         let mut texts = self.texts(i);
         // A new import may bring standard-library packages in.
         let imports = imported(&self.projects[i].unit, &texts);
@@ -636,52 +846,45 @@ impl Server {
         p.session.set_tests(view);
         p.session.library = p.unit.library || p.unit.package_only;
         dovy_hir::embed::set_embeds(crate::project::embeds_in(&p.unit, texts.iter().map(String::as_str)));
-        let start = std::time::Instant::now();
-        let (hir, diags) = p.run(&texts);
-        p.took = p.took.max(start.elapsed());
-        let parses = p.session.parses();
-        let mut files = Vec::new();
-        for (k, (f, text)) in p.unit.files.iter().zip(texts).enumerate() {
-            files.push(analysis::File {
-                path: p.paths[k].clone(),
-                display: f.display.clone(),
-                lines: LineIndex::new(&text),
-                text,
-                parse: parses[k].clone(),
-                user: !f.generated,
-            });
-        }
-        files.push(analysis::File {
-            path: None,
-            display: crate::PRELUDE_NAME.to_string(),
-            text: dovy_hir::PRELUDE.to_string(),
-            lines: LineIndex::new(dovy_hir::PRELUDE),
-            parse: parses.last().cloned().unwrap_or_else(|| dovy_syntax::parse(dovy_hir::PRELUDE)),
-            user: false,
-        });
-        let mut analysis = Analysis::new(files, hir, diags);
+        let file = |(f, path): (&crate::project::File, &Option<PathBuf>)| JobFile {
+            path: path.clone(),
+            display: f.display.clone(),
+            user: !f.generated,
+            script: f.script,
+        };
         let deps = p.unit.scopes.first().map_or(&[][..], |s| &s.deps);
-        analysis.deps = deps.iter().filter(|(_, v)| !v.starts_with("std.")).map(|(k, _)| k.clone()).collect();
-        p.dirty = false;
-        if !p.single {
-            let srcs: Vec<crate::config::meta::Source> = analysis
-                .files
-                .iter()
-                .map(|f| crate::config::meta::Source {
-                    root: f.parse.syntax(),
-                    library: f.display.starts_with("<std>/"),
-                })
-                .collect();
-            let meta = crate::config::meta::collect(&analysis.hir, &srcs);
+        Job {
+            session: std::mem::take(&mut p.session),
+            texts,
+            migrations: p.unit.migrations.clone(),
+            files: p.unit.files.iter().zip(&p.paths).map(file).collect(),
+            deps: deps.iter().filter(|(_, v)| !v.starts_with("std.")).map(|(k, _)| k.clone()).collect(),
+            single: p.single,
+        }
+    }
+
+    /// Take the result of a check of project `i`, and publish what changed
+    /// in the diagnostics.
+    fn install(&mut self, i: usize, checked: Checked) {
+        let Checked { session, analysis, problems, meta, took } = checked;
+        let p = &mut self.projects[i];
+        p.session = session;
+        p.took = p.took.max(took);
+        if let Some(meta) = meta {
             // A program with errors keeps the settings it had.
             if !meta.is_empty() || analysis.diags.is_empty() {
                 p.meta = meta;
             }
             p.config_dirty = true;
         }
+        // Another check follows: the places are those of an older text.
+        if p.dirty {
+            p.analysis = Some(analysis);
+            p.problems = problems;
+            return;
+        }
 
         // Diagnostics, by document: every file of the program, open or not.
-        let problems = actions::problems(&analysis);
         let mut by_file: Vec<Vec<Value>> = vec![Vec::new(); analysis.files.len()];
         for pr in &problems {
             let f = &analysis.files[pr.file];
@@ -1563,11 +1766,37 @@ impl Server {
 
     fn completion(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let (pi, fi, offset) = self.locate(params)?;
+        Ok(self.completed(pi, completion::complete(self.analysis(pi), fi, offset)))
+    }
+
+    /// The completions while the program is being checked, from what the
+    /// last check knew; none where that does not say enough.
+    fn completion_meanwhile(&mut self, params: &Value) -> Option<Value> {
+        let key = doc_key(params)?;
+        let of = |p: &Project| p.paths.iter().position(|x| x.as_ref() == Some(&key));
+        let (pi, fi) = self.projects.iter().enumerate().find_map(|(i, p)| Some((i, of(p)?)))?;
+        let text = self.docs.get(&key)?.text.clone();
+        let p = &mut self.projects[pi];
+        let a = p.analysis.as_mut()?;
+        if a.files.get(fi)?.path.as_ref() != Some(&key) {
+            return None;
+        }
+        if a.files[fi].text != text {
+            a.follow(fi, &text);
+        }
+        let f = &a.files[fi];
+        let offset = offset_of(&f.lines, &f.text, &params["position"], self.enc);
+        let found = completion::complete(self.analysis(pi), fi, offset);
+        (!found.unknown).then(|| self.completed(pi, found))
+    }
+
+    fn completed(&self, pi: usize, found: completion::Completions) -> Value {
         let a = self.analysis(pi);
         let mut seen = HashSet::new();
-        let items: Vec<Value> = completion::complete(a, fi, offset)
+        let items: Vec<Value> = found
+            .items
             .into_iter()
-            .filter(|i| seen.insert(i.label.clone()))
+            .filter(|i| seen.insert((i.label.clone(), i.import.as_ref().map(|_| i.detail.clone()))))
             .map(|i| {
                 let kind = match i.kind {
                     Member::Field => 5,
@@ -1584,10 +1813,58 @@ impl Server {
                 if let Some(text) = i.insert {
                     v["insertText"] = json!(text);
                 }
+                if let Some(text) = i.snippet.filter(|_| self.snippets) {
+                    // Where nothing is left to fill in, it is plain text.
+                    if text.contains('$') {
+                        v["insertTextFormat"] = json!(2);
+                    }
+                    v["insertText"] = json!(text);
+                }
+                if let Some(d) = i.docs {
+                    v["documentation"] = json!({ "kind": "markdown", "value": d });
+                }
+                if let Some((file, range, text)) = i.import {
+                    // After what is in scope.
+                    v["sortText"] = json!(format!("~{}", i.label));
+                    v["additionalTextEdits"] = json!([{ "range": self.range_json(a, file, range), "newText": text }]);
+                }
                 v
             })
             .collect();
-        Ok(json!({ "isIncomplete": false, "items": items }))
+        json!({ "isIncomplete": found.more, "items": items })
+    }
+
+    fn folding_ranges(&self, params: &Value) -> Value {
+        let Some(doc) = doc_key(params).and_then(|k| self.docs.get(&k)) else { return json!([]) };
+        let folds = ranges::folding(&doc.text).into_iter().map(|f| {
+            let mut v = json!({ "startLine": f.start, "endLine": f.end });
+            if let Some(kind) = f.kind {
+                v["kind"] = json!(kind);
+            }
+            v
+        });
+        Value::Array(folds.collect())
+    }
+
+    fn selection_ranges(&self, params: &Value) -> Value {
+        let Some(doc) = doc_key(params).and_then(|k| self.docs.get(&k)) else { return json!([]) };
+        let parse = dovy_syntax::parse(&doc.text);
+        let ix = LineIndex::new(&doc.text);
+        let place = |at: usize| {
+            let (line, character) = ix.position(&doc.text, at, self.enc);
+            json!({ "line": line, "character": character })
+        };
+        let at = |p: &Value| {
+            let around = ranges::around(&parse.syntax(), offset_of(&ix, &doc.text, p, self.enc));
+            around.into_iter().rev().fold(Value::Null, |parent, r| {
+                let mut v = json!({ "range": { "start": place(r.start().into()), "end": place(r.end().into()) } });
+                if !parent.is_null() {
+                    v["parent"] = parent;
+                }
+                v
+            })
+        };
+        Value::Array(params["positions"].as_array().into_iter().flatten().map(at).collect())
     }
 
     fn signature_help(&mut self, params: &Value) -> Result<Value, (i64, String)> {
@@ -1708,6 +1985,49 @@ fn checked(key: &Path) -> Result<Project, String> {
     server.projects.push(load(&key, single)?);
     server.check(0);
     Ok(server.projects.remove(0))
+}
+
+impl Job {
+    /// Check the program.
+    fn run(mut self) -> Checked {
+        let start = std::time::Instant::now();
+        let (hir, diags) = trial::check(&mut self.session, &self.migrations, &self.texts);
+        let took = start.elapsed();
+        let parses = self.session.parses();
+        let mut files = Vec::new();
+        for ((f, text), parse) in self.files.into_iter().zip(self.texts).zip(&parses) {
+            files.push(analysis::File {
+                path: f.path,
+                display: f.display,
+                lines: LineIndex::new(&text),
+                text,
+                parse: parse.clone(),
+                user: f.user,
+                script: f.script,
+            });
+        }
+        files.push(analysis::File {
+            path: None,
+            display: crate::PRELUDE_NAME.to_string(),
+            text: dovy_hir::PRELUDE.to_string(),
+            lines: LineIndex::new(dovy_hir::PRELUDE),
+            parse: parses.last().cloned().unwrap_or_else(|| dovy_syntax::parse(dovy_hir::PRELUDE)),
+            user: false,
+            script: false,
+        });
+        let mut analysis = Analysis::new(files, hir, diags);
+        analysis.deps = self.deps;
+        let meta = (!self.single).then(|| {
+            let source = |f: &analysis::File| crate::config::meta::Source {
+                root: f.parse.syntax(),
+                library: f.display.starts_with("<std>/"),
+            };
+            let srcs: Vec<crate::config::meta::Source> = analysis.files.iter().map(source).collect();
+            crate::config::meta::collect(&analysis.hir, &srcs)
+        });
+        let problems = actions::problems(&analysis);
+        Checked { session: self.session, analysis, problems, meta, took }
+    }
 }
 
 /// Load a project, or a single file.

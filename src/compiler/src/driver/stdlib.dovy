@@ -754,6 +754,16 @@ pub fun restd(unit: BuildUnit, std: String): Result<Unit, String> {
     return addStd(unit, std)
 }
 
+// Every text of the standard library, with its package.
+pub fun stdTexts(std: String): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for file in STD_FILES {
+        let text = fs.readText(joinPath(std, file.path)).ok() ?? continue
+        out.add((file.package, text))
+    }
+    return out
+}
+
 // The modules of the standard library, sorted.
 pub fun stdModuleNames(): List<String> {
     var out: List<String> = []
