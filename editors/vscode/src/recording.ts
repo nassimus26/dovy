@@ -41,7 +41,7 @@ export const KINDS: ProfileKind[] = [
 
 /** Said on Windows before anything is built, and when a recording is opened, with a Dovy that cannot. */
 export const NOT_ON_WINDOWS =
-  "On Windows, recording a program and reading a recording need a version of Dovy after 0.5.8.";
+  "On Windows, recording a program and reading a recording need Dovy 0.5.8 or later.";
 
 /**
  * Whether the toolchain whose `dovy profile` printed `output` records a
@@ -50,7 +50,7 @@ export const NOT_ON_WINDOWS =
 export function problem(output: string, platform: string = process.platform): string | undefined {
   // `dovy` found `dovy-monitor`, and its usage has what is needed.
   if (output.includes("-- PROGRAM")) return undefined;
-  // No release for Windows up to 0.5.8 has `dovy-monitor`.
+  // No release for Windows before 0.5.8 has `dovy-monitor`.
   if (platform === "win32") return NOT_ON_WINDOWS;
   if (output.includes("dovy-monitor") && output.includes("which is not beside")) {
     return (

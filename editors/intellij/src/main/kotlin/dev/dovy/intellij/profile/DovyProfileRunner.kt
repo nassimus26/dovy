@@ -55,13 +55,13 @@ import java.time.format.DateTimeFormatter
 /** The `dovy profile` commands the plugin runs, and what their answers mean. */
 object Profiling {
     /** Said on Windows before anything is built, and when a recording is opened, with a Dovy that cannot. */
-    const val NOT_ON_WINDOWS = "On Windows, recording a program and reading a recording need a version of Dovy after 0.5.8."
+    const val NOT_ON_WINDOWS = "On Windows, recording a program and reading a recording need Dovy 0.5.8 or later."
 
     /** Whether this toolchain records a program from its start; else why not, for the user. */
     fun problem(output: String, windows: Boolean = SystemInfo.isWindows): String? = when {
         // `dovy` found `dovy-monitor`, and its usage has what is needed.
         "-- PROGRAM" in output -> null
-        // No release for Windows up to 0.5.8 has `dovy-monitor`.
+        // No release for Windows before 0.5.8 has `dovy-monitor`.
         windows -> NOT_ON_WINDOWS
         "dovy-monitor" in output && "which is not beside" in output ->
             "dovy-monitor is missing: it does the recording, and the release archives of Dovy have it beside dovy. " +

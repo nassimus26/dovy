@@ -13,7 +13,7 @@ Support for the [Dovy](https://github.com/nassimus26/dovy) programming language.
 
 ## Run with Profiling
 
-**Dovy: Run Current File with Profiling** stands beside Run and Debug, in the menu of the run button and in the command palette. It works on macOS and Linux with Dovy 0.5.8 or later, and on Windows with a version after 0.5.8; with an older one it says so before building anything. It records the processor's time; **Run Current File with Profiling, Choosing What to Record…** asks for the processor's time, the wall time, the memory, or the locks and waits. In the Test Explorer, **Run with Profiling** records the tests you choose.
+**Dovy: Run Current File with Profiling** stands beside Run and Debug, in the menu of the run button and in the command palette. It works on macOS, Linux and Windows with Dovy 0.5.8 or later; with an older one it says so before building anything. It records the processor's time; **Run Current File with Profiling, Choosing What to Record…** asks for the processor's time, the wall time, the memory, or the locks and waits. In the Test Explorer, **Run with Profiling** records the tests you choose.
 
 1. The program is built as `dovy build --release` does: the whole project for a file in its `src`, else the file alone. Only when LLVM's tools are missing is the dev build measured, and you are told; the result always names the build.
 2. It runs in a terminal under `dovy profile`, until it ends or you stop it: a click on **Profiling** in the status bar, **Dovy: Stop Profiling**, Ctrl-C, or closing the terminal. What was recorded until then is kept, in `target/profile/` of the project, or in the extension's storage for a file of no project.
