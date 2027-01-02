@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A window's drawing fiber is cancelled while it waits, as the window
+// closes: its thread is given back, and the next window's fiber may take it.
+test "a fiber cancelled on its own thread gives it back" {
+    let taken: Channel<Int> = Channel(1)
+    var seen: Set<Int> = []
+    for _ in 0..<40 {
+        let tasks = TaskScope()
+        tasks.spawn {
+            use own = OwnThread()
+            taken.send(takenThread())
+            sleep(60s)
+        }
+        let thread = taken.receive() ?? 0
+        assert(thread != 0)
+        seen.add(thread)
+        tasks.close()
+    }
+    // One that is not given back is never taken again.
+    assert(seen.count < 40)
+}

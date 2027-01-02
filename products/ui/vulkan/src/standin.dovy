@@ -8,7 +8,7 @@
 // wants one user of a queue and of a swapchain at a time: the stage gives
 // turns, and every call here that touches either is made in one.
 
-import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after, takeThread, giveThread}
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, after, OwnThread}
 
 /// A window's device and swapchain, as another fiber may know them.
 internal value ScreenHandles(
@@ -102,13 +102,23 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
     }
 }
 
+// What the fiber draws with, closed however it ends.
+internal class Desk : Closeable {
+    internal var hand: StandIn? = null
+
+    pub fun close() {
+        hand?.close()
+        hand = null
+    }
+}
+
 /// Draws on the swapchain of `screen` for `stage` until the window closes.
 /// Runs in a task of its own, which has to end before the window's own
 /// device is closed.
 pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
     // A busy program keeps the pool's carriers too.
-    let own = takeThread()
-    var hand: StandIn? = null
+    use own = OwnThread()
+    use desk = Desk()
     let tries = BusyTries()
     while stage.awaitMotion() {
         let step = clamp(stage.interval, 1, 1000000000)
@@ -130,8 +140,8 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         let failure = catchFailure {
             let h = screen.now()
             if h != null {
-                hand = hand ?? StandIn.open(h)
-                let drew = hand?.draw(turn, stage.density, h)
+                desk.hand = desk.hand ?? StandIn.open(h)
+                let drew = desk.hand?.draw(turn, stage.density, h)
                 match drew {
                     Ok(yes) -> {
                         shown = yes
@@ -157,6 +167,4 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         let left = step - spent
         sleep(Duration(max(left, step / 4)))
     }
-    hand?.close()
-    giveThread(own)
 }

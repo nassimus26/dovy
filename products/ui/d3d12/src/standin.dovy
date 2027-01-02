@@ -8,7 +8,7 @@
 // are one fiber's at a time: the stage gives turns, and every call here
 // that touches it is made in one.
 
-import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, Op, Rect, Color, after, takeThread, giveThread}
+import ui.{BusyTries, Stage, StageTurn, Image, ImageSide, Op, Rect, Color, after, OwnThread}
 
 /// A window's device, queue and swapchain, as another fiber may know them:
 /// their addresses.
@@ -94,26 +94,36 @@ internal class StandIn(internal gpu: Gpu, internal renderer: Renderer) {
     }
 }
 
+// What the fiber draws with, closed however it ends.
+internal class Desk : Closeable {
+    internal var hand: StandIn? = null
+
+    pub fun close() {
+        hand?.close()
+        hand = null
+    }
+}
+
 /// Draws on the swapchain of `screen` for `stage` until the window closes.
 /// Runs in a task of its own, which has to end before the window's own
 /// device is closed.
 pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
     // A busy program keeps the pool's carriers too.
-    let own = takeThread()
-    var hand: StandIn? = null
+    use own = OwnThread()
+    use desk = Desk()
     let tries = BusyTries()
     while stage.awaitMotion() {
         // Opened without a turn, since it touches no swapchain: the shaders
         // take a while to compile, and the window would wait for them. A
         // window where nothing moved and nobody scrolled needs none.
-        if hand == null and not tries.over and stage.draws {
+        if desk.hand == null and not tries.over and stage.draws {
             let _ = catchFailure {
                 let h = screen.now()
                 if h != null {
-                    hand = StandIn.open(h)
+                    desk.hand = StandIn.open(h)
                 }
             }
-            if hand == null and screen.now() != null {
+            if desk.hand == null and screen.now() != null {
                 tries.drew("no second renderer")
             }
         }
@@ -125,7 +135,7 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         }
         // Late by half a frame, the program is busy.
         let turn =
-            if hand == null then null else stage.takeTurn(__monotonicNanos(), step + step / 2)
+            if desk.hand == null then null else stage.takeTurn(__monotonicNanos(), step + step / 2)
         if turn == null {
             sleep(Duration(step / 4))
             continue
@@ -137,7 +147,7 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         let failure = catchFailure {
             let h = screen.now()
             if h != null {
-                let drew = hand?.draw(turn, stage.density, h)
+                let drew = desk.hand?.draw(turn, stage.density, h)
                 match drew {
                     Ok(yes) -> {
                         shown = yes
@@ -163,6 +173,4 @@ pub fun drawWhileBusy(stage: Stage, screen: BusyScreen) {
         let left = step - spent
         sleep(Duration(max(left, step / 4)))
     }
-    hand?.close()
-    giveThread(own)
 }
