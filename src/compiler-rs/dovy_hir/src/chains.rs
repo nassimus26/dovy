@@ -14,7 +14,10 @@
 //!
 //! Both give the numbers the operations give one by one, bit for bit (but
 //! for a Vulkan driver, which may join operations of one kernel), and leave
-//! the work to them when the tensors' shapes differ. The chains are found
+//! the work to them when the tensors' shapes differ. A function of the
+//! program that is one such expression is no end to a chain: where its call
+//! is an operand of an operation, or is given the result of one, the
+//! function's operations take the place of the call. The chains are found
 //! once every body is checked, so by the types, and only in a build: what
 //! an editor asks about is the program as written.
 //!
@@ -27,7 +30,7 @@ use std::fmt::Write;
 use dovy_syntax::SyntaxKind::FUN_DECL;
 
 use crate::collect::{Cx, Item, Source, fun_signature};
-use crate::{AdtId, Body, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, Ty};
+use crate::{AdtId, BinOp, Body, Builtin, ExprId, ExprKind, FloatTy, FuncId, FuncKind, Ty, UnOp};
 
 /// Chains longer than this are cut: a kernel takes so many arguments, and
 /// the loop over blocks so many steps.
@@ -417,10 +420,285 @@ fn homes(cx: &Cx) -> Vec<Home> {
         .collect()
 }
 
+/// How many functions, one called in the other, take the place of a call.
+const MOST_DEEP: u8 = 8;
+/// How many expressions they may add to a function: one that calls another
+/// twice, which does the same, doubles at each.
+const MOST_ADDED: usize = 2000;
+
+/// What a function whose body is one expression gives.
+fn given(body: &Body) -> Option<ExprId> {
+    let mut e = body.root?;
+    loop {
+        match &body.expr(e).kind {
+            ExprKind::Block { stmts, tail: Some(tail) } if stmts.is_empty() => e = *tail,
+            ExprKind::Return(Some(value)) => e = *value,
+            _ => return Some(e),
+        }
+    }
+}
+
+/// The functions of the program that are one expression of operations on the
+/// tensors of `home`, of their parameters and of numbers, and call nothing
+/// else. One with an annotation or a condition stays a call.
+fn helpers(cx: &Cx, home: &Home) -> HashMap<FuncId, ExprId> {
+    let marked: HashSet<FuncId> = cx
+        .hir
+        .annotations
+        .iter()
+        .filter_map(|u| if let crate::Annotated::Func(f) = u.owner { Some(f) } else { None })
+        .collect();
+    let mut found = HashMap::new();
+    for (i, def) in cx.hir.funcs.iter().enumerate() {
+        let f = FuncId(i as u32);
+        let Some(body) = &def.body else { continue };
+        if !matches!(def.kind, FuncKind::Free)
+            || !def.generics.is_empty()
+            || !is_tensor(cx, home, def.ret)
+            || marked.contains(&f)
+            || cx.hir.contracts.contains_key(&f)
+            || cx.hir.ret_conds.contains_key(&f)
+            || def.params.iter().enumerate().any(|(p, param)| {
+                param.inout || param.lazy || param.variadic || cx.hir.param_conds.contains_key(&(f, p))
+            })
+        {
+            continue;
+        }
+        if let Some(e) = given(body)
+            && !matches!(body.expr(e).kind, ExprKind::Local(_))
+            && within(cx, home, body, e)
+        {
+            found.insert(f, e);
+        }
+    }
+    // One that calls a function which is none of them is none either.
+    loop {
+        let out: Vec<FuncId> = found
+            .iter()
+            .filter(|(f, e)| {
+                let body = cx.hir.func(**f).body.as_ref().expect("a helper has a body");
+                let mut calls = Vec::new();
+                inner_calls(cx, home, body, **e, &mut calls);
+                calls.iter().any(|c| !found.contains_key(c))
+            })
+            .map(|(f, _)| *f)
+            .collect();
+        if out.is_empty() {
+            return found;
+        }
+        for f in out {
+            found.remove(&f);
+        }
+    }
+}
+
+/// The call of a function that may be a helper: free, with every argument
+/// written, in the order of its parameters.
+fn helper_call(cx: &Cx, home: &Home, body: &Body, e: ExprId) -> Option<(FuncId, Vec<ExprId>)> {
+    let expr = body.expr(e);
+    let ExprKind::Call { func, receiver: None, args, defaults, targs } = &expr.kind else { return None };
+    let plain = defaults.is_empty() && targs.is_empty() && args.iter().enumerate().all(|(i, (p, _))| i == *p);
+    (plain && is_tensor(cx, home, expr.ty)).then(|| (*func, args.iter().map(|(_, a)| *a).collect()))
+}
+
+/// What `e` is worked out from, when it is something a helper may hold: an
+/// operation of a chain, arithmetic on `f32`, or a call of a helper.
+fn parts(cx: &Cx, home: &Home, body: &Body, e: ExprId) -> Option<Vec<ExprId>> {
+    if let Some(step) = step_of(cx, home, body, e) {
+        return Some(match step {
+            Step::Pair(_, a, b) => vec![a, b],
+            Step::Scaled { tensor, number, turned: false, .. } => vec![tensor, number],
+            Step::Scaled { tensor, number, .. } => vec![number, tensor],
+            Step::Single(_, a) => vec![a],
+        });
+    }
+    let expr = body.expr(e);
+    match expr.kind {
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, a, b) if is_f32(expr.ty) => {
+            Some(vec![a, b])
+        }
+        ExprKind::Unary(UnOp::Neg, a) if is_f32(expr.ty) => Some(vec![a]),
+        _ => helper_call(cx, home, body, e).map(|(_, args)| args),
+    }
+}
+
+/// Whether `e` holds only what a helper may.
+fn within(cx: &Cx, home: &Home, body: &Body, e: ExprId) -> bool {
+    is_plain(body, e) || parts(cx, home, body, e).is_some_and(|p| p.iter().all(|a| within(cx, home, body, *a)))
+}
+
+/// The functions called in `e` that are to be helpers.
+fn inner_calls(cx: &Cx, home: &Home, body: &Body, e: ExprId, out: &mut Vec<FuncId>) {
+    if is_plain(body, e) {
+        return;
+    }
+    if step_of(cx, home, body, e).is_none()
+        && let Some((f, _)) = helper_call(cx, home, body, e)
+    {
+        out.push(f);
+    }
+    for a in parts(cx, home, body, e).into_iter().flatten() {
+        inner_calls(cx, home, body, a, out);
+    }
+}
+
+/// The parameters a helper reads, in the order it does, each as its place.
+fn reads(cx: &Cx, home: &Home, body: &Body, e: ExprId, out: &mut Vec<usize>) {
+    let mut at = e;
+    while let ExprKind::Field { base, .. } | ExprKind::NonNull(base) = &body.expr(at).kind {
+        at = *base;
+    }
+    if let ExprKind::Local(l) = &body.expr(at).kind {
+        out.extend(body.params.iter().position(|p| p == l));
+        return;
+    }
+    for a in parts(cx, home, body, e).into_iter().flatten() {
+        reads(cx, home, body, a, out);
+    }
+}
+
+/// Puts what the helpers compute where `body` calls them, when that joins
+/// their operations to others.
+fn open_helpers(cx: &Cx, home: &Home, helpers: &HashMap<FuncId, ExprId>, body: &mut Body) {
+    let mut deep: HashMap<ExprId, u8> = HashMap::new();
+    // What is put in place is at the end, and looked at in its turn.
+    let mut i = 0;
+    let mut operands: HashSet<ExprId> = (0..body.exprs.len())
+        .filter_map(|e| step_of(cx, home, body, ExprId(e as u32)))
+        .flat_map(|s| s.operands())
+        .collect();
+    let most = body.exprs.len() + MOST_ADDED;
+    while i < body.exprs.len() && body.exprs.len() < most {
+        let e = ExprId(i as u32);
+        i += 1;
+        let Some((func, args)) = helper_call(cx, home, body, e) else { continue };
+        let Some(&given) = helpers.get(&func) else { continue };
+        let depth = deep.get(&e).copied().unwrap_or(0);
+        let joins = operands.contains(&e)
+            || args.iter().any(|a| {
+                step_of(cx, home, body, *a).is_some()
+                    || helper_call(cx, home, body, *a).is_some_and(|(f, _)| helpers.contains_key(&f))
+            });
+        if depth >= MOST_DEEP || !joins {
+            continue;
+        }
+        let from = cx.hir.func(func).body.as_ref().expect("a helper has a body");
+        let mut read = Vec::new();
+        reads(cx, home, from, given, &mut read);
+        // An argument is worked out once and, when one does more than compute,
+        // in the order written.
+        let pure = args.iter().all(|a| is_pure(cx, home, helpers, body, *a));
+        let once = |p: usize| read.iter().filter(|r| **r == p).count() == 1;
+        let fits = if pure {
+            args.iter().enumerate().all(|(p, a)| is_plain(body, *a) || once(p))
+        } else {
+            read.iter().copied().eq(0..args.len())
+        };
+        if !fits {
+            continue;
+        }
+        let first = body.exprs.len();
+        let span = body.expr(e).span;
+        let to = copied(from, given, &args, body, span);
+        for n in first..body.exprs.len() {
+            let n = ExprId(n as u32);
+            deep.insert(n, depth + 1);
+            operands.extend(step_of(cx, home, body, n).iter().flat_map(|s| s.operands()));
+        }
+        // The copy takes the place of the call, whose place others know.
+        body.exprs[e.0 as usize].kind = body.expr(to).kind.clone();
+        body.exprs[to.0 as usize].kind = ExprKind::Lit(crate::Lit::Unit);
+        body.exprs[to.0 as usize].ty = Ty::Unit;
+        deep.insert(e, depth + 1);
+        operands.extend(step_of(cx, home, body, e).iter().flat_map(|s| s.operands()));
+        // A helper that only calls another is that call now.
+        i = i.min(e.0 as usize);
+    }
+}
+
+/// Whether working `e` out does nothing but compute, on what the body holds.
+fn is_pure(cx: &Cx, home: &Home, helpers: &HashMap<FuncId, ExprId>, body: &Body, e: ExprId) -> bool {
+    if is_plain(body, e) {
+        return true;
+    }
+    if step_of(cx, home, body, e).is_none()
+        && helper_call(cx, home, body, e).is_some_and(|(f, _)| !helpers.contains_key(&f))
+    {
+        return false;
+    }
+    parts(cx, home, body, e).is_some_and(|p| p.iter().all(|a| is_pure(cx, home, helpers, body, *a)))
+}
+
+/// The expression `e` of the helper `from` at the end of `body`, with `args`
+/// for its parameters.
+fn copied(from: &Body, e: ExprId, args: &[ExprId], body: &mut Body, span: crate::Span) -> ExprId {
+    let expr = from.expr(e);
+    if let ExprKind::Local(l) = &expr.kind
+        && let Some(p) = from.params.iter().position(|p| p == l)
+    {
+        // Each place has an expression of its own.
+        return again(body, args[p]);
+    }
+    let mut copy = |e: &ExprId| copied(from, *e, args, body, span);
+    let kind = match &expr.kind {
+        ExprKind::Call { func, receiver, args, targs, .. } => ExprKind::Call {
+            func: *func,
+            receiver: receiver.as_ref().map(&mut copy),
+            args: args.iter().map(|(p, a)| (*p, copy(a))).collect(),
+            defaults: Vec::new(),
+            targs: targs.clone(),
+        },
+        ExprKind::Binary(op, a, b) => ExprKind::Binary(*op, copy(a), copy(b)),
+        ExprKind::Unary(op, a) => ExprKind::Unary(*op, copy(a)),
+        ExprKind::Field { base, index } => ExprKind::Field { base: copy(base), index: *index },
+        ExprKind::NonNull(a) => ExprKind::NonNull(copy(a)),
+        ExprKind::Builtin(b, parts) => ExprKind::Builtin(*b, parts.iter().map(copy).collect()),
+        other => other.clone(),
+    };
+    body.exprs.push(crate::Expr { kind, ty: expr.ty, span });
+    ExprId(body.exprs.len() as u32 - 1)
+}
+
+/// `e` of `body` once more when it is a variable or the like, `e` itself when
+/// it is worked out: it is then in one place.
+fn again(body: &mut Body, e: ExprId) -> ExprId {
+    if !is_plain(body, e) {
+        return e;
+    }
+    let mut expr = body.expr(e).clone();
+    match &mut expr.kind {
+        ExprKind::Field { base, .. } | ExprKind::NonNull(base) => *base = again(body, *base),
+        ExprKind::Builtin(_, parts) => {
+            for p in parts.iter_mut() {
+                *p = again(body, *p);
+            }
+        }
+        _ => {}
+    }
+    body.exprs.push(expr);
+    ExprId(body.exprs.len() as u32 - 1)
+}
+
 /// Makes each chain of two operations or more a call of the function that
 /// computes it.
 pub(crate) fn fuse(cx: &mut Cx) {
     let homes = homes(cx);
+    for home in &homes {
+        let helpers = helpers(cx, home);
+        if helpers.is_empty() {
+            continue;
+        }
+        for f in 0..cx.hir.funcs.len() {
+            let called = |e: &crate::Expr| matches!(&e.kind, ExprKind::Call { func, .. } if helpers.contains_key(func));
+            if !cx.hir.funcs[f].body.as_ref().is_some_and(|b| b.exprs.iter().any(called)) {
+                continue;
+            }
+            // The body is read by others meanwhile: a helper may call itself.
+            let Some(mut body) = cx.hir.funcs[f].body.clone() else { continue };
+            open_helpers(cx, home, &helpers, &mut body);
+            cx.hir.funcs[f].body = Some(body);
+        }
+    }
     let mut made: HashMap<(Place, String), FuncId> = HashMap::new();
     let written = cx.hir.funcs.len();
     for home in &homes {

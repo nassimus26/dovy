@@ -10,17 +10,27 @@
 // over blocks (`chained`) for `tensor.Tensor<f32>`s. Where the tensors'
 // shapes differ, it runs the operations one by one.
 //
+// A function of the program that is one such expression is no end to a
+// chain: where its call is an operand of an operation, or is given the
+// result of one, its operations take the place of the call.
+//
 // The chains are found once every body is checked, so by the types, and
 // the functions have the text and the names chains.rs gives them.
 
-import types.{Type, TypeKind, F32}
-import hir.{FuncKind, ITEM_ADT, ITEM_FUNC, launcherName}
+import types.{Type, TypeKind, F32, UNIT}
+import hir.{FuncKind, ITEM_ADT, ITEM_FUNC, ON_FUNC, launcherName}
 
 // Chains longer than this are cut: a kernel takes so many arguments, and
 // the loop over blocks so many steps.
 const MOST_OPS: Int = 12
 const MOST_TENSORS: Int = 6
 const MOST_NUMBERS: Int = 8
+
+// How many functions, one called in the other, take the place of a call, and
+// how many expressions they may add to a function: one that calls another
+// twice, which does the same, doubles at each.
+const MOST_DEEP: Int = 8
+const MOST_ADDED: Int = 2000
 
 // The tensor type of a package, and the file and place its chains are
 // written in: those of one of its functions.
@@ -303,16 +313,16 @@ class Chain(body: Body, steps: Map<Int, ChainStep>) {
 class Fusion(ck: Checker) {
     var made: Map<String, Int> = [:]
 
-    fun isF32(ty: Type): Bool = ty.kind == TypeKind.Float and ty.id == F32
+    internal fun isF32(ty: Type): Bool = ty.kind == TypeKind.Float and ty.id == F32
 
-    fun isTensor(home: Home, ty: Type): Bool {
+    internal fun isTensor(home: Home, ty: Type): Bool {
         let types = ck.program.types
         return types.adtOf(ty) == home.adt and types.argsOf(ty).all({ a -> self.isF32(a) })
     }
 
     // The operation `e` is, on the tensors of `home`; null for any other
     // expression.
-    fun stepOf(home: Home, body: Body, e: Int): ChainStep? {
+    internal fun stepOf(home: Home, body: Body, e: Int): ChainStep? {
         let x = body.exprs[e]
         if x.kind != E_CALL or x.b < 0 or not x.more.isEmpty or x.items.count > 1 or not isTensor(home, x.ty) {
             return null
@@ -443,6 +453,284 @@ class Fusion(ck: Checker) {
     }
 }
 
+// What a function whose body is one expression gives, or -1.
+fun givesOf(body: Body): Int {
+    var e = body.root
+    while e >= 0 {
+        let x = body.exprs[e]
+        if x.kind == E_BLOCK and x.stmts.isEmpty and x.a >= 0 {
+            e = x.a
+        } else if x.kind == E_RETURN and x.a >= 0 {
+            e = x.a
+        } else {
+            return e
+        }
+    }
+    return -1
+}
+
+// The functions that are one expression of operations on the tensors of
+// `home`, of their parameters and of numbers, and call nothing else, put in
+// the place of their calls. One with an annotation or a condition stays a
+// call.
+class Helpers(ck: Checker, fusion: Fusion, home: Home) {
+    // What each gives.
+    internal var given: Map<Int, Int> = [:]
+
+    internal fun find(written: Int) {
+        let program = ck.program
+        var marked: Set<Int> = Set()
+        for u in program.annotations {
+            if u.on == ON_FUNC {
+                marked.add(u.id)
+            }
+        }
+        for f in 0..<written {
+            let def = program.funcs[f]
+            let body = ck.bodies[f] ?? continue
+            if def.kind != FuncKind.Free or not def.generics.isEmpty or not fusion.isTensor(home, def.ret) or marked.contains(f) {
+                continue
+            }
+            if program.contracts.containsKey(f) or program.retConds.containsKey(f) {
+                continue
+            }
+            var plain = true
+            for (p, param) in def.params.indexed() {
+                if param.isInout or param.isLazy or param.variadic or program.paramConds.containsKey(f * 4096 + p) {
+                    plain = false
+                }
+            }
+            let e = givesOf(body)
+            if plain and e >= 0 and body.exprs[e].kind != E_LOCAL and holds(body, e) {
+                given[f] = e
+            }
+        }
+        // One that calls a function which is none of them is none either.
+        while true {
+            var out: List<Int> = []
+            for (f, e) in given {
+                let body = ck.bodies[f] ?? continue
+                var calls: List<Int> = []
+                callsIn(body, e, &calls)
+                if calls.any({ c -> not self.given.containsKey(c) }) {
+                    out.add(f)
+                }
+            }
+            if out.isEmpty {
+                return
+            }
+            for f in out {
+                given.remove(f)
+            }
+        }
+    }
+
+    // Whether `e` is the call of a function that may be one: free, with every
+    // argument written, in the order of its parameters.
+    fun isCall(body: Body, e: Int): Bool {
+        let x = body.exprs[e]
+        if x.kind != E_CALL or x.b >= 0 or not x.more.isEmpty or not x.tys.isEmpty or not fusion.isTensor(home, x.ty) {
+            return false
+        }
+        for (i, p) in x.places.indexed() {
+            if i != p {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun isHelper(body: Body, e: Int): Bool = isCall(body, e) and given.containsKey(body.exprs[e].a)
+
+    // What `e` is worked out from, when it is something a helper may hold: an
+    // operation of a chain, arithmetic on `f32`, or a call of a helper.
+    fun parts(body: Body, e: Int): List<Int>? {
+        let step = fusion.stepOf(home, body, e)
+        if step != null {
+            return if step.table == SINGLE { [step.a] } else if step.turned { [step.b, step.a] } else { [step.a, step.b] }
+        }
+        let x = body.exprs[e]
+        if x.kind == E_BINARY and fusion.isF32(x.ty) and (x.c == B_ADD or x.c == B_SUB or x.c == B_MUL or x.c == B_DIV) {
+            return [x.a, x.b]
+        }
+        if x.kind == E_UNARY and fusion.isF32(x.ty) and x.b == U_NEG {
+            return [x.a]
+        }
+        return if isCall(body, e) { x.items } else { null }
+    }
+
+    fun holds(body: Body, e: Int): Bool {
+        if isPlain(body, e) {
+            return true
+        }
+        let all = parts(body, e) ?? return false
+        return all.all { a -> self.holds(body, a) }
+    }
+
+    // The functions called in `e` that are to be helpers.
+    fun callsIn(body: Body, e: Int, out: inout List<Int>) {
+        if isPlain(body, e) {
+            return
+        }
+        if fusion.stepOf(home, body, e) == null and isCall(body, e) {
+            out.add(body.exprs[e].a)
+        }
+        for a in parts(body, e) ?? [] {
+            callsIn(body, a, &out)
+        }
+    }
+
+    // The parameters a helper reads, in the order it does, each as its place.
+    fun readsIn(body: Body, e: Int, out: inout List<Int>) {
+        var at = e
+        while body.exprs[at].kind == E_FIELD or body.exprs[at].kind == E_NON_NULL {
+            at = body.exprs[at].a
+        }
+        if body.exprs[at].kind == E_LOCAL {
+            let p = body.params.indexOf(body.exprs[at].a)
+            if p != null {
+                out.add(p)
+            }
+            return
+        }
+        for a in parts(body, e) ?? [] {
+            readsIn(body, a, &out)
+        }
+    }
+
+    // Whether working `e` out does nothing but compute, on what the body holds.
+    fun isPure(body: Body, e: Int): Bool {
+        if isPlain(body, e) {
+            return true
+        }
+        if fusion.stepOf(home, body, e) == null and isCall(body, e) and not isHelper(body, e) {
+            return false
+        }
+        let all = parts(body, e) ?? return false
+        return all.all { a -> self.isPure(body, a) }
+    }
+
+    // Puts what the helpers compute where `body` calls them, when that joins
+    // their operations to others.
+    internal fun open(body: Body) {
+        if not body.exprs.any({ x -> x.kind == E_CALL and self.given.containsKey(x.a) }) {
+            return
+        }
+        var deep: Map<Int, Int> = [:]
+        var operands: Set<Int> = Set()
+        for e in 0..<body.exprs.count {
+            note(body, e, &operands)
+        }
+        let most = body.exprs.count + MOST_ADDED
+        // What is put in place is at the end, and looked at in its turn.
+        var i = 0
+        while i < body.exprs.count and body.exprs.count < most {
+            let e = i
+            i += 1
+            if not isHelper(body, e) {
+                continue
+            }
+            let x = body.exprs[e]
+            let args = x.items
+            let depth = deep[e] ?? 0
+            let joins = operands.contains(e) or args.any { a -> self.fusion.stepOf(self.home, body, a) != null or self.isHelper(body, a) }
+            if depth >= MOST_DEEP or not joins {
+                continue
+            }
+            let from = ck.bodies[x.a] ?? continue
+            let gives = given[x.a] ?? continue
+            var read: List<Int> = []
+            readsIn(from, gives, &read)
+            // An argument is worked out once and, when one does more than
+            // compute, in the order written.
+            var fits = true
+            if args.all({ a -> self.isPure(body, a) }) {
+                for (p, a) in args.indexed() {
+                    if not isPlain(body, a) and read.filter({ r -> r == p }).count != 1 {
+                        fits = false
+                    }
+                }
+            } else {
+                fits = read == List.generate(args.count) { p -> p }
+            }
+            if not fits {
+                continue
+            }
+            let first = body.exprs.count
+            let to = copied(from, gives, args, body, x.start, x.end)
+            for n in first..<body.exprs.count {
+                deep[n] = depth + 1
+                note(body, n, &operands)
+            }
+            // The copy takes the place of the call, whose place others know.
+            let made = body.exprs[to]
+            x.kind = made.kind
+            (x.a, x.b, x.c, x.d) = (made.a, made.b, made.c, made.d)
+            (x.items, x.places, x.more, x.tys) = (made.items, made.places, made.more, made.tys)
+            (x.flag, x.lit, x.target) = (made.flag, made.lit, made.target)
+            body.exprs[to] = Expr(E_LIT, UNIT, x.start, x.end)
+            deep[e] = depth + 1
+            note(body, e, &operands)
+            // A helper that only calls another is that call now.
+            i = e
+        }
+    }
+
+    fun note(body: Body, e: Int, operands: inout Set<Int>) {
+        let step = fusion.stepOf(home, body, e) ?? return
+        for o in step.operands() {
+            operands.add(o)
+        }
+    }
+
+    // The expression `e` of the helper `from` at the end of `body`, with
+    // `args` for its parameters.
+    fun copied(from: Body, e: Int, args: List<Int>, body: Body, start: Int, end: Int): Int {
+        let x = from.exprs[e]
+        if x.kind == E_LOCAL {
+            let p = from.params.indexOf(x.a)
+            if p != null {
+                // Each place has an expression of its own.
+                return again(body, args[p])
+            }
+        }
+        let made = Expr(x.kind, x.ty, start, end)
+        (made.a, made.b, made.c, made.d) = (x.a, x.b, x.c, x.d)
+        (made.places, made.tys, made.flag, made.lit, made.target) = (x.places, x.tys, x.flag, x.lit, x.target)
+        if x.kind == E_CALL {
+            if x.b >= 0 {
+                made.b = copied(from, x.b, args, body, start, end)
+            }
+        } else if x.kind == E_BINARY {
+            made.a = copied(from, x.a, args, body, start, end)
+            made.b = copied(from, x.b, args, body, start, end)
+        } else if x.kind == E_UNARY or x.kind == E_FIELD or x.kind == E_NON_NULL {
+            made.a = copied(from, x.a, args, body, start, end)
+        }
+        made.items = x.items.map { a -> self.copied(from, a, args, body, start, end) }
+        body.exprs.add(made)
+        return body.exprs.count - 1
+    }
+
+    // `e` of `body` once more when it is a variable or the like, `e` itself
+    // when it is worked out: it is then in one place.
+    fun again(body: Body, e: Int): Int {
+        if not isPlain(body, e) {
+            return e
+        }
+        let x = body.exprs[e]
+        let made = Expr(x.kind, x.ty, x.start, x.end)
+        (made.a, made.b, made.c, made.d) = (x.a, x.b, x.c, x.d)
+        (made.places, made.tys, made.flag, made.lit, made.target) = (x.places, x.tys, x.flag, x.lit, x.target)
+        if x.kind == E_FIELD or x.kind == E_NON_NULL {
+            made.a = again(body, x.a)
+        }
+        made.items = x.items.map { a -> self.again(body, a) }
+        body.exprs.add(made)
+        return body.exprs.count - 1
+    }
+}
+
 // Makes each chain of two operations or more a call of the function that
 // computes it.
 pub fun fuseChains(ck: Checker) {
@@ -454,6 +742,14 @@ pub fun fuseChains(ck: Checker) {
     ] {
         if home == null {
             continue
+        }
+        let helpers = Helpers(ck, fusion, home)
+        helpers.find(written)
+        if not helpers.given.isEmpty {
+            for f in 0..<written {
+                let body = ck.bodies[f] ?? continue
+                helpers.open(body)
+            }
         }
         for f in 0..<written {
             let body = ck.bodies[f] ?? continue
