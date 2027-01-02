@@ -87,7 +87,9 @@ fun cudaSource(source: String, path: String, p: GpuSources, includes: List<Strin
         if why != null {
             return Ok(noCode(source, "the build found no `nvcc`, and $why"))
         }
-        var args = ["-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=${p.cuda}", "-nocudainc", "-nocudalib", "-O3", "-S", "-include", fs.join(words, "cuda.h")]
+        // LLVM 22 takes the PTX version of a toolkit it does not find, and
+        // refuses it for the chip: told the chip, it takes the chip's.
+        var args = ["-x", "cuda", "--cuda-device-only", "--cuda-gpu-arch=${p.cuda}", "--cuda-feature=+${p.cuda}", "-nocudainc", "-nocudalib", "-O3", "-S", "-include", fs.join(words, "cuda.h")]
         args.addAll(includes)
         args.addAll(["-o", output, path])
         match ranTool(clang, args) {

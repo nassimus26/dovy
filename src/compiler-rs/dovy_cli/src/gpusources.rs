@@ -110,6 +110,9 @@ fn cuda(source: &Path, config: &GpuConfig, includes: &[PathBuf], dir: &Path) -> 
         std::fs::write(&words, CUDA_WORDS).map_err(|e| e.to_string())?;
         let mut c = Command::new(clang);
         c.args(["-x", "cuda", "--cuda-device-only", &format!("--cuda-gpu-arch={arch}"), "-nocudainc", "-nocudalib"]);
+        // LLVM 22 takes the PTX version of a toolkit it does not find, and
+        // refuses it for the chip: told the chip, it takes the chip's.
+        c.arg(format!("--cuda-feature=+{arch}"));
         c.args(["-O3", "-S", "-include"]).arg(words);
         told(&mut c);
         if let Err(said) = run(c.arg("-o").arg(&output).arg(source)) {

@@ -137,7 +137,9 @@ pub fun ptxCompile(ir: String, name: String): Result<String, String> {
     }
     let optimized = fs.join(dir, "kernel.opt.ll")
     let ready = llc and optimizeIr(input, optimized, "nvptx64-nvidia-cuda", PTX_ARCH)
-    let args = if llc then ["-mtriple=nvptx64-nvidia-cuda", "-mcpu=$PTX_ARCH", "-O3", "-o", output] else ["-target", "nvptx64-nvidia-cuda", "-march=$PTX_ARCH", "-O3", "-S", "-x", "ir", "-o", output]
+    // The feature is for LLVM 22, which takes the PTX version of a toolkit it
+    // does not find, and refuses it for the chip.
+    let args = if llc then ["-mtriple=nvptx64-nvidia-cuda", "-mcpu=$PTX_ARCH", "-O3", "-o", output] else ["-target", "nvptx64-nvidia-cuda", "-march=$PTX_ARCH", "--cuda-feature=+$PTX_ARCH", "-O3", "-S", "-x", "ir", "-o", output]
     var run = os.run(tool, plusOne(args, if ready then optimized else input)).ok() ?? return Err("cannot run $tool")
     if ready and not run.success {
         run = os.run(tool, plusOne(args, input)).ok() ?? return Err("cannot run $tool")

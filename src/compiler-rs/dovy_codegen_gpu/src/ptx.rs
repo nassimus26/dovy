@@ -738,7 +738,10 @@ pub fn compile(ir: &str, name: &str) -> Result<Option<String>, String> {
         if llc {
             cmd.args(["-mtriple=nvptx64-nvidia-cuda", &format!("-mcpu={ARCH}"), "-O3", "-o"]);
         } else {
-            cmd.args(["-target", "nvptx64-nvidia-cuda", &format!("-march={ARCH}"), "-O3", "-S", "-x", "ir", "-o"]);
+            // The feature is for LLVM 22, which takes the PTX version of a
+            // toolkit it does not find, and refuses it for the chip.
+            cmd.args(["-target", "nvptx64-nvidia-cuda", &format!("-march={ARCH}"), &format!("--cuda-feature=+{ARCH}")]);
+            cmd.args(["-O3", "-S", "-x", "ir", "-o"]);
         }
         cmd.arg(&output).arg(input).output().map_err(|e| format!("cannot run {}: {e}", tool.display()))
     };

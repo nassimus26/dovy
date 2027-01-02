@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Once: LLVM 22 includes it twice.
+#pragma once
+
 // What `clang` is given before a `.cu` file of `[gpu] sources` where there is
 // no CUDA toolkit: the words of the language, and nothing of its libraries.
 

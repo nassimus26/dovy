@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+// Once: LLVM 22 includes it twice.
+#pragma once
+
 // What `clang` is given before a `.hip` file of `[gpu] sources`: the words of
 // the language, and nothing of ROCm's libraries.
 
