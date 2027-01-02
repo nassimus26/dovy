@@ -56,15 +56,24 @@ internal class Connection(tcp: TcpStream, secure: TlsStream? = null) {
 
     internal fun write(data: Bytes): Result<Unit, HttpError> {
         let s = watch ?? return writeAll(data)
+        let big = data.count > 1000000
+        if big { print("T ${__monotonicNanos() / 1000000} write ${tcp.address} of ${data.count} tls ${secure != null}") }
         let t = secure ?? return answer(data.toList())
+        var last = __monotonicNanos()
         // Piece by piece: what counts is that the client reads, not how much
         // it is sent.
         var at = 0
         while true {
             let end = min(at + 65536, data.count)
             s.writing()
+            let t0 = __monotonicNanos()
             let r = t.__write(data.toList(), at, end)
             s.wrote()
+            let t1 = __monotonicNanos()
+            if t1 - last > 150000000 or r.ok() == null {
+                print("T ${t1 / 1000000} piece at $at of ${tcp.address}: before it ${(t0 - last) / 1000000}, in it ${(t1 - t0) / 1000000}, ok ${r.ok() != null}")
+            }
+            last = t1
             match r {
                 Ok(_) -> {}
                 Err(e) -> return Err(tlsFailure(e))
@@ -1478,11 +1487,27 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
         let patience = requestTimeout?.nanos ?? 0
         let sweeper = async {
             while patience > 0 {
+                let t0 = __monotonicNanos()
                 sleep(Duration(max(1000000, min(patience / 4, 1000000000))))
                 let now = __monotonicNanos()
-                for watch in served.watches() {
-                    if watch.isOverdue(now) {
+                if now - t0 > 200000000 {
+                    print("T ${now / 1000000} sweeper slept ${(now - t0) / 1000000}")
+                }
+                let all = served.watches()
+                let t1 = __monotonicNanos()
+                if t1 - now > 50000000 {
+                    print("T ${t1 / 1000000} watches took ${(t1 - now) / 1000000}")
+                }
+                for watch in all {
+                    let t2 = __monotonicNanos()
+                    let over = watch.isOverdue(now)
+                    let t3 = __monotonicNanos()
+                    if t3 - t2 > 50000000 {
+                        print("T ${t3 / 1000000} isOverdue took ${(t3 - t2) / 1000000}")
+                    }
+                    if over {
                         watch.conn.close()
+                        print("T ${__monotonicNanos() / 1000000} closed ${watch.conn.address} in ${(__monotonicNanos() - t3) / 1000000}")
                     }
                 }
             }
