@@ -132,6 +132,8 @@ async function run() {
   assert.equal(asked.cwd, packs);
   await vscode.debug.stopDebugging();
   step("run and debug a project with packages");
+  // VS Code asks the providers of an open document only.
+  await vscode.workspace.openTextDocument(entry);
   const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", entry);
   const links = lenses.filter((l) => l.command?.command.startsWith("dovy."));
   assert.deepEqual(links.map((l) => [l.range.start.line, l.command.command]), [
