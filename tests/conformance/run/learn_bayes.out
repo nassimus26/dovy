@@ -1,0 +1,9 @@
+GaussianNB ok
+GaussianNB, variances ok
+MultinomialNB ok
+MultinomialNB, logarithms ok
+ComplementNB ok
+ComplementNB, norm ok
+BernoulliNB ok
+CategoricalNB ok
+true

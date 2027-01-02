@@ -248,6 +248,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("learn", "learn/svm.dovy", include_str!("../../../std/learn/svm.dovy")),
     ("learn", "learn/neighbors.dovy", include_str!("../../../std/learn/neighbors.dovy")),
     ("learn", "learn/bayes.dovy", include_str!("../../../std/learn/bayes.dovy")),
+    ("learn", "learn/pairwise.dovy", include_str!("../../../std/learn/pairwise.dovy")),
     ("learn.compat.sklearn", "learn/compat/sklearn.dovy", include_str!("../../../std/learn/compat/sklearn.dovy")),
     ("golang", "golang/golang.dovy", include_str!("../../../std/golang/golang.dovy")),
     ("javalib", "javalib/javalib.dovy", include_str!("../../../std/javalib/javalib.dovy")),

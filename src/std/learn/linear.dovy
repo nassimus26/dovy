@@ -215,6 +215,10 @@ pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub t
     }
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
 }
 
 internal fun sigmoid(z: f64): f64 = if z >= 0.0 { 1.0 / (1.0 + (-z).exp()) } else { z.exp() / (1.0 + z.exp()) }
@@ -630,6 +634,10 @@ pub class RidgeClassifier(pub alpha: Penalty = 1.0, pub fitIntercept: Bool = tru
     pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
 }
 
 // The classes of `labels`, two or more.

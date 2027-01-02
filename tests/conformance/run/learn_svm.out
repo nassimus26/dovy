@@ -1,0 +1,16 @@
+SVC ok
+true
+true
+SVC, linear ok
+SVC, linear scores ok
+true
+SVC, linear, three classes ok
+SVC, polynomial ok
+SVC, sigmoid ok
+SVC, balanced ok
+SVR ok
+SVR, linear ok
+OneClassSVM ok
+LinearSVC ok
+LinearSVC, hinge ok
+LinearSVR ok

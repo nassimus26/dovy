@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// Model selection: held-out splits and cross-validation, as
-// scikit-learn's `train_test_split`, `KFold` and `cross_val_score`.
+// Model selection: held-out splits, cross-validation and searches for the
+// best settings, as scikit-learn's `sklearn.model_selection`.
 // Shuffles come from `Random`, so a seed gives the same split on every
 // machine (not the same split as scikit-learn's NumPy generator).
 
@@ -10,7 +10,8 @@ import tensor.{Tensor, tensor}
 
 // The rows of `x` and `y` split into training and test parts, the test
 // part holding `testSize` of them (rounded up, as scikit-learn).
-pub fun trainTestSplit(x: Tensor<f64>, y: Tensor<f64>, testSize: f64 = 0.25, shuffle: Bool = true, seed: Int = 0): (Tensor<f64>, Tensor<f64>, Tensor<f64>, Tensor<f64>) {
+// `stratify` keeps each class's share of the samples in both parts.
+pub fun trainTestSplit(x: Tensor<f64>, y: Tensor<f64>, testSize: f64 = 0.25, shuffle: Bool = true, seed: Int = 0, stratify: Bool = false): (Tensor<f64>, Tensor<f64>, Tensor<f64>, Tensor<f64>) {
     let (_, n, _) = matrix(x, "trainTestSplit")
     if testSize <= 0.0 or testSize >= 1.0 {
         fail("trainTestSplit: testSize is a fraction between 0 and 1, not ${testSize}")
@@ -18,6 +19,10 @@ pub fun trainTestSplit(x: Tensor<f64>, y: Tensor<f64>, testSize: f64 = 0.25, shu
     let tests = Int((testSize * f64(n)).ceil())
     if tests == 0 or tests == n {
         fail("trainTestSplit: ${n} samples cannot give a test part of ${testSize}")
+    }
+    if stratify {
+        let (train, test) = StratifiedShuffleSplit(count = 1, testSize = testSize, seed = seed).splits(y)[0]
+        return (rows(x, train), rows(x, test), rowsOf(y, n, train), rowsOf(y, n, test))
     }
     var order: List<Int> = []
     if shuffle {
@@ -32,10 +37,19 @@ pub fun trainTestSplit(x: Tensor<f64>, y: Tensor<f64>, testSize: f64 = 0.25, shu
     return (rows(x, trainRows), rows(x, testRows), rowsOf(y, n, trainRows), rowsOf(y, n, testRows))
 }
 
+// A way to split samples into training and test rows, several times.
+pub trait Splitter {
+    // The training rows and the test rows of each split, for samples
+    // whose targets are `y`.
+    fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)>
+}
+
 // `folds` train/test splits of `samples` rows in which each row is in
 // exactly one test part; the first `samples % folds` test parts are one
 // row longer, as scikit-learn.
-pub class KFold(pub folds: Folds = 5, pub shuffle: Bool = false, pub seed: Int = 0) {
+pub class KFold(pub folds: Folds = 5, pub shuffle: Bool = false, pub seed: Int = 0) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> = split(y.count)
+
     pub fun split(samples: Int): List<(List<Int>, List<Int>)> {
         if folds > samples {
             fail("KFold: ${folds} folds of ${samples} samples")
@@ -66,15 +80,484 @@ pub class KFold(pub folds: Folds = 5, pub shuffle: Bool = false, pub seed: Int =
     }
 }
 
+// The splits in which each of `0..<folds` in `of` is the test part once.
+internal fun splitsBy(of: List<Int>, folds: Int): List<(List<Int>, List<Int>)> {
+    var out: List<(List<Int>, List<Int>)> = []
+    for f in 0..<folds {
+        var train: List<Int> = []
+        var test: List<Int> = []
+        for (r, at) in of.indexed() {
+            if at == f {
+                test.add(r)
+            } else {
+                train.add(r)
+            }
+        }
+        out.add((train, test))
+    }
+    return out
+}
+
+// The rows of each class, in the order the classes are first seen.
+internal fun membersOf(labels: List<Int>): List<List<Int>> {
+    var number: Map<Int, Int> = [:]
+    var out: List<List<Int>> = []
+    for (r, l) in labels.indexed() {
+        let at = number[l]
+        if at != null {
+            out[at].add(r)
+        } else {
+            number[l] = out.count
+            out.add([r])
+        }
+    }
+    return out
+}
+
+// `rows` in a random order.
+internal fun shuffled(rows: List<Int>, random: inout Random): List<Int> {
+    var out: List<Int> = []
+    for i in random.permutation(rows.count) {
+        out.add(rows[i])
+    }
+    return out
+}
+
+// As `KFold`, each class spread evenly over the folds.
+pub class StratifiedKFold(pub folds: Folds = 5, pub shuffle: Bool = false, pub seed: Int = 0) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        let labels = labelsOf(y, y.count, "StratifiedKFold")
+        let members = membersOf(labels)
+        var most = 0
+        for m in members {
+            if m.count > most {
+                most = m.count
+            }
+        }
+        if most < folds {
+            fail("StratifiedKFold: ${folds} folds, and no class has more than ${most} samples")
+        }
+        var random = Random(seed = seed)
+        var of: List<Int> = []
+        for _ in labels {
+            of.add(0)
+        }
+        // The classes laid one after the other and dealt out like cards
+        // say how many samples of each class a fold takes.
+        var start = 0
+        for m in members {
+            var places: List<Int> = []
+            for f in 0..<folds {
+                let first = (f - start % folds + folds) % folds
+                let take = (m.count - first + folds - 1) / folds
+                for _ in 0..<take {
+                    places.add(f)
+                }
+            }
+            if shuffle {
+                places = shuffled(places, &random)
+            }
+            for (i, r) in m.indexed() {
+                of[r] = places[i]
+            }
+            start += m.count
+        }
+        return splitsBy(of, folds)
+    }
+}
+
+// As `KFold`, no group being on both sides of a split: `groups` has the
+// group of each sample. The largest groups are placed first, each in the
+// fold with the fewest samples.
+pub class GroupKFold(pub groups: List<Int>, pub folds: Folds = 5) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        if groups.count != y.count {
+            fail("GroupKFold: ${groups.count} groups for ${y.count} samples")
+        }
+        let names = classesOf(groups)
+        if names.count < folds {
+            fail("GroupKFold: ${folds} folds of ${names.count} groups")
+        }
+        var counts: Map<Int, Int> = [:]
+        for g in groups {
+            counts[g] = (counts[g] ?? 0) + 1
+        }
+        // scikit-learn takes the last of equal groups first.
+        let order = names.reversed().sortedBy { -(counts[it] ?? 0) }
+        var sizes: List<Int> = []
+        for _ in 0..<folds {
+            sizes.add(0)
+        }
+        var place: Map<Int, Int> = [:]
+        for g in order {
+            var lightest = 0
+            for f in 1..<folds {
+                if sizes[f] < sizes[lightest] {
+                    lightest = f
+                }
+            }
+            place[g] = lightest
+            sizes[lightest] += counts[g] ?? 0
+        }
+        return splitsBy(groups.map { place[it] ?? 0 }, folds)
+    }
+}
+
+// One split per sample, which is its test part.
+pub class LeaveOneOut : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> = splitsBy(allRows(y.count), y.count)
+}
+
+// One split per group, which is its test part.
+pub class LeaveOneGroupOut(pub groups: List<Int>) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        if groups.count != y.count {
+            fail("LeaveOneGroupOut: ${groups.count} groups for ${y.count} samples")
+        }
+        let names = classesOf(groups)
+        var at: Map<Int, Int> = [:]
+        for (i, g) in names.indexed() {
+            at[g] = i
+        }
+        return splitsBy(groups.map { at[it] ?? 0 }, names.count)
+    }
+}
+
+// `count` independent splits, `testSize` of the samples in each test
+// part.
+pub class ShuffleSplit(pub count: AtLeastOne = 10, pub testSize: f64 = 0.1, pub seed: Int = 0) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        let n = y.count
+        let tests = testCount(n, testSize, "ShuffleSplit")
+        var random = Random(seed = seed)
+        var out: List<(List<Int>, List<Int>)> = []
+        for _ in 0..<count {
+            let order = random.permutation(n)
+            out.add((order.slice(tests, n), order.slice(0, tests)))
+        }
+        return out
+    }
+}
+
+internal fun testCount(n: Int, testSize: f64, what: String): Int {
+    let tests = Int((testSize * f64(n)).ceil())
+    if not (testSize > 0.0 and testSize < 1.0) or tests >= n {
+        fail("${what}: ${n} samples cannot give a test part of ${testSize}")
+    }
+    return tests
+}
+
+// As `ShuffleSplit`, each class having the same share of both parts.
+pub class StratifiedShuffleSplit(pub count: AtLeastOne = 10, pub testSize: f64 = 0.1, pub seed: Int = 0) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        let n = y.count
+        let tests = testCount(n, testSize, "StratifiedShuffleSplit")
+        let members = membersOf(labelsOf(y, n, "StratifiedShuffleSplit"))
+        // Each class's whole share of the test part, then one more for
+        // the classes with the largest remainders.
+        var counts: List<Int> = []
+        var rest: List<f64> = []
+        var given = 0
+        for m in members {
+            if m.count < 2 {
+                fail("StratifiedShuffleSplit: a class has a single sample, and each part needs one")
+            }
+            let share = f64(m.count) * f64(tests) / f64(n)
+            counts.add(Int(share.floor()))
+            rest.add(share - share.floor())
+            given += Int(share.floor())
+        }
+        let largestFirst = allRows(members.count).sortedBy { -rest[it] }
+        for c in largestFirst {
+            if given < tests {
+                counts[c] += 1
+                given += 1
+            }
+        }
+        var random = Random(seed = seed)
+        var out: List<(List<Int>, List<Int>)> = []
+        for _ in 0..<count {
+            var train: List<Int> = []
+            var test: List<Int> = []
+            for (c, m) in members.indexed() {
+                let order = shuffled(m, &random)
+                test.addAll(order.slice(0, counts[c]))
+                train.addAll(order.slice(counts[c], order.count))
+            }
+            out.add((shuffled(train, &random), shuffled(test, &random)))
+        }
+        return out
+    }
+}
+
+// `KFold`, or `StratifiedKFold`, run `repeats` times, shuffled anew each
+// time.
+pub class RepeatedKFold(pub folds: Folds = 5, pub repeats: AtLeastOne = 10, pub stratified: Bool = false, pub seed: Int = 0) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        var out: List<(List<Int>, List<Int>)> = []
+        for r in 0..<repeats {
+            let at = seed * 1000003 + r
+            out.addAll(if stratified { StratifiedKFold(folds, true, at).splits(y) } else { KFold(folds, true, at).splits(y) })
+        }
+        return out
+    }
+}
+
+// Splits for samples in the order of time: each test part comes after
+// its training part.
+pub class TimeSeriesSplit(pub folds: Folds = 5, pub gap: Int = 0) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+        let n = y.count
+        let size = n / (folds + 1)
+        if size == 0 or n - size * folds - gap <= 0 {
+            fail("TimeSeriesSplit: ${n} samples are too few for ${folds} folds")
+        }
+        var out: List<(List<Int>, List<Int>)> = []
+        for f in 0..<folds {
+            let start = n - size * (folds - f)
+            out.add((allRows(start - gap), allRows(n).slice(start, start + size)))
+        }
+        return out
+    }
+}
+
+// A model's score on samples and their targets: higher is better.
+pub type Scorer = (any Estimator, Tensor<f64>, Tensor<f64>) -> f64
+
+// The scorer scikit-learn calls `name`, such as "accuracy", "f1_macro",
+// "roc_auc" or "neg_mean_squared_error".
+pub fun scorer(name: String): Scorer {
+    let average = { text: String -> if text.endsWith("_macro") { Average.Macro } else if text.endsWith("_micro") { Average.Micro } else if text.endsWith("_weighted") { Average.Weighted } else { Average.Binary } }
+    let of = average(name)
+    return match name {
+        "accuracy" -> { m, x, y -> accuracyScore(y, m.predict(x)) }
+        "balanced_accuracy" -> { m, x, y -> balancedAccuracyScore(y, m.predict(x)) }
+        "precision" | "precision_macro" | "precision_micro" | "precision_weighted" -> { m, x, y -> precisionRecallF1(y, m.predict(x), of).0 }
+        "recall" | "recall_macro" | "recall_micro" | "recall_weighted" -> { m, x, y -> precisionRecallF1(y, m.predict(x), of).1 }
+        "f1" | "f1_macro" | "f1_micro" | "f1_weighted" -> { m, x, y -> precisionRecallF1(y, m.predict(x), of).2 }
+        "roc_auc" -> { m, x, y -> rocAucScore(y, scoresOf(m, x)) }
+        "average_precision" -> { m, x, y -> averagePrecisionScore(y, scoresOf(m, x)) }
+        "neg_log_loss" -> { m, x, y -> -chancesLoss(y, m.chances(x) ?? fail("this model gives no probabilities")) }
+        "r2" -> { m, x, y -> r2Score(y, m.predict(x)) }
+        "explained_variance" -> { m, x, y -> explainedVarianceScore(y, m.predict(x)) }
+        "max_error" | "neg_max_error" -> { m, x, y -> -maxError(y, m.predict(x)) }
+        "neg_mean_squared_error" -> { m, x, y -> -meanSquaredError(y, m.predict(x)) }
+        "neg_root_mean_squared_error" -> { m, x, y -> -rootMeanSquaredError(y, m.predict(x)) }
+        "neg_mean_absolute_error" -> { m, x, y -> -meanAbsoluteError(y, m.predict(x)) }
+        "neg_median_absolute_error" -> { m, x, y -> -medianAbsoluteError(y, m.predict(x)) }
+        "neg_mean_absolute_percentage_error" -> { m, x, y -> -meanAbsolutePercentageError(y, m.predict(x)) }
+        else -> fail("no scorer is called \"${name}\"")
+    }
+}
+
+// The probabilities a classifier gives.
+internal fun probabilitiesOf(m: any Estimator, x: Tensor<f64>): Tensor<f64> = (m.chances(x) ?? fail("this model gives no probabilities")).values
+
+// How much a classifier leans to the second of two classes.
+internal fun scoresOf(m: any Estimator, x: Tensor<f64>): Tensor<f64> {
+    let s = m.margins(x)
+    if s != null {
+        return s
+    }
+    let p = probabilitiesOf(m, x)
+    return if p.shape[1] == 2 { p.slice(1, 1, 2).contiguous().reshaped([p.shape[0]]) } else { p }
+}
+
 // The score of a fresh model per fold: `make` builds the model, fitted
-// on the training rows and scored on the test rows.
-pub fun crossValScore(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: KFold = KFold()): List<f64> {
+// on the training rows and scored on the test rows, by the model's own
+// score unless `scoring` is given.
+pub fun crossValScore(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: any Splitter = KFold(), scoring: Scorer? = null): List<f64> {
     let (_, n, _) = matrix(x, "crossValScore")
     var out: List<f64> = []
-    for (train, test) in folds.split(n) {
+    for (train, test) in folds.splits(y) {
         let model = make()
         model.fit(rows(x, train), rowsOf(y, n, train))
-        out.add(model.score(rows(x, test), rowsOf(y, n, test)))
+        out.add(scored(model, rows(x, test), rowsOf(y, n, test), scoring))
+    }
+    return out
+}
+
+internal fun scored(model: any Estimator, x: Tensor<f64>, y: Tensor<f64>, scoring: Scorer?): f64 {
+    let by = scoring
+    return if by != null { by(model, x, y) } else { model.score(x, y) }
+}
+
+// Each sample's prediction by the model that was not fitted on it: every
+// sample must be in exactly one test part.
+pub fun crossValPredict(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: any Splitter = KFold()): Tensor<f64> = heldOut(make, x, y, folds, { m, part -> m.predict(part) })
+
+// As `crossValPredict`, the probability of each class.
+pub fun crossValPredictProba(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: any Splitter = KFold()): Tensor<f64> = heldOut(make, x, y, folds, probabilitiesOf)
+
+internal fun heldOut(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: any Splitter, of: (any Estimator, Tensor<f64>) -> Tensor<f64>): Tensor<f64> {
+    let (_, n, _) = matrix(x, "crossValPredict")
+    var out: List<f64> = []
+    var width = 1
+    var flat = true
+    var seen = 0
+    for (train, test) in folds.splits(y) {
+        let model = make()
+        model.fit(rows(x, train), rowsOf(y, n, train))
+        let p = of(model, rows(x, test))
+        if out.count == 0 {
+            flat = p.rank == 1
+            width = if flat { 1 } else { p.shape[1] }
+            out = repeatedF(0.0, n * width)
+        }
+        let v = p.toList()
+        if v.count != test.count * width {
+            fail("crossValPredict: a class is missing from the training part of a fold; use StratifiedKFold")
+        }
+        for (i, r) in test.indexed() {
+            for c in 0..<width {
+                out[r * width + c] = v[i * width + c]
+            }
+        }
+        seen += test.count
+    }
+    if seen != n {
+        fail("crossValPredict needs splits that test each sample once")
+    }
+    return if flat { tensor(out, [n]) } else { tensor(out, [n, width]) }
+}
+
+// The scores of a model fitted on more and more samples.
+pub value LearningCurve(pub sizes: List<Int>, pub trainScores: List<List<f64>>, pub testScores: List<List<f64>>)
+
+// The scores on the training and test parts of each fold, for a model
+// fitted on the first `sizes` shares of the training part.
+pub fun learningCurve(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, sizes: List<f64> = [0.1, 0.325, 0.55, 0.775, 1.0], folds: any Splitter = KFold(), scoring: Scorer? = null): LearningCurve {
+    let (_, n, _) = matrix(x, "learningCurve")
+    let all = folds.splits(y)
+    let most = all[0].0.count
+    let counts = sizes.map { Int((it * f64(most)).floor()) }
+    var trains: List<List<f64>> = []
+    var tests: List<List<f64>> = []
+    for c in counts {
+        var a: List<f64> = []
+        var b: List<f64> = []
+        for (train, test) in all {
+            let part = train.slice(0, c)
+            let model = make()
+            model.fit(rows(x, part), rowsOf(y, n, part))
+            a.add(scored(model, rows(x, part), rowsOf(y, n, part), scoring))
+            b.add(scored(model, rows(x, test), rowsOf(y, n, test), scoring))
+        }
+        trains.add(a)
+        tests.add(b)
+    }
+    return LearningCurve(counts, trains, tests)
+}
+
+// How one candidate of a search did.
+pub value Trial<P>(pub params: P, pub scores: List<f64>, pub mean: f64, pub deviation: f64, pub rank: Int)
+
+// Tries every candidate setting by cross-validation and keeps the best,
+// fitted again on all samples. A candidate is any value `make` can build a
+// model from: a number, a tuple or a value of your own.
+//
+//     let search = GridSearch([0.1, 1.0, 10.0], { c -> SVC(C = c) })
+//     search.fit(x, y)
+//     print(search.bestParams)
+pub class GridSearch<P>(pub candidates: List<P>, pub make: (P) -> any Estimator, pub folds: any Splitter = StratifiedOrPlain(), pub scoring: Scorer? = null) : Estimator {
+    pub var trials: List<Trial<P>> = []
+    pub var bestIndex = 0
+    var best: (any Estimator)? = null
+
+    pub get bestParams: P = trials[bestIndex].params
+    pub get bestScore: f64 = trials[bestIndex].mean
+    pub get bestEstimator: any Estimator = best ?? fail("GridSearch is used before fit")
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        if candidates.count == 0 {
+            fail("GridSearch has no candidate")
+        }
+        let way = folds
+        let plain = way as? StratifiedOrPlain
+        let fixed = Fixed(if plain != null { plain.forModel(make(candidates[0]), y) } else { way.splits(y) })
+        var all: List<Trial<P>> = []
+        for p in candidates {
+            let scores = crossValScore({ make(p) }, x, y, fixed, scoring)
+            let (mean, deviation) = meanAndDeviation(scores)
+            all.add(Trial(p, scores, mean, deviation, 0))
+        }
+        bestIndex = 0
+        trials = []
+        for (i, t) in all.indexed() {
+            if t.mean > all[bestIndex].mean {
+                bestIndex = i
+            }
+            trials.add(Trial(t.params, t.scores, t.mean, t.deviation, 1 + all.filter { it.mean > t.mean }.count))
+        }
+        let model = make(candidates[bestIndex])
+        model.fit(x, y)
+        best = model
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = bestEstimator.predict(x)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = scored(bestEstimator, x, y, scoring)
+
+    pub override fun classifies(): Bool = make(candidates[0]).classifies()
+
+    pub override fun chances(x: Tensor<f64>): Chances? = bestEstimator.chances(x)
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = bestEstimator.margins(x)
+}
+
+internal fun meanAndDeviation(values: List<f64>): (f64, f64) {
+    var s = 0.0
+    for v in values {
+        s += v
+    }
+    let mean = s / f64(values.count)
+    var q = 0.0
+    for v in values {
+        q += (v - mean) * (v - mean)
+    }
+    return (mean, (q / f64(values.count)).sqrt())
+}
+
+// Splits made beforehand, so that every candidate sees the same ones.
+internal class Fixed(let made: List<(List<Int>, List<Int>)>) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> = made
+}
+
+// scikit-learn's default: `StratifiedKFold` for a classifier, `KFold` for
+// a regressor.
+pub class StratifiedOrPlain(pub folds: Folds = 5) : Splitter {
+    pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> = KFold(folds).splits(y)
+    internal fun forModel(model: any Estimator, y: Tensor<f64>): List<(List<Int>, List<Int>)> = if model.classifies() { StratifiedKFold(folds).splits(y) } else { KFold(folds).splits(y) }
+}
+
+// As `GridSearch`, over `count` candidates that `draw` makes from random
+// numbers: better than a grid when there are many settings.
+pub fun randomizedSearch<P>(draw: (Random) -> P, make: (P) -> any Estimator, count: AtLeastOne = 10, folds: any Splitter = StratifiedOrPlain(), scoring: Scorer? = null, seed: Int = 0): GridSearch<P> {
+    let random = Random(seed = seed)
+    var candidates: List<P> = []
+    for _ in 0..<count {
+        candidates.add(draw(random))
+    }
+    return GridSearch(candidates, make, folds, scoring)
+}
+
+// How much worse a model scores when one feature's values are shuffled
+// among the samples: for each feature, one value per repeat.
+pub fun permutationImportance(model: any Estimator, x: Tensor<f64>, y: Tensor<f64>, repeats: AtLeastOne = 5, scoring: Scorer? = null, seed: Int = 0): List<List<f64>> {
+    let (v, n, d) = matrix(x, "permutationImportance")
+    let base = scored(model, x, y, scoring)
+    var random = Random(seed = seed)
+    var out: List<List<f64>> = []
+    for j in 0..<d {
+        var drops: List<f64> = []
+        for _ in 0..<repeats {
+            var w = v
+            for (r, from) in random.permutation(n).indexed() {
+                w[r * d + j] = v[from * d + j]
+            }
+            drops.add(base - scored(model, tensor(w, [n, d]), y, scoring))
+        }
+        out.add(drops)
     }
     return out
 }

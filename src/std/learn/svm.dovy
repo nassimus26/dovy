@@ -427,6 +427,10 @@ pub class SVC(pub C: Positive = 1.0, pub kernel: Kernel = Kernel.Rbf, pub gamma:
     }
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
 }
 
 // Support vector regression: errors below `epsilon` cost nothing, larger
@@ -632,6 +636,10 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
     pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
 }
 
 // Linear support vector regression: errors below `epsilon` cost nothing.
