@@ -459,6 +459,15 @@ fn language_server_answers_an_editor() {
         "textDocument/formatting",
         json!({ "textDocument": td, "options": { "tabSize": 4, "insertSpaces": true } }),
     );
+    let text = "fun  f( ) {\n    let  a=1\n\n\n    let  b=[a,\n2,]\n}\n";
+    c.change(&doc, 6, text);
+    for (first, last) in [(pos(1, 8), pos(2, 0)), (pos(0, 0), pos(0, 3)), (pos(3, 0), pos(5, 1)), (pos(2, 0), pos(3, 0)), (pos(0, 0), pos(7, 0))] {
+        c.request(
+            "formatting of a selection",
+            "textDocument/rangeFormatting",
+            json!({ "textDocument": td, "range": { "start": first, "end": last }, "options": { "tabSize": 4, "insertSpaces": true } }),
+        );
+    }
     c.request("an unknown request", "dovy/unknown", json!({}));
     c.finish();
 }

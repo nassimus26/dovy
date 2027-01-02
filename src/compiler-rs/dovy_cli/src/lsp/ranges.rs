@@ -94,3 +94,39 @@ pub fn around(root: &SyntaxNode, offset: usize) -> Vec<TextRange> {
     }
     out
 }
+
+/// How much of a text is written from the start of each line to its end, not
+/// counting what formatting adds and removes: blanks and commas.
+fn written(text: &str) -> (Vec<usize>, Vec<usize>) {
+    let mut starts = vec![0];
+    starts.extend(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1));
+    starts.push(text.len());
+    let mut left = vec![0; starts.len()];
+    for i in (0..starts.len() - 1).rev() {
+        let line = &text.as_bytes()[starts[i]..starts[i + 1]];
+        left[i] = left[i + 1] + line.iter().filter(|b| !b" \t\r\n,".contains(b)).count();
+    }
+    (starts, left)
+}
+
+/// The lines `first` to `last` of `text` as they are in `out`, the whole text
+/// formatted: the bytes to replace, and by what. Blank lines at either end
+/// stay. None when the formatted text does not break where the lines do.
+pub fn formatted(text: &str, out: &str, first: usize, last: usize) -> Option<(usize, usize, String)> {
+    let (starts, left) = written(text);
+    let (mut first, mut end) = (first, (last + 1).min(starts.len() - 1));
+    while first < end && left[first] == left[first + 1] {
+        first += 1;
+    }
+    while first < end && left[end - 1] == left[end] {
+        end -= 1;
+    }
+    if first >= end {
+        return None;
+    }
+    let (new, rest) = written(out);
+    let from = (0..new.len() - 1).find(|&i| rest[i] == left[first] && rest[i + 1] != rest[i])?;
+    let to = (from + 1..new.len()).find(|&i| rest[i] == left[end])?;
+    let text = out[new[from]..new[to]].to_string();
+    Some((starts[first], starts[end], text))
+}

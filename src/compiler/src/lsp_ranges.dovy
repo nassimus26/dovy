@@ -115,3 +115,65 @@ internal fun rangesAround(tree: Tree, offset: Int): List<(Int, Int)> {
     }
     return out
 }
+
+// How much of a text is written from the start of each line to its end, not
+// counting what formatting adds and removes: blanks and commas.
+value Written(starts: List<Int>, left: List<Int>)
+
+fun writtenOf(text: String): Written {
+    var starts: List<Int> = [0]
+    for i in 0..<text.byteCount {
+        if text.__byte(i) == 10 {
+            starts.add(i + 1)
+        }
+    }
+    starts.add(text.byteCount)
+    var left = starts.map({ 0 })
+    var i = starts.count - 2
+    while i >= 0 {
+        var n = 0
+        for at in starts[i]..<starts[i + 1] {
+            let b = text.__byte(at)
+            if b != 32 and b != 9 and b != 13 and b != 10 and b != 44 {
+                n += 1
+            }
+        }
+        left[i] = left[i + 1] + n
+        i -= 1
+    }
+    return Written(starts, left)
+}
+
+// The lines `first` to `last` of `text` as they are in `out`, the whole text
+// formatted: the bytes to replace, and by what. Blank lines at either end
+// stay. Null when the formatted text does not break where the lines do.
+internal fun formattedLines(text: String, out: String, first: Int, last: Int): (Int, Int, String)? {
+    let old = writtenOf(text)
+    var start = first
+    var end = if last + 1 < old.starts.count - 1 then last + 1 else old.starts.count - 1
+    while start < end and old.left[start] == old.left[start + 1] {
+        start += 1
+    }
+    while start < end and old.left[end - 1] == old.left[end] {
+        end -= 1
+    }
+    if start >= end {
+        return null
+    }
+    let new = writtenOf(out)
+    var from = 0
+    while from < new.starts.count - 1 and (new.left[from] != old.left[start] or new.left[from + 1] == new.left[from]) {
+        from += 1
+    }
+    if from >= new.starts.count - 1 {
+        return null
+    }
+    var to = from + 1
+    while to < new.starts.count and new.left[to] != old.left[end] {
+        to += 1
+    }
+    if to >= new.starts.count {
+        return null
+    }
+    return (old.starts[start], old.starts[end], out.__slice(new.starts[from], new.starts[to]))
+}

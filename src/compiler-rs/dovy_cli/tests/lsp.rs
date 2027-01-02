@@ -340,6 +340,28 @@ fn language_server_answers_an_editor() {
     );
     assert_eq!(f[0]["newText"], MAIN);
 
+    // Of a selection, its lines only.
+    let text = "fun  f( ) {\n    let  a=1\n\n\n    let  b=[a,\n2,]\n}\n";
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 6 }, "contentChanges": [{ "text": text }] }),
+    );
+    let mut lines = |first: (i64, i64), last: (i64, i64)| {
+        let at = |p: (i64, i64)| json!({ "line": p.0, "character": p.1 });
+        let range = json!({ "start": at(first), "end": at(last) });
+        let options = json!({ "tabSize": 4, "insertSpaces": true });
+        let f = c.request("textDocument/rangeFormatting", json!({ "textDocument": td, "range": range, "options": options }));
+        f.as_array().unwrap().iter().map(|e| (e["range"].clone(), e["newText"].as_str().unwrap().to_string())).collect::<Vec<_>>()
+    };
+    let whole = |a: i64, b: i64| json!({ "start": { "line": a, "character": 0 }, "end": { "line": b, "character": 0 } });
+    assert_eq!(lines((1, 8), (2, 0)), [(whole(1, 2), "    let a = 1\n".to_string())]);
+    assert_eq!(lines((0, 0), (0, 3)), [(whole(0, 1), "fun f() {\n".to_string())]);
+    let list = lines((3, 0), (5, 1));
+    assert_eq!(list[0].0, whole(4, 6));
+    assert!(list[0].1.starts_with("    let b = ["), "{list:?}");
+    assert_eq!(lines((2, 0), (3, 0)), []);
+    assert_eq!(lines((6, 0), (6, 1)), []);
+
     assert_eq!(c.request("shutdown", Value::Null), Value::Null);
     c.notify("exit", Value::Null);
     let status = c.child.wait().unwrap();
