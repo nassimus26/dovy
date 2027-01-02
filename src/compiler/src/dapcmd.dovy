@@ -70,7 +70,16 @@ enum Asked {
     Plain(request: JsonValue, problem: String?)
     // The conditions of the breakpoints that this request set.
     Conditions(request: JsonValue)
+    // The stops at failures that this `setExceptionBreakpoints` asked for.
+    Failures(request: JsonValue)
+    // What failed, for the event that says the program stopped there.
+    Failed(event: JsonValue)
+    // Nothing: the editor's request has this answer.
+    Said(request: JsonValue, body: JsonValue)
 }
+
+// The one kind of exception of a Dovy program.
+const FAILURES: String = "failures"
 
 // lldb-dap's side: its input, and the messages that are more than passed on.
 //
@@ -87,6 +96,10 @@ enum Asked {
 //   gives it to the breakpoint before the editor hears of it.
 // - A variable's `evaluateName`, which an editor watches it by, is the Dovy
 //   expression for it: `lines[0].name`.
+// - The exceptions an editor can stop at are those of C++, Objective-C and
+//   Swift for lldb-dap. A Dovy program has failures: `dovy_failures` stops
+//   where one is raised, and the stop shows the failure's message and the
+//   function that failed, not the runtime's under it.
 shared class AdapterLink(process: os.Process) {
     var launched = false
     var sent = 0
@@ -100,6 +113,11 @@ shared class AdapterLink(process: os.Process) {
     var paths: Map<Int, String> = [:]
     var scopes: Set<Int> = []
     var open: Map<Int, String> = [:]
+    // The breakpoints at the runtime's failures, and for each thread that
+    // stopped at one the message and how many frames on top are not the
+    // program's.
+    var failures: Set<Int> = []
+    var failed: Map<Int, (String, Int)> = [:]
 
     // Pass one message on; false when lldb-dap is gone.
     @ParksLocked
@@ -164,6 +182,23 @@ shared class AdapterLink(process: os.Process) {
                 conditions[seq] = m
                 return dapWith(m, "arguments", dapWith(arguments, "breakpoints", JsonValue.Array(bare)))
             }
+        } else if command == "setExceptionBreakpoints" {
+            let on = dapItems(arguments.get("filters")).any { dapText(it) == FAILURES } or dapItems(arguments.get("filterOptions")).any { dapText(it.get("filterId")) == FAILURES }
+            return own(Asked.Failures(m), "evaluate", dapObject([
+                ("expression", JsonValue.Str(if on then "`dovy_failures on" else "`dovy_failures off")),
+                ("context", JsonValue.Str("repl")),
+            ]))
+        } else if command == "exceptionInfo" {
+            let (text, _) = failed[dapNumber(arguments.get("threadId")) ?? return null] ?? return null
+            return own(Asked.Said(m, dapObject([
+                ("exceptionId", JsonValue.Str("failure")),
+                ("description", JsonValue.Str(text)),
+                ("breakMode", JsonValue.Str("always")),
+            ])), "threads", dapObject([]))
+        } else if command == "stackTrace" {
+            let (_, skip) = failed[dapNumber(arguments.get("threadId")) ?? return null] ?? return null
+            let start = dapNumber(arguments.get("startFrame")) ?? 0
+            return dapWith(m, "arguments", dapWith(arguments, "startFrame", JsonValue.Integer(start + skip)))
         }
         return null
     }
@@ -173,9 +208,20 @@ shared class AdapterLink(process: os.Process) {
     @ParksLocked
     internal fun fromAdapter(m: JsonValue): Answer {
         let kind = dapText(m.get("type"))
-        if kind == "event" and dapText(m.get("event")) == "stopped" and launched {
-            launched = false
-            ask(Asked.Aside, "threads", dapObject([]))
+        if kind == "event" and dapText(m.get("event")) == "stopped" {
+            if launched {
+                launched = false
+                ask(Asked.Aside, "threads", dapObject([]))
+            }
+            failed = [:]
+            let body = m.get("body") ?? JsonValue.Null
+            if dapItems(body.get("hitBreakpointIds")).any({ failures.contains(dapNumber(it) ?? -1) }) {
+                ask(Asked.Failed(m), "evaluate", dapObject([
+                    ("expression", JsonValue.Str("`dovy_failure ${dapNumber(body.get("threadId")) ?? 0}")),
+                    ("context", JsonValue.Str("repl")),
+                ]))
+                return Answer.Nothing
+            }
             return Answer.Same
         }
         if kind != "response" {
@@ -185,6 +231,16 @@ shared class AdapterLink(process: os.Process) {
         let what = asked.remove(seq)
         if what != null {
             return answered(what, m)
+        }
+        if dapText(m.get("command")) == "initialize" {
+            let filter = dapObject([
+                ("filter", JsonValue.Str(FAILURES)),
+                ("label", JsonValue.Str("Failures")),
+                ("description", JsonValue.Str("Stops where the program fails: fail, require and assert, an index out of range, an overflow. A failure that the program catches stops too.")),
+                ("default", JsonValue.Bool(true)),
+            ])
+            let can = m.get("body") ?? return Answer.Same
+            return Answer.Other(dapWith(m, "body", dapWith(can, "exceptionBreakpointFilters", JsonValue.Array([filter]))))
         }
         let request = conditions.remove(seq)
         if request != null {
@@ -243,6 +299,33 @@ shared class AdapterLink(process: os.Process) {
                 }
                 return Answer.Nothing
             }
+            Asked.Failures(request)       -> {
+                failures = []
+                let made = dapTold(m)
+                if made != null {
+                    for id in dapItems(made.get("ids")) {
+                        failures.add(dapNumber(id) ?? continue)
+                    }
+                }
+                return Answer.Other(dapSaid(m, request, dapObject([("breakpoints", JsonValue.Array([]))])))
+            }
+            Asked.Failed(event)           -> {
+                let found = dapTold(m) ?? return Answer.Other(event)
+                let text = match found.get("text") {
+                    JsonValue.Str(t) -> t
+                    else             -> return Answer.Other(event)
+                }
+                var body = event.get("body") ?? JsonValue.Null
+                body = dapWith(body, "reason", JsonValue.Str("exception"))
+                body = dapWith(body, "description", JsonValue.Str("Failure"))
+                body = dapWith(body, "text", JsonValue.Str(text))
+                let thread = dapNumber(body.get("threadId"))
+                if thread != null {
+                    failed[thread] = (text, dapNumber(found.get("skip")) ?? 0)
+                }
+                return Answer.Other(dapWith(event, "body", body))
+            }
+            Asked.Said(request, body)     -> return Answer.Other(dapSaid(m, request, body))
             Asked.Eval(request)           -> {
                 let arguments = request.get("arguments") ?? JsonValue.Null
                 let found = dapTold(m)
@@ -315,6 +398,10 @@ fun dapTrue(v: JsonValue?): Bool = match v {
 // The answer `m`, as one to the editor's `request`.
 fun dapAnswering(m: JsonValue, request: JsonValue): JsonValue =
     dapWith(dapWith(m, "request_seq", request.get("seq") ?? JsonValue.Null), "command", request.get("command") ?? JsonValue.Null)
+
+// The answer `m`, as a good one to the editor's `request`, with `body`.
+fun dapSaid(m: JsonValue, request: JsonValue, body: JsonValue): JsonValue =
+    dapWith(dapWith(dapAnswering(m, request), "success", JsonValue.Bool(true)), "body", body)
 
 // What a command of `dap_values.py` wrote, in the answer to the `evaluate`
 // that ran it: a line of JSON. Null when lldb does not know the command.
@@ -581,12 +668,29 @@ fun preparedLaunch(message: JsonValue, scratch: String): Result<JsonValue, Strin
     let cwd = dapText(arguments.get("cwd"))
     let program = dapText(arguments.get("program"))
     let isExecutable = program != "" and fs.exists(program) and not fs.isDirectory(program) and not program.endsWith(".dovy")
-    if not isExecutable {
-        var path = cwd
-        if program != "" {
-            path = if cwd != "" and not dapAbsolute(program) then fs.join(cwd, program) else program
+    var path = cwd
+    if program != "" {
+        path = if cwd != "" and not dapAbsolute(program) then fs.join(cwd, program) else program
+    }
+    if path == "" {
+        path = "."
+    }
+    // `test`: the name of a test of the project that `program` or `cwd` is
+    // in, or "" for all of them.
+    let test = match arguments.get("test") {
+        JsonValue.Str(t) -> t
+        else             -> null
+    }
+    if test != null {
+        let dir = if fs.isDirectory(path) then path else parentOf(path)
+        let (exe, root) = match testsForDebugger(if dir == "" then "." else dir, test) {
+            Ok(built) -> built
+            Err(e)    -> return Err(notBuilt(e))
         }
-        let exe = builtForDebugging(if path == "" then "." else path, scratch)?
+        arguments = dapWith(arguments, "program", JsonValue.Str(exe))
+        arguments = dapWith(arguments, "cwd", JsonValue.Str(root))
+    } else if not isExecutable {
+        let exe = builtForDebugging(path, scratch)?
         arguments = dapWith(arguments, "program", JsonValue.Str(exe))
     }
     var commands: List<JsonValue> = []
@@ -638,9 +742,12 @@ fun builtForDebugging(path: String, scratch: String): Result<String, String> {
     request.debugger = true
     return match buildProgram(request, scratch) {
         Ok(exe) -> Ok(exe)
-        Err(e)  -> Err(if e == "" then "the program does not compile; see the errors in the output" else e)
+        Err(e)  -> Err(notBuilt(e))
     }
 }
+
+// Why a program to debug was not built: `e`, or "" once it is printed.
+fun notBuilt(e: String): String = if e == "" then "the program does not compile; see the errors in the output" else e
 
 // `DOVY_LLDB_DAP`, then `lldb-dap` (or its older name `lldb-vscode`) on
 // the `PATH`, then a versioned `lldb-dap-N`, then the one Xcode ships.

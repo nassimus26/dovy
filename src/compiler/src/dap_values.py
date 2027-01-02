@@ -13,6 +13,7 @@
 # and `Set`; a test keeps the two together.
 
 import json
+import os
 import re
 
 import lldb
@@ -1010,6 +1011,76 @@ def condition(debugger, command, context, result, _):
     result.PutCString("{}")
 
 
+# What the runtime calls where a program fails, by `fail` and by a check,
+# and where its stack is full.
+RAISED = ("dovy_rt_fail_value", "dovy_rt_trap_value", "dovy_rt_stack_overflow")
+# The checks, by the numbers of `dovy_mir::TrapKind`.
+CHECKS = {
+    1: "integer overflow",
+    2: "division by zero",
+    3: "shift amount out of range",
+    4: "the number does not fit in the type it is converted to: it is outside its range or has a fraction",
+    5: "negative exponent in an integer power",
+    6: "requirement failed",
+    7: "assertion failed",
+    8: "index out of range",
+}
+# The breakpoints at them, while the editor asks for them.
+FAILURES = []
+
+
+def failures(debugger, command, context, result, _):
+    """`dovy_failures on|off`: whether the program stops where it fails."""
+    target = debugger.GetSelectedTarget()
+    while FAILURES:
+        target.BreakpointDelete(FAILURES.pop())
+    if command.strip() == "on":
+        for name in RAISED:
+            # At the function's first instruction, where its arguments are
+            # still where the caller put them.
+            for found in target.FindSymbols(name):
+                at = target.BreakpointCreateBySBAddress(found.GetSymbol().GetStartAddress())
+                if at.IsValid():
+                    FAILURES.append(at.GetID())
+    result.PutCString(json.dumps({"ids": FAILURES}))
+
+
+def argument(frame, target):
+    """The first argument of the function that `frame` is at the start of."""
+    triple = target.GetTriple() or ""
+    arm = triple.startswith("arm64") or triple.startswith("aarch64")
+    return frame.FindRegister("x0" if arm else "rcx" if "windows" in triple else "rdi").GetValueAsUnsigned()
+
+
+def failure(debugger, command, context, result, _):
+    """`dovy_failure THREAD`: the message of the failure that the thread is
+    at, and how many of its frames come before one whose source is there."""
+    try:
+        target = debugger.GetSelectedTarget()
+        process = target.GetProcess()
+        thread = process.GetThreadByID(int(command))
+        top = thread.GetFrameAtIndex(0)
+        name, given = top.GetFunctionName() or "", argument(top, target)
+        if "fail_value" in name:
+            error = lldb.SBError()
+            at, n = (process.ReadPointerFromMemory(given + 8 * i, error) for i in (0, 1))
+            if at & 1:
+                text = at.to_bytes(8, "little")[1:n + 1]
+            else:
+                text = process.ReadMemory(at, min(n, 1 << 16), error) if n else b""
+            text = (text or b"").decode("utf-8", "replace")
+        elif "trap_value" in name:
+            text = CHECKS.get(given & 0xFFFFFFFF, "check failed")
+        else:
+            text = "stack overflow"
+        here = lambda f: os.path.isfile(f.GetLineEntry().GetFileSpec().fullpath or "")
+        few = range(min(thread.GetNumFrames(), 64))
+        skip = next((i for i in few if here(thread.GetFrameAtIndex(i))), 0)
+        result.PutCString(json.dumps({"text": text, "skip": skip}))
+    except Exception as e:
+        result.PutCString(json.dumps({"error": "%s: %s" % (type(e).__name__, e)}))
+
+
 def __lldb_init_module(debugger, _):
     def run(command):
         out = lldb.SBCommandReturnObject()
@@ -1026,3 +1097,5 @@ def __lldb_init_module(debugger, _):
     run("type category enable dovy")
     run("command script add -o -f %s.evaluate dovy_eval" % m)
     run("command script add -o -f %s.condition dovy_condition" % m)
+    run("command script add -o -f %s.failures dovy_failures" % m)
+    run("command script add -o -f %s.failure dovy_failure" % m)

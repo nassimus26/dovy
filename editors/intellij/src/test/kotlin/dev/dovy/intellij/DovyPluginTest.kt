@@ -5,6 +5,7 @@ package dev.dovy.intellij
 
 import com.intellij.execution.Executor
 import com.intellij.execution.configurations.ConfigurationTypeUtil
+import com.intellij.execution.executors.DefaultDebugExecutor
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.runners.ProgramRunner
 import com.intellij.openapi.actionSystem.IdeActions
@@ -20,6 +21,12 @@ import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensSupport
 import com.intellij.testFramework.PlatformTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
+import com.intellij.xdebugger.XDebuggerManager
+import com.intellij.xdebugger.breakpoints.XBreakpointType
+import dev.dovy.intellij.debug.DovyDebugRunner
+import dev.dovy.intellij.debug.DovyFailureBreakpointType
+import dev.dovy.intellij.debug.launchOf
+import dev.dovy.intellij.debug.str
 import dev.dovy.intellij.profile.DovyProfileExecutor
 import dev.dovy.intellij.profile.DovyProfileRunner
 import dev.dovy.intellij.profile.DovyRecordingEditorProvider
@@ -199,6 +206,49 @@ class DovyPluginTest : BasePlatformTestCase() {
         // Run and Debug keep their runners.
         configuration.command = DovyCommand.RUN
         assertFalse(ProgramRunner.getRunner(DefaultRunExecutor.EXECUTOR_ID, configuration) is DovyProfileRunner)
+    }
+
+    fun testDebugIsOfferedForProgramsAndTests() {
+        val factory = ConfigurationTypeUtil.findConfigurationType(DovyConfigurationType::class.java).factory
+        val configuration = DovyRunConfiguration(project, factory, "shop")
+        for (command in DovyCommand.entries) {
+            configuration.command = command
+            val runner = ProgramRunner.getRunner(DefaultDebugExecutor.EXECUTOR_ID, configuration)
+            assertEquals("$command", command == DovyCommand.RUN || command == DovyCommand.TEST, runner is DovyDebugRunner)
+        }
+    }
+
+    /** The name of a test has spaces: it is one filter to run it, and one name to debug it. */
+    fun testATestIsAskedForByItsWholeName() {
+        val factory = ConfigurationTypeUtil.findConfigurationType(DovyConfigurationType::class.java).factory
+        val configuration = DovyRunConfiguration(project, factory, "shop")
+        configuration.command = DovyCommand.TEST
+        configuration.workingDirectory = FileUtil.getTempDirectory()
+        fun test(arguments: String): String? {
+            configuration.arguments = arguments
+            return launchOf(configuration).str("test")
+        }
+        assertEquals("adds two numbers", test("adds two numbers"))
+        assertEquals(listOf("test", "--format", "teamcity", "adds two numbers"), configuration.commandLine().parametersList.parameters)
+        assertEquals("adds two numbers", test("\"adds two numbers\""))
+        assertEquals("", test(""))
+        assertEquals("", test("--tag slow"))
+        assertEquals(listOf("test", "--format", "teamcity", "--tag", "slow"), configuration.commandLine().parametersList.parameters)
+        // A program has arguments, and no test.
+        configuration.command = DovyCommand.RUN
+        configuration.arguments = "a b"
+        val launch = launchOf(configuration)
+        assertNull(launch.str("test"))
+        assertEquals(2, launch.getAsJsonArray("args").size())
+    }
+
+    /** "Any failure" is there, and on, before anyone opens the Breakpoints window. */
+    fun testTheDebuggerStopsAtFailuresUntilToldNotTo() {
+        val breakpoints = XDebuggerManager.getInstance(project).breakpointManager
+        val any = breakpoints.getDefaultBreakpoints(
+            XBreakpointType.EXTENSION_POINT_NAME.findExtensionOrFail(DovyFailureBreakpointType::class.java),
+        ).single()
+        assertTrue(any.isEnabled)
     }
 
     fun testRecordingsHaveAnEditorOfTheirOwn() {

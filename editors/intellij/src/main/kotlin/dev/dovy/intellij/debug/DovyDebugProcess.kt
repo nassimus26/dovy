@@ -19,6 +19,7 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebuggerUtil
 import com.intellij.xdebugger.XSourcePosition
+import com.intellij.xdebugger.breakpoints.XBreakpoint
 import com.intellij.xdebugger.breakpoints.XBreakpointHandler
 import com.intellij.xdebugger.breakpoints.XBreakpointProperties
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint
@@ -35,11 +36,37 @@ import com.intellij.xdebugger.frame.XValuePlace
 import com.intellij.ui.ColoredTextContainer
 import com.intellij.ui.SimpleTextAttributes
 import dev.dovy.intellij.DovySettings
+import dev.dovy.intellij.run.DovyCommand
 import dev.dovy.intellij.run.DovyRunConfiguration
 import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+/** The stops of `dovy dap` where a program fails. */
+private const val FAILURES = "failures"
+
+/**
+ * What `dovy dap` is asked to launch for [c]: its program, or the tests of
+ * its project, the one named or all of them.
+ */
+fun launchOf(c: DovyRunConfiguration): JsonObject {
+    val dir = c.effectiveWorkingDirectory().toString()
+    val env = c.env.envs.map { (k, v) -> "$k=$v" }
+    val program = c.target.ifEmpty { dir }
+    if (c.command == DovyCommand.TEST) {
+        // An option is for `dovy test`, not for the debugger.
+        val name = c.testArguments().singleOrNull()?.takeIf { !it.startsWith("-") } ?: ""
+        return jsonOf("program" to program, "cwd" to dir, "test" to name, "env" to env, "stopOnEntry" to false)
+    }
+    return jsonOf(
+        "program" to program,
+        "cwd" to dir,
+        "args" to ParametersListUtil.parse(c.arguments),
+        "env" to env,
+        "stopOnEntry" to false,
+    )
+}
 
 /** The end of the name of the file of generated code. */
 private const val GENERATED = ".generated.dovy"
@@ -62,6 +89,10 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
 
     /** Adapter breakpoint id to the IDE's breakpoint. */
     private val byId = ConcurrentHashMap<Int, XLineBreakpoint<XBreakpointProperties<*>>>()
+
+    /** "Any failure" of the Breakpoints window, while it is on. */
+    @Volatile
+    private var failure: XBreakpoint<XBreakpointProperties<*>>? = null
 
     @Volatile
     private var configured = false
@@ -88,11 +119,16 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
 
     override fun getEditorsProvider(): XDebuggerEditorsProvider = DovyEditorsProvider
     override fun doGetProcessHandler(): ProcessHandler = handler
-    override fun getBreakpointHandlers(): Array<XBreakpointHandler<*>> = arrayOf(BreakpointHandler())
+    override fun getBreakpointHandlers(): Array<XBreakpointHandler<*>> = arrayOf(BreakpointHandler(), FailureHandler())
 
     override fun sessionInitialized() {
-        val c = configuration
-        val program = c.target.ifEmpty { c.effectiveWorkingDirectory().toString() }
+        val launch = launchOf(configuration)
+        val program = launch.str("program")
+        val what = when (launch.str("test")) {
+            null -> program
+            "" -> "the tests of $program"
+            else -> "the test `${launch.str("test")}` of $program"
+        }
         val initialize = jsonOf(
             "clientID" to "intellij",
             "clientName" to "IntelliJ Platform",
@@ -104,17 +140,8 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
             "supportsRunInTerminalRequest" to false,
         )
         client.request("initialize", initialize).thenCompose {
-            handler.print("Building and starting $program under the debugger\n", ProcessOutputTypes.SYSTEM)
-            client.request(
-                "launch",
-                jsonOf(
-                    "program" to program,
-                    "cwd" to c.effectiveWorkingDirectory().toString(),
-                    "args" to ParametersListUtil.parse(c.arguments),
-                    "env" to c.env.envs.map { (k, v) -> "$k=$v" },
-                    "stopOnEntry" to false,
-                ),
-            )
+            handler.print("Building and starting $what under the debugger\n", ProcessOutputTypes.SYSTEM)
+            client.request("launch", launch)
         }.exceptionally { e ->
             val message = (e.cause ?: e).message ?: e.toString()
             handler.print("Debugging failed: $message\n", ProcessOutputTypes.STDERR)
@@ -128,7 +155,7 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
         when (event) {
             "initialized" -> {
                 for (path in breakpoints.keys) sendBreakpoints(path)
-                client.request("setExceptionBreakpoints", jsonOf("filters" to emptyList<String>()))
+                sendFailures()
                 client.request("configurationDone")
                 configured = true
             }
@@ -172,7 +199,15 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
                 val context = DovySuspendContext(active, stacks)
                 val hit = body.get("hitBreakpointIds")?.takeIf { it.isJsonArray }?.asJsonArray
                     ?.firstNotNullOfOrNull { byId[it.asInt] }
-                if (body.str("reason") == "breakpoint" && hit != null) {
+                val failed = failure
+                if (body.str("reason") == "exception") {
+                    handler.print("Stopped at a failure: ${body.str("text") ?: "the program failed"}\n", ProcessOutputTypes.STDERR)
+                }
+                if (body.str("reason") == "exception" && failed != null) {
+                    if (!session.breakpointReached(failed, null, context)) {
+                        client.request("continue", jsonOf("threadId" to threadId))
+                    }
+                } else if (body.str("reason") == "breakpoint" && hit != null) {
                     if (!session.breakpointReached(hit, null, context)) {
                         client.request("continue", jsonOf("threadId" to threadId))
                     }
@@ -234,6 +269,24 @@ class DovyDebugProcess(session: XDebugSession, private val configuration: DovyRu
                 if (synchronized(list) { list.remove(breakpoint) } && configured) sendBreakpoints(path)
             }
         }
+    }
+
+    private inner class FailureHandler :
+        XBreakpointHandler<XBreakpoint<XBreakpointProperties<*>>>(DovyFailureBreakpointType::class.java) {
+        override fun registerBreakpoint(breakpoint: XBreakpoint<XBreakpointProperties<*>>) {
+            failure = breakpoint
+            if (configured) sendFailures()
+        }
+
+        override fun unregisterBreakpoint(breakpoint: XBreakpoint<XBreakpointProperties<*>>, temporary: Boolean) {
+            failure = null
+            if (configured) sendFailures()
+        }
+    }
+
+    /** Whether the program stops where it fails. */
+    private fun sendFailures() {
+        client.request("setExceptionBreakpoints", jsonOf("filters" to if (failure == null) emptyList<String>() else listOf(FAILURES)))
     }
 
     private fun threadOf(context: XSuspendContext?): Int =

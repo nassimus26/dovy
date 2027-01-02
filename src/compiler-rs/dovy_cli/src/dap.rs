@@ -142,6 +142,12 @@ enum Asked {
     Plain(Value, Option<String>),
     /// The conditions of the breakpoints that this request set.
     Conditions(Value),
+    /// The stops at failures that this `setExceptionBreakpoints` asked for.
+    Failures(Value),
+    /// What failed, for the event that says the program stopped there.
+    Failed(Value),
+    /// Nothing: the editor's request has this answer.
+    Said(Value, Value),
 }
 
 /// The messages that are more than passed on, in the two directions.
@@ -159,6 +165,10 @@ enum Asked {
 ///   gives it to the breakpoint before the editor hears of it.
 /// - A variable's `evaluateName`, which an editor watches it by, is the
 ///   Dovy expression for it: `lines[0].name`.
+/// - The exceptions an editor can stop at are those of C++, Objective-C and
+///   Swift for lldb-dap. A Dovy program has failures: `dovy_failures` stops
+///   where one is raised, and the stop shows the failure's message and the
+///   function that failed, not the runtime's under it.
 #[derive(Default)]
 struct Desk {
     launched: bool,
@@ -172,7 +182,15 @@ struct Desk {
     /// the `scopes` and `variables` requests not answered yet.
     paths: HashMap<i64, String>,
     open: HashMap<i64, Option<String>>,
+    /// The breakpoints at the runtime's failures, and for each thread that
+    /// stopped at one the message and how many frames on top are not the
+    /// program's.
+    failures: Vec<i64>,
+    failed: HashMap<i64, (String, i64)>,
 }
+
+/// The one kind of exception of a Dovy program.
+const FAILURES: &str = "failures";
 
 impl Desk {
     fn ask(&mut self, what: Asked, command: &str, arguments: Value) -> Value {
@@ -224,6 +242,26 @@ impl Desk {
                     return Some(bare);
                 }
             }
+            "setExceptionBreakpoints" => {
+                let named = |v: &Value| v.as_str().or(v["filterId"].as_str()) == Some(FAILURES);
+                let on = ["filters", "filterOptions"]
+                    .iter()
+                    .any(|k| arguments[k].as_array().is_some_and(|f| f.iter().any(named)));
+                let command = if on { "`dovy_failures on" } else { "`dovy_failures off" };
+                let asked = json!({ "expression": command, "context": "repl" });
+                return Some(self.ask(Asked::Failures(m.clone()), "evaluate", asked));
+            }
+            "exceptionInfo" => {
+                let (text, _) = self.failed.get(&arguments["threadId"].as_i64()?)?.clone();
+                let body = json!({ "exceptionId": "failure", "description": text, "breakMode": "always" });
+                return Some(self.ask(Asked::Said(m.clone(), body), "threads", json!({})));
+            }
+            "stackTrace" => {
+                let (_, skip) = self.failed.get(&arguments["threadId"].as_i64()?)?;
+                let mut lower = m.clone();
+                lower["arguments"]["startFrame"] = json!(arguments["startFrame"].as_i64().unwrap_or(0) + skip);
+                return Some(lower);
+            }
             _ => {}
         }
         None
@@ -232,14 +270,36 @@ impl Desk {
     /// What lldb-dap is asked for after its message `m`, and what the
     /// editor gets.
     fn from_adapter(&mut self, mut m: Value) -> (Vec<Value>, Answer) {
-        if m["type"] == "event" && m["event"] == "stopped" && std::mem::take(&mut self.launched) {
-            return (vec![self.ask(Asked::Aside, "threads", json!({}))], Answer::Same);
+        if m["type"] == "event" && m["event"] == "stopped" {
+            let mut own = Vec::new();
+            if std::mem::take(&mut self.launched) {
+                own.push(self.ask(Asked::Aside, "threads", json!({})));
+            }
+            self.failed.clear();
+            let hit = m["body"]["hitBreakpointIds"].as_array();
+            if hit.is_some_and(|h| h.iter().any(|id| id.as_i64().is_some_and(|id| self.failures.contains(&id)))) {
+                let command = format!("`dovy_failure {}", m["body"]["threadId"]);
+                let asked = json!({ "expression": command, "context": "repl" });
+                own.push(self.ask(Asked::Failed(m), "evaluate", asked));
+                return (own, Answer::Nothing);
+            }
+            return (own, Answer::Same);
         }
         let Some(seq) = m["request_seq"].as_i64().filter(|_| m["type"] == "response") else {
             return (Vec::new(), Answer::Same);
         };
         if let Some(asked) = self.asked.remove(&seq) {
             return self.answered(asked, m);
+        }
+        if m["command"] == "initialize" && m["body"].is_object() {
+            m["body"]["exceptionBreakpointFilters"] = json!([{
+                "filter": FAILURES,
+                "label": "Failures",
+                "description": "Stops where the program fails: fail, require and assert, an index out of range, an \
+                                overflow. A failure that the program catches stops too.",
+                "default": true,
+            }]);
+            return (Vec::new(), Answer::Other(m));
         }
         if let Some(request) = self.conditions.remove(&seq) {
             let of = |v: &Value| v["breakpoints"].as_array().cloned().unwrap_or_default();
@@ -301,6 +361,32 @@ impl Desk {
                     return (vec![again], Answer::Nothing);
                 }
                 (Vec::new(), Answer::Nothing)
+            }
+            Asked::Failures(request) => {
+                let made = told(&m).and_then(|f| f["ids"].as_array().cloned()).unwrap_or_default();
+                self.failures = made.iter().filter_map(Value::as_i64).collect();
+                to(&request, &mut m);
+                m["success"] = json!(true);
+                m["body"] = json!({ "breakpoints": [] });
+                (Vec::new(), Answer::Other(m))
+            }
+            Asked::Failed(mut event) => {
+                if let Some(found) = told(&m).filter(|f| f["text"].is_string()) {
+                    let text = found["text"].as_str().unwrap().to_string();
+                    event["body"]["reason"] = json!("exception");
+                    event["body"]["description"] = json!("Failure");
+                    event["body"]["text"] = json!(text);
+                    if let Some(thread) = event["body"]["threadId"].as_i64() {
+                        self.failed.insert(thread, (text, found["skip"].as_i64().unwrap_or(0)));
+                    }
+                }
+                (Vec::new(), Answer::Other(event))
+            }
+            Asked::Said(request, body) => {
+                to(&request, &mut m);
+                m["success"] = json!(true);
+                m["body"] = body;
+                (Vec::new(), Answer::Other(m))
             }
             Asked::Eval(request) => {
                 let found = told(&m);
@@ -449,7 +535,20 @@ fn prepare_launch(message: &mut Value) -> Result<(), String> {
     let cwd = args["cwd"].as_str().map(PathBuf::from);
     let program = args["program"].as_str().map(PathBuf::from);
     let is_executable = program.as_deref().is_some_and(|p| p.is_file() && p.extension().is_none_or(|e| e != "dovy"));
-    if !is_executable {
+    // `test`: the name of a test of the project that `program` or `cwd` is
+    // in, or "" for all of them.
+    if let Some(test) = args["test"].as_str().map(str::to_string) {
+        let path = match (&program, &cwd) {
+            (Some(p), Some(c)) => c.join(p),
+            (Some(p), None) => p.clone(),
+            (None, c) => c.clone().unwrap_or_else(|| PathBuf::from(".")),
+        };
+        let dir = if path.is_dir() { path.as_path() } else { path.parent().unwrap_or(&path) };
+        let name = Some(test).filter(|t| !t.is_empty());
+        let (exe, root) = crate::test::for_debugger(dir, name).map_err(reason)?;
+        args["program"] = json!(exe.display().to_string());
+        args["cwd"] = json!(root.display().to_string());
+    } else if !is_executable {
         let path = match (&program, &cwd) {
             (Some(p), Some(c)) if p.is_relative() => Some(c.join(p)),
             (Some(p), _) => Some(p.clone()),
@@ -519,10 +618,15 @@ fn build_for_debugging(path: Option<&Path>) -> Result<PathBuf, String> {
         jobs: None,
         member: None,
     };
-    crate::build(&args, true).map(|outputs| outputs[0].clone()).map_err(|f| match f {
+    crate::build(&args, true).map(|outputs| outputs[0].clone()).map_err(reason)
+}
+
+/// Why a program to debug was not built.
+fn reason(f: crate::Failure) -> String {
+    match f {
         crate::Failure::Reported => "the program does not compile; see the errors in the output".to_string(),
         crate::Failure::Message(m) => m,
-    })
+    }
 }
 
 /// `DOVY_LLDB_DAP`, then `lldb-dap` (or its older name `lldb-vscode`) on

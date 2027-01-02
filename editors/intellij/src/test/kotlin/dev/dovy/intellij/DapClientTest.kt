@@ -100,4 +100,58 @@ class DapClientTest {
             dir.deleteRecursively()
         }
     }
+
+    /** A test launched by its name stops where it fails, as `DovyDebugProcess` asks for both. */
+    @Test
+    fun aTestStopsAtItsFailure() {
+        assumeTrue("the dovy binary is built", dovy.canExecute())
+        val dir = Files.createTempDirectory("dovy-dap-test").toFile()
+        File(dir, "dovy.toml").writeText("[package]\nname = \"shop\"\nversion = \"0.1.0\"\n")
+        File(dir, "src").mkdirs()
+        File(dir, "src/main.dovy").writeText(
+            """
+            fun third(items: List<Int>): Int {
+                return items[2]
+            }
+
+            fun main() {
+                print(third([1, 2, 3]))
+            }
+
+            test "takes the third" {
+                assert(third([1, 2]) == 3)
+            }
+            """.trimIndent() + "\n",
+        )
+        val adapter = ProcessBuilder(dovy.path, "dap").directory(dir).start()
+        val events = LinkedBlockingQueue<Pair<String, JsonObject>>()
+        val client = DapClient(adapter.inputStream, adapter.outputStream, { e, b -> events.put(e to b) }).start()
+        fun next(name: String): JsonObject {
+            while (true) {
+                val (e, b) = events.poll(120, TimeUnit.SECONDS) ?: error("no $name event")
+                if (e == name) return b
+            }
+        }
+        try {
+            val can = client.request("initialize", jsonOf("adapterID" to "dovy", "linesStartAt1" to true, "pathFormat" to "path"))
+                .get(30, TimeUnit.SECONDS)
+            assertEquals(listOf("failures"), can.arr("exceptionBreakpointFilters").map { it.str("filter") })
+            client.request("launch", jsonOf("program" to dir.path, "cwd" to dir.path, "test" to "takes the third"))
+            next("initialized")
+            client.request("setExceptionBreakpoints", jsonOf("filters" to listOf("failures"))).get(30, TimeUnit.SECONDS)
+            client.request("configurationDone")
+            val stopped = next("stopped")
+            assertEquals("exception", stopped.str("reason"))
+            assertEquals("index out of range", stopped.str("text"))
+            val thread = stopped.int("threadId")!!
+            val top = client.request("stackTrace", jsonOf("threadId" to thread, "levels" to 20)).get(30, TimeUnit.SECONDS)
+                .arr("stackFrames").first()
+            assertEquals(2, top.int("line"))
+            client.request("disconnect", jsonOf("terminateDebuggee" to true)).exceptionally { null }.get(10, TimeUnit.SECONDS)
+        } finally {
+            client.close()
+            adapter.destroy()
+            dir.deleteRecursively()
+        }
+    }
 }

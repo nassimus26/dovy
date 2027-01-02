@@ -3628,6 +3628,8 @@ struct Debugging {
     input: Option<std::process::ChildStdin>,
     messages: std::sync::mpsc::Receiver<serde_json::Value>,
     seq: i64,
+    /// What the adapter said it can do.
+    can: serde_json::Value,
 }
 
 impl Debugging {
@@ -3766,7 +3768,7 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
                 }
             }
         });
-        let mut s = Debugging { child, input, messages: rx, seq: 0 };
+        let mut s = Debugging { child, input, messages: rx, seq: 0, can: Value::Null };
         s.send(
             "initialize",
             json!({ "clientID": "dovy-test", "adapterID": "dovy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true }),
@@ -3779,6 +3781,7 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
             return None;
         };
         assert_eq!(first["success"], true, "{first}");
+        s.can = first["body"].clone();
         Some(s)
     };
     // The program `name` launched and stopped on `line`.
@@ -3990,6 +3993,81 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
     assert_eq!(by_rust, by_dovy);
     assert_eq!(by_dovy[0], false);
     assert_eq!(by_dovy[1], "the program does not compile; see the errors in the output");
+
+    // The program stops where it fails, and a launch that names a test
+    // debugs that test.
+    for who in ["rust", "dovy"] {
+        let at = base.join(who);
+        write(&at, "failures.dovy", include_str!("debugger/failures.dovy"));
+        write(&at.join("shop"), "dovy.toml", "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n");
+        write(
+            &at.join("shop/src"),
+            "main.dovy",
+            "fun third(items: List<Int>): Int {\n    return items[2]\n}\n\nfun main() {\n    print(third([1, 2, 3]))\n}\n\ntest \"adds\" {\n    assert(1 + 1 == 2)\n}\n\ntest \"takes the third\" {\n    let few = [1, 2]\n    assert(third(few) == 3)\n}\n",
+        );
+    }
+    let failing = |who: &str, launch: Value, filters: Value| -> Vec<String> {
+        let mut s = start(who).unwrap();
+        // The members have no order.
+        let mut seen: Vec<String> = s.can["exceptionBreakpointFilters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|f| f.as_object().unwrap().iter().map(|(k, v)| format!("{k} {v}")))
+            .collect();
+        seen.sort();
+        let seq = s.send("launch", launch);
+        let first = s.wait("initialized", |m| m["event"] == "initialized" || m["request_seq"] == seq);
+        if first["success"] == false {
+            let message = first["message"].as_str().unwrap().replace(&base.join(who).display().to_string(), "");
+            return vec![message];
+        }
+        s.request("setExceptionBreakpoints", json!({ "filters": filters }));
+        s.send("configurationDone", json!({}));
+        loop {
+            let m = s.wait("stop", |m| ["stopped", "output", "terminated"].iter().any(|e| m["event"] == *e));
+            if m["event"] == "terminated" {
+                break;
+            }
+            let body = &m["body"];
+            if m["event"] == "output" {
+                // How a test ended, without its time.
+                let text = body["output"].as_str().unwrap();
+                seen.extend(
+                    text.lines().filter(|l| l.starts_with("test `")).map(|l| l.split(" (").next().unwrap().to_string()),
+                );
+                continue;
+            }
+            let thread = json!({ "threadId": body["threadId"] });
+            let info = s.request("exceptionInfo", thread.clone());
+            let stack = s.request("stackTrace", thread.clone());
+            let top = &stack["stackFrames"][0];
+            let (reason, text) = (&body["reason"], &body["text"]);
+            seen.push(format!("{reason} {text} {} {} {}", info["description"], frame_name(top), top["line"]));
+            s.send("continue", thread);
+        }
+        assert_eq!(s.end(), Some(0), "{who}");
+        seen
+    };
+    for (launch, filters, last) in [
+        (
+            json!({ "program": "failures.dovy" }),
+            json!(["failures"]),
+            "\"exception\" \"stack overflow\" \"stack overflow\" deep 1",
+        ),
+        (json!({ "program": "shop", "test": "takes the third" }), json!(["failures"]), "test `takes the third` failed"),
+        (json!({ "program": "shop/src/main.dovy", "test": "" }), json!([]), "test `takes the third` failed"),
+        (json!({ "program": "shop", "test": "nope" }), json!([]), "no test `nope` to debug in /shop"),
+    ] {
+        let of = |who: &str| {
+            let mut launch = launch.clone();
+            launch["cwd"] = json!(base.join(who).display().to_string());
+            failing(who, launch, filters.clone())
+        };
+        let (by_rust, by_dovy) = (of("rust"), of("dovy"));
+        assert_eq!(by_rust, by_dovy);
+        assert_eq!(by_dovy.last().map(String::as_str), Some(last), "{by_dovy:?}");
+    }
 }
 
 /// `dovyc migrate` (chapter 16) does what `dovy migrate` does: the same

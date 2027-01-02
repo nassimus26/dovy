@@ -102,6 +102,15 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
         return "${command.title} $what"
     }
 
+    /**
+     * The arguments of `dovy test`: options and a filter, or the name of a
+     * test as the gutter gives it, whose spaces do not part it.
+     */
+    fun testArguments(): List<String> {
+        val parts = ParametersListUtil.parse(arguments)
+        return if (parts.size > 1 && parts.none { it.startsWith("-") }) listOf(arguments.trim()) else parts
+    }
+
     /** The directory `dovy` runs in. */
     fun effectiveWorkingDirectory(): Path {
         if (workingDirectory.isNotEmpty()) return Path.of(workingDirectory)
@@ -120,7 +129,7 @@ class DovyRunConfiguration(project: Project, factory: ConfigurationFactory, name
             // The results as TeamCity service messages, for the test tree.
             DovyCommand.TEST -> {
                 args += listOf("--format", "teamcity")
-                args += extra
+                args += testArguments()
             }
             DovyCommand.RUN -> {
                 if (target.isNotEmpty()) args += target
