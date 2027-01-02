@@ -34,7 +34,7 @@
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
 <link rel="stylesheet" href="style.css?v=20261229w">
-<link rel="stylesheet" href="ecosystem.css?v=20270102a">
+<link rel="stylesheet" href="ecosystem.css?v=20270102c">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -448,7 +448,7 @@
   <section class="packages" id="packages">
     <div class="wrap">
       <h2>Packages</h2>
-      <p class="section-lead">Ready-made code for your own programs. Run the <code>dovy add</code> line in your project, and the package is there. Not sure of the name? <code>dovy search</code> finds it by a word, such as <code>dovy search versioning</code>.</p>
+      <p class="section-lead">Ready-made code for your own programs. Run the <code>dovy add</code> line in your project, and the package is there. Those with an <code>import</code> line come with Dovy; the ones that use Python also need that <a href="docs/23-data-science-libraries.html#installing-the-libraries">Python library</a>. Not sure of the name? <code>dovy search</code> finds it by a word, such as <code>dovy search versioning</code>.</p>
       <!-- packages: written by tools/packages_page.py -->
       <h3 class="sub" id="pkgs-databases">Databases</h3>
       <ul class="pkgs">
@@ -478,6 +478,13 @@
           <li id="pkg-hypermedia"><strong>Links in responses</strong><span class="pkg-v">0.5.7</span><p>Adds the next page and related addresses to your API&#x27;s answers.</p><code>dovy add hypermedia</code><a href="docs/10-web-services.html#links-in-responses">Guide</a></li>
           <li id="pkg-keystore_java"><strong>Java key stores</strong><span class="pkg-v">0.5.7</span><p>Opens the certificates and keys of a Java application.</p><code>dovy add keystore_java</code><a href="https://github.com/nassimus26/dovy/tree/main/packages/keystore-java">Source</a></li>
       </ul>
+      <h3 class="sub" id="pkgs-images-sound-and-notebooks">Images, sound and notebooks</h3>
+      <ul class="pkgs">
+          <li id="pkg-image"><strong>Images</strong><span class="pkg-v">With Dovy</span><p>Reads PNG and JPEG, resizes, and writes PNG.</p><code>import dovy.image</code><a href="https://github.com/nassimus26/dovy/tree/main/src/std/image">Source</a></li>
+          <li id="pkg-audio"><strong>Sound</strong><span class="pkg-v">With Dovy</span><p>Reads and writes WAV and FLAC, and makes the spectrograms speech models take.</p><code>import dovy.audio</code><a href="https://github.com/nassimus26/dovy/tree/main/src/std/audio">Source</a></li>
+          <li id="pkg-video"><strong>Video</strong><span class="pkg-v">With Dovy</span><p>Reads and writes a video&#x27;s frames and sound, with the ffmpeg program.</p><code>import dovy.video</code><a href="https://github.com/nassimus26/dovy/tree/main/src/std/video">Source</a></li>
+          <li id="pkg-jupyter"><strong>Notebooks</strong><span class="pkg-v">With Dovy</span><p>Runs Dovy in Jupyter, with charts and tables under each cell.</p><code>import dovy.jupyter</code><a href="tutorials/17-notebooks.html">Guide</a></li>
+      </ul>
       <h3 class="sub" id="pkgs-messages-and-background-jobs">Messages and background jobs</h3>
       <ul class="pkgs">
           <li id="pkg-dovyflow"><strong>Dovy-Flow</strong><span class="pkg-v">0.5.7</span><p>Runs work later, with retries and schedules, even after a crash.</p><code>dovy add dovyflow</code><a href="dovy-flow/getting-started.html">Guide</a></li>
@@ -492,9 +499,24 @@
       </ul>
       <h3 class="sub" id="pkgs-machine-learning">Machine learning</h3>
       <ul class="pkgs">
+          <li id="pkg-ml"><strong>Neural networks</strong><span class="pkg-v">With Dovy</span><p>Builds and trains neural networks: layers, attention, losses and optimizers, with PyTorch&#x27;s names.</p><code>import dovy.ml</code><a href="dovy-ai/layers-and-models.html">Guide</a></li>
+          <li id="pkg-tensor"><strong>Tensors</strong><span class="pkg-v">With Dovy</span><p>Computes on arrays of any shape.</p><code>import dovy.tensor</code><a href="dovy-ai/tensors.html">Guide</a></li>
+          <li id="pkg-learn"><strong>Classical machine learning</strong><span class="pkg-v">With Dovy</span><p>scikit-learn&#x27;s models written in Dovy, with no Python: regression, trees, random forests, k-means and pipelines.</p><code>import dovy.learn</code><a href="dovy-ai/classical-machine-learning.html">Guide</a></li>
+          <li id="pkg-gpu"><strong>GPU computing</strong><span class="pkg-v">With Dovy</span><p>Runs your own code on the graphics card: Apple&#x27;s today. It compiles for NVIDIA, not yet run there.</p><code>import dovy.gpu</code><a href="dovy-ai/gpu.html">Guide</a></li>
           <li id="pkg-onnxruntime"><strong>ONNX Runtime</strong><span class="pkg-v">0.5.7</span><p>Runs a trained model from any framework.</p><code>dovy add onnxruntime</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
           <li id="pkg-xgboost"><strong>XGBoost</strong><span class="pkg-v">0.5.7</span><p>Trains and runs XGBoost models, without Python.</p><code>dovy add xgboost</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
           <li id="pkg-lightgbm"><strong>LightGBM</strong><span class="pkg-v">0.5.7</span><p>Trains and runs LightGBM models, without Python.</p><code>dovy add lightgbm</code><a href="docs/23-data-science-libraries.html#serving-models-with-no-python">Guide</a></li>
+      </ul>
+      <h3 class="sub" id="pkgs-python-s-data-libraries-typed">Python&#x27;s data libraries, typed</h3>
+      <ul class="pkgs">
+          <li id="pkg-interop.python.sklearn"><strong>scikit-learn</strong><span class="pkg-v">Uses Python</span><p>Calls scikit-learn itself, for the models Dovy&#x27;s own version does not have.</p><code>import dovy.interop.python.sklearn</code><a href="docs/23-data-science-libraries.html#scikit-learn">Guide</a></li>
+          <li id="pkg-interop.python.numpy"><strong>NumPy</strong><span class="pkg-v">Uses Python</span><p>Shares arrays with NumPy, without a copy.</p><code>import dovy.interop.python.numpy</code><a href="docs/15-interoperability.html#typed-numpy">Guide</a></li>
+          <li id="pkg-interop.python.pandas"><strong>pandas</strong><span class="pkg-v">Uses Python</span><p>Filters, groups and joins tables, from CSV, Parquet and JSON files.</p><code>import dovy.interop.python.pandas</code><a href="docs/23-data-science-libraries.html#dataframes">Guide</a></li>
+          <li id="pkg-interop.python.polars"><strong>Polars</strong><span class="pkg-v">Uses Python</span><p>Queries large tables, read from disk only as needed.</p><code>import dovy.interop.python.polars</code><a href="docs/23-data-science-libraries.html#dataframes">Guide</a></li>
+          <li id="pkg-interop.python.scipy"><strong>SciPy</strong><span class="pkg-v">Uses Python</span><p>Optimization, statistics, signals and integrals.</p><code>import dovy.interop.python.scipy</code><a href="docs/23-data-science-libraries.html#scipy">Guide</a></li>
+          <li id="pkg-interop.python.matplotlib"><strong>matplotlib</strong><span class="pkg-v">Uses Python</span><p>Draws charts, saved as images or shown in a notebook.</p><code>import dovy.interop.python.matplotlib</code><a href="docs/23-data-science-libraries.html#plotting">Guide</a></li>
+          <li id="pkg-interop.python.huggingface"><strong>Hugging Face</strong><span class="pkg-v">Uses Python</span><p>Splits text into tokens, and downloads models from the Hub.</p><code>import dovy.interop.python.huggingface</code><a href="docs/23-data-science-libraries.html#hugging-face">Guide</a></li>
+          <li id="pkg-interop.python.opencv"><strong>OpenCV</strong><span class="pkg-v">Uses Python</span><p>Reads, changes and analyses images and video.</p><code>import dovy.interop.python.opencv</code><a href="docs/23-data-science-libraries.html#images-and-video">Guide</a></li>
       </ul>
       <h3 class="sub" id="pkgs-interfaces-and-3d">Interfaces and 3D</h3>
       <ul class="pkgs">

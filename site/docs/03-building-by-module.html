@@ -154,6 +154,7 @@
 <tr><td><code>kafka</code></td><td><code>src/packages/kafka*</code></td><td>The Kafka client</td><td><code>dovy</code></td></tr>
 <tr><td><code>keystores</code></td><td><code>src/packages/keystore-*</code></td><td>Key stores (Java key stores)</td><td><code>dovy</code></td></tr>
 <tr><td><code>ml-native</code></td><td><code>src/packages/xgboost</code>, <code>src/packages/lightgbm</code>, <code>src/packages/onnxruntime</code></td><td>XGBoost, LightGBM and ONNX Runtime through their C APIs, and <code>ml</code> layers exported to ONNX: models run with no Python</td><td><code>dovy</code></td></tr>
+<tr><td><code>charts</code></td><td><code>src/packages/plotly</code></td><td>Interactive charts drawn by plotly.js, with no Python (<a href="23-data-science-libraries.html#interactive-charts">guide</a>)</td><td><code>dovy</code></td></tr>
 </table></div>
 <p><code>core</code> is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's <a href="https://github.com/nassimus26/dovy/blob/main/dovy.toml"><code>dovy.toml</code></a> as a <a href="../spec/12-modules-and-packages.html">workspace</a> with one group per module.</p>
 <p>The <code>dovy</code> tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as <code>products/ui/</code> before Phase 5, is a module with no packages, and building it does nothing.</p>

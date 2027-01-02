@@ -140,6 +140,8 @@ On macOS, a binary downloaded with a browser is quarantined until it is allowed:
 
 ## VS Code
 
+[What the plugins do, in screenshots](https://dovy.cc/ide-plugins.html).
+
 Search for `dovy` in the Extensions view and install the extension of `nmoualek`, or from a terminal:
 
 ```sh
