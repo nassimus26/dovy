@@ -338,6 +338,32 @@ impl Analysis {
         own.or(if all.len() == 1 { all.first() } else { None }).map(|i| Target::Func(FuncId(*i as u32)))
     }
 
+    /// The function or the constant that `t` names in an import, as `mean`
+    /// in `import shapes.{mean}` and `import shapes.mean`: one that a file
+    /// of that package declares.
+    pub(super) fn imported_function(&self, t: &SyntaxToken) -> Option<Target> {
+        let import = t.parent_ancestors().find(|n| n.kind() == IMPORT)?;
+        let path = child(&import, PATH)?;
+        let mut parts: Vec<String> =
+            path.descendants().filter(|n| n.kind() == NAME_REF).map(|n| n.text().to_string()).collect();
+        if child(&import, IMPORT_NAMES).is_none_or(|n| !n.text_range().contains_range(t.text_range())) {
+            let last = path.descendants().filter(|n| n.kind() == NAME_REF).last()?;
+            if last.text_range() != t.text_range() {
+                return None;
+            }
+            parts.pop();
+        }
+        let package = parts.last()?;
+        let inside = |p: &std::path::Path| p.parent().is_some_and(|d| d.ends_with(package));
+        let at = self.hir.funcs.iter().position(|f| {
+            f.kind == FuncKind::Free
+                && short(&f.name) == t.text()
+                && self.files.get(f.span.file).is_some_and(|x| x.user && x.path.as_deref().is_some_and(inside))
+                && self.text(f.span.file, f.span.range) == t.text()
+        })?;
+        Some(Target::Func(FuncId(at as u32)))
+    }
+
     fn variant_in(&self, scope: &Scope, ty: &str, name: &str) -> Option<Target> {
         let Target::Adt(adt) = type_named(self, scope.types, scope.file, short(ty))? else { return None };
         let i = self.hir.adt(adt).variants.iter().position(|v| v.name == name)?;

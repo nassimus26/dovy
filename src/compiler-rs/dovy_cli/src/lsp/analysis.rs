@@ -469,6 +469,9 @@ impl Analysis {
                 if tested && named.is_none() {
                     named = self.function(fi, t.text());
                 }
+                if named.is_none() {
+                    named = self.imported_function(&t);
+                }
                 if let Some(target) = named {
                     extra.push(Occ { file: fi, range: r, target, def: false });
                 }
