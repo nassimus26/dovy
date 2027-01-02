@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy in your editor: VS Code, Android Studio and IntelliJ IDEA</title>
+<meta name="description" content="What the Dovy plugins do in VS Code, Android Studio and IntelliJ IDEA, in real screenshots: errors as you type and their fixes, completion, tests, the debugger, interface previews and choosing a Dovy version.">
+<meta property="og:title" content="Dovy in your editor: VS Code, Android Studio and IntelliJ IDEA">
+<meta property="og:description" content="What the Dovy plugins do in VS Code, Android Studio and IntelliJ IDEA, in real screenshots: errors as you type and their fixes, completion, tests, the debugger, interface previews and choosing a Dovy version.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/ide-plugins.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<link rel="canonical" href="https://dovy.cc/ide-plugins.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "name": "Dovy in your editor: VS Code, Android Studio and IntelliJ IDEA",
+      "description": "What the Dovy plugins do in VS Code, Android Studio and IntelliJ IDEA, in real screenshots: errors as you type and their fixes, completion, tests, the debugger, interface previews and choosing a Dovy version.",
+      "url": "https://dovy.cc/ide-plugins.html",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Dovy",
+        "url": "https://dovy.cc/"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Dovy",
+          "item": "https://dovy.cc/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Editor plugins",
+          "item": "https://dovy.cc/ide-plugins.html"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261229w">
+<link rel="stylesheet" href="ecosystem.css?v=20270102a">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<style>
+  .ide-head { max-width: 820px; }
+  .ide-jump { display: flex; flex-wrap: wrap; gap: 10px; margin: 22px 0 6px; }
+  .ide-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr); gap: 32px; align-items: center; padding: 30px 0; border-top: 1px solid var(--line); }
+  .ide-row h3 { margin: 0 0 .4em; }
+  .ide-row p { margin: 0; color: var(--ink-2); }
+  .ide-row figure { margin: 0; }
+  .ide-row img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); }
+  .ide-row.narrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); }
+  .ide-next { display: inline-block; margin-bottom: 8px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: .84rem; color: var(--ink-2); }
+  @media (max-width: 860px) { .ide-row, .ide-row.narrow { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-broker.html" class="p-stream p-name">Broker</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
+      <a href="dovy-flow.html" class="p-flow p-name">Flow</a>
+      <a href="docs/index.html">Documentation</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section>
+    <div class="wrap">
+      <div class="ide-head">
+        <span class="kicker">Editor plugins</span>
+        <h1 class="as-h2">Dovy in your editor</h1>
+        <p class="section-lead">One plugin for VS Code, one for Android Studio and IntelliJ IDEA. Both are free. These are real screenshots of Dovy 0.5.7; click one to see it larger.</p>
+      </div>
+      <div class="ide-jump">
+        <a class="btn primary" href="https://marketplace.visualstudio.com/items?itemName=nmoualek.dovy">Install in VS Code</a>
+        <a class="btn" href="docs/24-tools-and-plugins.html#android-studio-and-intellij-idea">Install in Android Studio or IntelliJ IDEA</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="vs-code">
+    <div class="wrap">
+      <h2>VS Code</h2>
+      <p class="section-lead">Install the extension and open a Dovy file. It uses the <code>dovy</code> command of your computer, or a version you choose to download.</p>
+      <div class="ide-row">
+        <div><h3>Types where you need them</h3><p>The editor shows the types you did not write and the name of each argument, in grey. They are not in your file.</p></div>
+        <figure><a href="img/ide/vscode-editor.webp"><img src="img/ide/vscode-editor.webp" width="1600" height="1000" loading="lazy" alt="VS Code with a Dovy file: the types and argument names appear in grey beside the code, and a run button stands beside each test"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Errors as you type</h3><p>Dovy checks the code while you write it. Here it found two mistakes before the program ran: a list that is never null, and a quantity of 300 where the type allows 1 to 100.</p></div>
+        <figure><a href="img/ide/vscode-errors.webp"><img src="img/ide/vscode-errors.webp" width="1600" height="1000" loading="lazy" alt="VS Code's Problems panel with two Dovy errors: a List is never null, and 300 is never a Quantity"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Fixes in one click</h3><p>Many errors come with their correction. A <code>match</code> that forgets a case gets the missing one.</p></div>
+        <figure><a href="img/ide/vscode-quick-fix.webp"><img src="img/ide/vscode-quick-fix.webp" width="1600" height="1000" loading="lazy" alt="A quick fix menu on a match expression, with the choice Add the missing arms"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Completion</h3><p>Type a dot, and see what the value can do, with each function's parameters.</p></div>
+        <figure><a href="img/ide/vscode-completion.webp"><img src="img/ide/vscode-completion.webp" width="1600" height="1000" loading="lazy" alt="The completion list after order and a dot: add, addAll, all, any and more"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Tests beside the code</h3><p>Each test has its run button. A failed one shows its message on the line that holds it.</p></div>
+        <figure><a href="img/ide/vscode-tests.webp"><img src="img/ide/vscode-tests.webp" width="1600" height="1000" loading="lazy" alt="The Testing view and three tests in the file: two passed, one failed with its message beside it"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Debugger</h3><p>Stop on a line, read the variables, and move step by step. No settings file to write.</p></div>
+        <figure><a href="img/ide/vscode-debug.webp"><img src="img/ide/vscode-debug.webp" width="1600" height="588" loading="lazy" alt="The debugger stopped on a line, with the values of sum, delivery and the fields of item"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Interface previews</h3><p>See your Dovy-UI screens beside their code, light and dark, drawn again each time you save.</p></div>
+        <figure><a href="img/ide/vscode-previews.webp"><img src="img/ide/vscode-previews.webp" width="1600" height="915" loading="lazy" alt="A Dovy-UI component and its two previews beside it, one dark and one light"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Choose the Dovy version</h3><p>Pick a version from the status bar. The extension downloads it, and says which ones fit your project.</p></div>
+        <figure><a href="img/ide/vscode-toolchain.webp"><img src="img/ide/vscode-toolchain.webp" width="1600" height="588" loading="lazy" alt="The list of Dovy versions to download, each with its date, its size and whether it fits the project"></a></figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="android-studio">
+    <div class="wrap">
+      <h2>Android Studio and IntelliJ IDEA</h2>
+      <p class="section-lead">The same plugin works in both, from version 2026.1. The screenshots are from Android Studio.</p>
+      <div class="ide-row">
+        <div><h3>The fix, before you accept it</h3><p>The menu of corrections shows the code it will write. Errors, completion, renaming and formatting work as in VS Code.</p></div>
+        <figure><a href="img/ide/studio-fix.webp"><img src="img/ide/studio-fix.webp" width="1600" height="1000" loading="lazy" alt="Android Studio's correction menu on a match expression, with the line that Add the missing arms will write"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>What the compiler knows</h3><p>Hover a name for its type and its documentation. Dovy adds what it worked out: here, the list holds exactly two items.</p></div>
+        <figure><a href="img/ide/studio-hover.webp"><img src="img/ide/studio-hover.webp" width="1600" height="1000" loading="lazy" alt="The documentation popup of order: a List of Item, and Known here: order.count == 2"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Tests in a tree</h3><p>Run a whole project's tests, read what was expected and what came, and click to reach the line.</p></div>
+        <figure><a href="img/ide/studio-tests.webp"><img src="img/ide/studio-tests.webp" width="1600" height="1000" loading="lazy" alt="Android Studio's test results: one test failed and two passed, with the values on the left and right of the comparison"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Debugger</h3><p>Breakpoints, the variables with their types, and the calls that led there, in the windows you already know.</p></div>
+        <figure><a href="img/ide/studio-debug.webp"><img src="img/ide/studio-debug.webp" width="1600" height="1000" loading="lazy" alt="Android Studio's debugger stopped in the function total, with the variables delivery, sum and item"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Interface previews</h3><p>The Dovy Previews window draws your Dovy-UI screens beside their code, again on each save.</p></div>
+        <figure><a href="img/ide/studio-previews.webp"><img src="img/ide/studio-previews.webp" width="1600" height="1000" loading="lazy" alt="A Dovy-UI component in Android Studio with its previews in the window beside it"></a></figure>
+      </div>
+      <div class="ide-row">
+        <div><h3>Download a Dovy version</h3><p>For one project or for all of them. Versions that do not fit the project are marked.</p></div>
+        <figure><a href="img/ide/studio-download.webp"><img src="img/ide/studio-download.webp" width="1600" height="573" loading="lazy" alt="The window that lists Dovy versions, with their dates, their sizes and whether they fit the project"></a></figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="next">
+    <div class="wrap">
+      <h2>Next</h2>
+      <div class="ide-row narrow">
+        <div><span class="ide-next">Coming with Dovy 0.5.8</span><h3>Run with Profiling</h3><p>See where your program spends its time, as a graph and as a list of functions. Click a function to go to its code. In VS Code, Android Studio and IntelliJ IDEA, for programs run on macOS and Linux; not on Windows yet.</p></div>
+        <figure><a href="img/ide/studio-profiling.webp"><img src="img/ide/studio-profiling.webp" width="870" height="836" loading="lazy" alt="A profile in Android Studio: a graph of the time each function took, the call tree, and the source of the chosen function"></a></figure>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Also in both</h2>
+      <ul class="caps caps-dev">
+        <li class="done"><strong>Move around the code</strong><span>Go to a definition, find every use, rename everywhere.</span></li>
+        <li class="done"><strong>Formatting</strong><span>The one Dovy style, as <code>dovy fmt</code> writes it.</span></li>
+        <li class="done"><strong>Dovy UI Inspector</strong><span>The elements of a running window, with their sizes and their state. Choose one to highlight it in the window.</span></li>
+        <li class="done"><strong>The original source</strong><span>For code that <code>dovy migrate</code> wrote, the lines it came from.</span></li>
+      </ul>
+      <p><a href="docs/24-tools-and-plugins.html">Every way to install, and the details of each plugin</a></p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20270102a" defer></script>
+</body>
+</html>
