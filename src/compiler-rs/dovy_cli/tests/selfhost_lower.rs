@@ -466,7 +466,7 @@ fn the_dovy_compiler_lowers_programs_with_what_they_import() {
 /// model of Dovy-DB over two others, and the compiler written in Dovy
 /// itself. Every other project of the repository joins them with
 /// `DOVY_SELFHOST_ALL=1`.
-const PROJECTS: [&str; 3] = ["src/packages/kafka", "products/db/sql", "compiler"];
+const PROJECTS: [&str; 3] = ["src/packages/kafka", "products/db/sql", "src/compiler"];
 
 /// The rest of the repository's projects that build.
 const MORE_PROJECTS: [&str; 22] = [
@@ -510,6 +510,7 @@ fn the_dovy_compiler_lowers_the_projects_of_the_repository() {
     let mut total = 0;
     let mut differences = Vec::new();
     for (i, project) in PROJECTS.iter().chain(MORE_PROJECTS.iter().filter(|_| all)).enumerate() {
+        assert!(root().join(project).join("dovy.toml").is_file(), "no project at {project}");
         let want = dovy().arg("mir-text").arg(project).output().expect("runs dovy");
         if !want.status.success() {
             // A project this compiler rejects on this platform has no MIR.
