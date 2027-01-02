@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The distributions behind p-values: normal, chi-squared and F.
+
+// The share of the normal distribution below `x`.
+internal fun normalBelow(x: f64): f64 = 0.5 * (-x / 1.4142135623730951).erfc()
+
+// The value the normal distribution is below with probability `p`.
+internal fun normalQuantile(p: f64): f64 {
+    if p <= 0.0 {
+        return -1.0 / 0.0
+    }
+    if p >= 1.0 {
+        return 1.0 / 0.0
+    }
+    // A rough start (Abramowitz and Stegun 26.2.23), then Halley's steps.
+    let tail = smaller(p, 1.0 - p)
+    let t = (-2.0 * tail.log()).sqrt()
+    var x = t - (2.515517 + t * (0.802853 + t * 0.010328)) / (1.0 + t * (1.432788 + t * (0.189269 + t * 0.001308)))
+    for _ in 0..<4 {
+        // For the upper tail, so that small ones keep their digits.
+        let off = 0.5 * (x / 1.4142135623730951).erfc() - tail
+        let u = off * 2.5066282746310002 * (x * x / 2.0).exp()
+        x += u / (1.0 - x * u / 2.0)
+    }
+    return if p < 0.5 { -x } else { x }
+}
+
+// The share of a chi-squared distribution of `k` degrees of freedom above
+// `x`.
+internal fun chi2Above(x: f64, k: f64): f64 {
+    if x <= 0.0 {
+        return 1.0
+    }
+    return gammaAbove(k / 2.0, x / 2.0)
+}
+
+// The regularised upper incomplete gamma function.
+internal fun gammaAbove(a: f64, x: f64): f64 {
+    let front = (a * x.log() - x - a.lnGamma()).exp()
+    if x < a + 1.0 {
+        var term = 1.0 / a
+        var sum = term
+        var n = a
+        for _ in 0..<1000 {
+            n += 1.0
+            term *= x / n
+            sum += term
+            if term.abs() < sum.abs() * 1e-17 {
+                break
+            }
+        }
+        return 1.0 - sum * front
+    }
+    var b = x + 1.0 - a
+    var c = 1e300
+    var d = 1.0 / b
+    var h = d
+    for i in 1..<1000 {
+        let n = -f64(i) * (f64(i) - a)
+        b += 2.0
+        d = 1.0 / nonzero(n * d + b)
+        c = nonzero(b + n / c)
+        h *= d * c
+        if (d * c - 1.0).abs() < 1e-16 {
+            break
+        }
+    }
+    return front * h
+}
+
+internal fun nonzero(x: f64): f64 = if x.abs() < 1e-300 { 1e-300 } else { x }
+
+// The regularised incomplete beta function.
+internal fun betaBelow(a: f64, b: f64, x: f64): f64 {
+    if x <= 0.0 {
+        return 0.0
+    }
+    if x >= 1.0 {
+        return 1.0
+    }
+    if x > (a + 1.0) / (a + b + 2.0) {
+        return 1.0 - betaBelow(b, a, 1.0 - x)
+    }
+    let front = ((a + b).lnGamma() - a.lnGamma() - b.lnGamma() + a * x.log() + b * (-x).log1p()).exp()
+    var c = 1.0
+    var d = 1.0 / nonzero(1.0 - (a + b) * x / (a + 1.0))
+    var h = d
+    for i in 1..<1000 {
+        let m = f64(i)
+        let even = m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
+        d = 1.0 / nonzero(1.0 + even * d)
+        c = nonzero(1.0 + even / c)
+        h *= d * c
+        let odd = -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
+        d = 1.0 / nonzero(1.0 + odd * d)
+        c = nonzero(1.0 + odd / c)
+        h *= d * c
+        if (d * c - 1.0).abs() < 1e-16 {
+            break
+        }
+    }
+    return front * h / a
+}
+
+// The share of an F distribution above `f`.
+internal fun fAbove(f: f64, top: f64, bottom: f64): f64 {
+    if f.isNaN {
+        return f
+    }
+    if f <= 0.0 {
+        return 1.0
+    }
+    if f == 1.0 / 0.0 {
+        return 0.0
+    }
+    return betaBelow(bottom / 2.0, top / 2.0, bottom / (bottom + top * f))
+}
+
+// The slope of the logarithm of the gamma function.
+internal fun digamma(x: f64): f64 {
+    var z = x
+    var s = 0.0
+    while z < 10.0 {
+        s -= 1.0 / z
+        z += 1.0
+    }
+    let i = 1.0 / (z * z)
+    return s + z.log() - 0.5 / z - i * (1.0 / 12.0 - i * (1.0 / 120.0 - i * (1.0 / 252.0 - i * (1.0 / 240.0 - i * (1.0 / 132.0)))))
+}
