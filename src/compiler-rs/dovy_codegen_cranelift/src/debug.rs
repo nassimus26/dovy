@@ -235,12 +235,31 @@ fn add_relocation(
         .map_err(|e| Error(format!("relocating debug information: {e}")))
 }
 
-/// Per variable of `func`: the first line of the function's file, after
-/// the function's own, that writes it. None for a parameter, and where no
-/// such line is known.
-fn declared_lines(func: &Function) -> Vec<Option<u32>> {
+/// The file that the code of `func` is in, and the line it starts after:
+/// the function's own, but for code that an annotation made, which the
+/// debugger shows in the generated file.
+fn code_file(func: &Function) -> (u32, u32) {
+    // Per file: how many statements, and the first line.
+    let mut lines: BTreeMap<u32, (usize, u32)> = BTreeMap::new();
+    for s in func.blocks.iter().flat_map(|b| &b.stmts).filter(|s| s.loc.line != 0) {
+        let (n, first) = lines.entry(s.loc.file).or_insert((0, s.loc.line));
+        (*n, *first) = (*n + 1, s.loc.line.min(*first));
+    }
+    let own = func.loc.file;
+    let Some((&file, &(_, first))) = lines.iter().max_by_key(|(f, (n, _))| (*n, **f == own)) else {
+        return (own, func.loc.line);
+    };
+    (file, if file == own && func.loc.line <= first { func.loc.line } else { first - 1 })
+}
+
+/// Per variable of `func`: the first line of its `file`, after `start`,
+/// that writes it. None for a parameter, and where no such line is known.
+fn declared_lines(func: &Function, file: u32, start: u32) -> Vec<Option<u32>> {
     let mut first: HashMap<LocalId, Option<u32>> =
         func.vars.iter().filter(|v| !v.param && !v.by_ref).map(|v| (v.local, None)).collect();
+    // Those emptied on the first line of generated code, which has no line
+    // for the function itself: another line gives them their value.
+    let mut emptied: Vec<LocalId> = Vec::new();
     for s in func.blocks.iter().flat_map(|b| &b.stmts) {
         // A call may also fill in a variable through its address.
         let address = |o: &Operand| if let Operand::Addr(p) = o { Some(*p) } else { None };
@@ -252,25 +271,31 @@ fn declared_lines(func: &Function) -> Vec<Option<u32>> {
         // Code of another file, as a quote's, has lines of its own: the
         // variable then shows everywhere. Where the function starts, its
         // variables are only emptied.
-        let at = if s.loc.file == func.loc.file { s.loc.line } else { 0 };
-        if s.loc.line == 0 || at != 0 && at <= func.loc.line {
+        let at = if s.loc.file == file { s.loc.line } else { 0 };
+        let on_entry = s.loc.file == func.loc.file && s.loc.line == func.loc.line;
+        if s.loc.line == 0 || on_entry || at != 0 && at <= start {
             continue;
         }
         for place in written {
             if let Base::Local(l) = place.base
                 && let Some(line) = first.get_mut(&l)
             {
+                if at == start + 1 && start != func.loc.line {
+                    emptied.push(l);
+                    continue;
+                }
                 *line = Some(line.map_or(at, |l| l.min(at)));
             }
         }
     }
-    func.vars.iter().map(|v| first.get(&v.local).copied().flatten().filter(|l| *l > 0)).collect()
+    let line = |l: LocalId| first.get(&l).copied().flatten().or(emptied.contains(&l).then_some(start + 1));
+    func.vars.iter().map(|v| line(v.local).filter(|l| *l > 0)).collect()
 }
 
 /// The code of `func` where a variable declared on `line` has its value:
 /// that of the lines after it, or from that line on when it is the last.
-fn visible(func: &Function, c: &Compiled, line: u32, symbol: usize) -> Vec<Range> {
-    let here = |l: &Loc| l.file == func.loc.file;
+fn visible(file: u32, c: &Compiled, line: u32, symbol: usize) -> Vec<Range> {
+    let here = |l: &Loc| l.file == file;
     let last = !c.rows.iter().any(|(_, l)| here(l) && l.line > line);
     let shows = |l: &Loc| !here(l) || l.line > line || last && l.line == line;
     let mut ranges: Vec<(u32, u32)> = Vec::new();
@@ -395,11 +420,12 @@ impl<'p> Dwarf<'p> {
         // A variable shows from the line after its declaration on: before
         // that its place in the frame holds whatever was there. Each
         // declaring line has a block, inside the one of the line before.
-        let declared = declared_lines(func);
+        let (file, start) = code_file(func);
+        let declared = declared_lines(func, file, start);
         let mut blocks: BTreeMap<u32, UnitEntryId> = declared.iter().flatten().map(|l| (*l, sp)).collect();
         let mut parent = sp;
         for (line, block) in &mut blocks {
-            let ranges = visible(func, c, *line, index);
+            let ranges = visible(file, c, *line, index);
             if !ranges.is_empty() {
                 let list = self.unit.unit.ranges.add(RangeList(ranges));
                 parent = self.unit.unit.add(parent, DW_TAG_lexical_block);

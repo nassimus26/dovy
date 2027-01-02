@@ -305,7 +305,7 @@ fn shows_lists_and_objects_and_no_variable_too_early() {
         json!({ "source": { "path": source.display().to_string() }, "breakpoints": breakpoints })
     };
     s.request("setBreakpoints", at(&[8, 11]));
-    s.request("configurationDone", json!({}));
+    s.send("configurationDone", json!({}));
     let (_, first) = stop(&mut s);
     let tea = "Line(name = \"tea\", price = 4.5, count = 2)";
     let bread = "Line(name = \"bread\", price = 3.25, count = 1)";
@@ -316,7 +316,7 @@ fn shows_lists_and_objects_and_no_variable_too_early() {
     assert_eq!(shown(&first, "after"), None, "{first:?}");
 
     s.request("setBreakpoints", at(&[11]));
-    s.request("continue", json!({ "threadId": 1 }));
+    s.send("continue", json!({ "threadId": 1 }));
     let (_, last) = stop(&mut s);
     assert_eq!(shown(&last, "after"), Some("13.25"), "{last:?}");
 
@@ -347,10 +347,10 @@ fn shows_every_collection_and_evaluates_expressions() {
             { "line": line("print(\"$sum") },
         ] }),
     );
-    s.request("configurationDone", json!({}));
+    s.send("configurationDone", json!({}));
     let (_, vars) = stop(&mut s);
     assert_eq!(shown(&vars, "line"), Some("Line(name = \"bread\", price = 3.25, count = 1)"), "{vars:?}");
-    s.request("continue", json!({ "threadId": 1 }));
+    s.send("continue", json!({ "threadId": 1 }));
     let (frame, vars) = stop(&mut s);
 
     let numbers = "3 elements [3, 1, 2]";
@@ -618,7 +618,9 @@ fn steps_through_the_code_of_a_builder() {
     let scopes = s.request("scopes", json!({ "frameId": stack["stackFrames"][0]["id"] }));
     let reference = scopes["scopes"][0]["variablesReference"].clone();
     let vars = s.request("variables", json!({ "variablesReference": reference }));
-    assert!(vars["variables"].as_array().unwrap().iter().any(|v| v["name"] == "__v_id"), "{vars}");
+    let names: Vec<&str> = vars["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+    // And no variable of a later line: none has a value yet.
+    assert_eq!(names.iter().filter(|n| n.starts_with("__v_")).collect::<Vec<_>>(), [&"__v_id"], "{vars}");
 
     // Out of it: the caller, in the program's file.
     s.send("stepOut", json!({ "threadId": thread }));
