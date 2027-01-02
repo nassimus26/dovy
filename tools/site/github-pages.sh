@@ -54,7 +54,7 @@ cat > "$out/index.html" <<'EOF'
 <meta charset="utf-8">
 <title>Dovy programming language: documentation</title>
 <link rel="canonical" href="https://dovy.cc/">
-<meta name="description" content="Dovy: write it like Python or Kotlin, run it like Rust, ship it as one file. The documentation, the specification and the tutorials.">
+<meta name="description" content="Dovy: write it like Python or Kotlin, run it faster than C, ship it as one file. The documentation, the specification and the tutorials.">
 <meta http-equiv="refresh" content="0; url=https://dovy.cc/">
 </head>
 <body>
