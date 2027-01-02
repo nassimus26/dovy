@@ -61,7 +61,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20270101blood">
+<link rel="stylesheet" href="style.css?v=20270102ui">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -116,7 +116,7 @@
         <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, and no borrow checker to fight.</p>
         <p class="lead"><strong>Not just another language. The best of each and more, without the drawbacks.</strong></p>
         <p class="lead"><strong>Safe by default:</strong> buffer overflows, use after free, null errors, data races, integer overflow and uninitialized data are <a href="safety.html">refused by the compiler or stopped at run time</a>, in every build.</p>
-        <p class="lead"><strong>Proved, not hoped:</strong> a type can say <code>Int where it in 1..65535</code>, a function can promise its result, and an ordinary <code>if</code> is the proof. <a href="#tab=proofs" id="see-proofs">See the smart compiler</a>.</p>
+        <p class="lead"><strong>Proved, not hoped:</strong> a type can say <code>List&lt;Int&gt; where it.count &gt; 0</code>, and an ordinary <code>if scores.count &gt; 0</code> is the proof. Inside it, the average can never divide by zero; <code>average([])</code> does not compile. <a href="#tab=proofs" id="see-proofs">See the smart compiler</a>.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
           <a class="btn" href="benchmarks.html">See the benchmarks</a>
@@ -420,6 +420,7 @@ fun main() {
         <button type="button" role="tab" id="tab-cluster" aria-controls="panel-cluster" aria-selected="false" aria-pressed="false">Cluster</button>
         <button type="button" role="tab" id="tab-db" aria-controls="panel-db" aria-selected="false" aria-pressed="false">Live database</button>
         <button type="button" role="tab" id="tab-c" aria-controls="panel-c" aria-selected="false" aria-pressed="false">C library</button>
+        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" aria-pressed="false">Window &amp; graphics</button>
       </div>
     <div class="two taste" id="panel-proofs" role="tabpanel" aria-labelledby="tab-proofs">
       <div>
@@ -428,18 +429,25 @@ fun main() {
         <ul class="ticks">
           <li>A <code>Port</code> is still an <code>Int</code>, with a condition. A wrong constant does not compile.</li>
           <li>Inside <code>if typed is Port</code> the condition is known, so no check is left in the program.</li>
-          <li><code>NonEmpty</code> makes the average of an empty list a compile error, not a division by zero.</li>
+          <li>Inside <code>if scores.count &gt; 0</code> the list is known to be <code>NonEmpty</code>, so its average can't divide by zero. Writing <code>average([])</code> is a compile error.</li>
           <li><code>requires</code> and <code>ensures</code> state what a function needs and what it gives back.</li>
           <li>What cannot be proved is checked when the program runs; <code>dovy check --facts</code> shows which is which, and why.</li>
         </ul>
         <p class="fine"><span class="pill done">Works today</span> This program, its output and the error were checked with Dovy 0.5.7.</p>
       </div>
       <div class="code-card">
-        <div class="code-head"><span></span><span></span><span></span><em>port.dovy</em></div>
+        <div class="code-head"><span></span><span></span><span></span><em>scores.dovy</em></div>
 <pre><code class="dovy">type Port = Int where it in 1..65535
 type NonEmpty&lt;T&gt; = List&lt;T&gt; where it.count &gt; 0
 
 fun average(xs: NonEmpty&lt;Int&gt;): Int = xs.sum() / xs.count
+
+fun report(scores: List&lt;Int&gt;): String {
+    if scores.count &gt; 0 {
+        return "average ${average(scores)}"   // proved by the `if`
+    }
+    return "no scores yet"
+}
 
 fun take(n: Int, stock: Int): Int
     requires 0 &lt;= n and n &lt;= stock
@@ -451,25 +459,27 @@ fun take(n: Int, stock: Int): Int
 fun connect(port: Port): String = "listening on $port"
 
 fun main() {
+    print(report([12, 15, 18]))
+    print(report([]))
     let typed = "70000".toInt() ?? 0
     if typed is Port {
-        print(connect(typed))   // proved by the `if`
+        print(connect(typed))                 // proved by the `if`
     } else {
         print("$typed is not a port")
     }
-    print(connect(8080))        // proved while compiling
-    print(average([12, 15, 18]))
+    print(connect(8080))                      // proved while compiling
     print(take(2, stock = 5))
 }</code></pre>
-        <div class="code-out"><span class="prompt">$ dovy run port.dovy</span>
+        <div class="code-out"><span class="prompt">$ dovy run scores.dovy</span>
+average 15
+no scores yet
 70000 is not a port
 listening on 8080
-15
 3
 
-<span class="prompt">$ dovy run port.dovy    # with connect(70000)</span>
-error: this is never a `Port`: it is 70000
-help: a `Port` meets `it in 1..65535`</div>
+<span class="prompt">$ dovy run scores.dovy    # with average([])</span>
+error: this is never a `NonEmpty`: its count is 0
+help: a `NonEmpty` meets `it.count &gt; 0`</div>
       </div>
     </div>
     <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai" hidden>
@@ -713,6 +723,72 @@ fun main() {
 }</code></pre>
         <div class="code-out"><span class="prompt">$ dovy run native.dovy</span>
 [9, 7, 5, 3, 1]</div>
+      </div>
+    </div>
+    <div class="two taste" id="panel-ui" role="tabpanel" aria-labelledby="tab-ui" hidden>
+      <div>
+        <h2>A window, with graphics inside</h2>
+        <p>Dovy-UI opens a native window, and <code>Canvas</code> gives you a space to draw in: shapes, text, polygons, pictures and 3D scenes.</p>
+        <figure class="ui-shot">
+          <div class="code-head"><span></span><span></span><span></span><em>Sales</em></div>
+          <img src="img/dovy-ui-sales.webp" width="1080" height="800" loading="lazy" alt="The window of the program: a bar chart of sales from January to June, May and June in green, above a button named A better June">
+        </figure>
+        <ul class="ticks">
+          <li>A click on the button changes <code>sales</code>, and the chart is drawn again. Nothing else to call.</li>
+          <li>The same code runs on Linux, macOS and Windows, with no browser inside.</li>
+        </ul>
+        <p class="fine"><span class="pill done">Works today</span> The picture is this program's window on Linux, after one click. <a href="ecosystem.html#pkg-ui">Dovy-UI</a></p>
+      </div>
+      <div class="code-card">
+        <div class="code-head"><span></span><span></span><span></span><em>sales.dovy</em></div>
+<pre><code class="dovy">import ui.*
+import uishell
+
+// Draws one bar for each month, in the space the window gives.
+fun bars(area: CanvasArea, sales: List&lt;Int&gt;): List&lt;Op&gt; {
+    let b = area.bounds
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+    let slot = b.w / f32(sales.count)
+    let ink = Color(110, 120, 140)
+    let green = Color(42, 157, 110)
+    let blue = Color(56, 120, 230)
+    var ops: List&lt;Op&gt; = []
+    for (i, n) in sales.indexed() {
+        let h = (b.h - 50) * f32(n) / 40
+        let x = b.x + slot * f32(i) + 8
+        let y = b.y + b.h - 24 - h
+        let color = if n &gt;= 25 then green else blue
+        ops.add(Op.Round(Rect(x, y, slot - 16, h), 8, color))
+        ops.add(Op.Glyphs(x + 2, y - 22, "$n", 15, ink))
+        ops.add(Op.Glyphs(x + 2, b.y + b.h - 18, months[i], 14, ink))
+    }
+    return ops
+}
+
+@View
+fun Dashboard() {
+    let sales = state([12, 19, 9, 24, 31, 22])
+    let page = Modifier.fill() + Modifier.padding(24.dp)
+
+    Column(gap = 16.dp, modifier = page) {
+        Text("Sales, in thousands", style = Type.Title)
+        Canvas(
+            "Sales by month",
+            { area -&gt; bars(area, sales.value) },
+            modifier = Modifier.fillWidth() + Modifier.height(250.dp),
+        )
+        Button("A better June", role = ButtonRole.Default) {
+            var next = sales.value
+            next[5] += 5
+            sales.value = next
+        }
+    }
+}
+
+fun main(): Result&lt;Unit&gt; {
+    uishell.run("Sales", width = 540, height = 400) { Dashboard() }?
+    return Ok(())
+}</code></pre>
       </div>
     </div>
       </div>
