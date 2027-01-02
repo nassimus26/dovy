@@ -502,7 +502,10 @@ fun ended(child: os.Process, stop: Stop): Result<Int, any Error> {
         if stop.asked() {
             let since = told ?? Instant.now()
             if told != null and Instant.now() - since >= TO_STOP {
-                child.signal(15)?
+                // Windows has no signal to ask with: it is ended.
+                if child.signal(15).err() != null {
+                    child.kill()?
+                }
                 return Ok(child.wait()?)
             }
             told = since

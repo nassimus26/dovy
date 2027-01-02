@@ -1517,6 +1517,7 @@ mod imp {
             id: *mut u32,
         ) -> Handle;
         fn GetLastError() -> u32;
+        fn GetConsoleCP() -> u32;
         fn CancelSynchronousIo(thread: Handle) -> i32;
         fn GetStdHandle(which: u32) -> Handle;
         fn GetCurrentProcess() -> Handle;
@@ -2037,6 +2038,11 @@ mod imp {
             process_id: 0,
             thread_id: 0,
         };
+        // The console of this process, whose Ctrl-C then reaches the program
+        // too. One that it has not would open as a window; and a group hears
+        // no Ctrl-C, so it has one of its own that is not shown.
+        // SAFETY: always safe to call; 0 without a console.
+        let shared = !request.group && unsafe { GetConsoleCP() } != 0;
         // SAFETY: the strings are zero-ended and live through the call.
         let ok = unsafe {
             CreateProcessW(
@@ -2045,7 +2051,9 @@ mod imp {
                 core::ptr::null(),
                 core::ptr::null(),
                 1,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | if request.group { CREATE_SUSPENDED } else { 0 },
+                CREATE_UNICODE_ENVIRONMENT
+                    | if shared { 0 } else { CREATE_NO_WINDOW }
+                    | if request.group { CREATE_SUSPENDED } else { 0 },
                 if changed { env.p.cast() } else { core::ptr::null() },
                 if dir.len > 0 { dir.p } else { core::ptr::null() },
                 &startup,
