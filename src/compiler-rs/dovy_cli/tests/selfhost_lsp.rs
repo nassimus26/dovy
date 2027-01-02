@@ -16,6 +16,8 @@
 //! `DOVYC=path` uses a `dovyc` already built instead of building one;
 //! `DOVY_SELFHOST_SHOW=1` prints every answer compared.
 
+mod lsp_writing;
+use lsp_writing::{FIXED, FOLDED, IMPORTS, PLACES, SHAPES, TYPED};
 mod paths;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1865,5 +1867,111 @@ fun main() {
         let needle = ends[version as usize - 4];
         complete(&mut c, &format!("completion in {text:?}"), &doc, at(text, needle, 0, needle.len() as u32));
     }
+    c.finish();
+}
+
+/// Both servers with `text` open as a program beside the package `shapes`, in
+/// an editor that fills in arguments.
+fn writing(scenario: &'static str, text: &str) -> (tempfile::TempDir, Pair, String) {
+    let (dir, root) = project(text);
+    std::fs::create_dir(root.join("src/shapes")).unwrap();
+    std::fs::write(root.join("src/shapes/it.dovy"), SHAPES).unwrap();
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, scenario);
+    let capabilities = json!({ "textDocument": { "completion": { "completionItem": { "snippetSupport": true } } } });
+    c.initialize(&root, capabilities);
+    c.open(&doc, text);
+    (dir, c, doc)
+}
+
+/// The place after the first `needle` of `text`.
+fn after(text: &str, needle: &str) -> Value {
+    let end = text.find(needle).expect("the needle is there") + needle.len();
+    let line = text[..end].matches('\n').count() as u32;
+    pos(line, (end - text[..end].rfind('\n').map_or(0, |i| i + 1)) as u32)
+}
+
+#[test]
+fn completion_imports_documents_and_fills_in() {
+    let (_dir, mut c, doc) = writing("completion while writing", TYPED);
+    c.diagnostics("diagnostics while writing", &doc);
+    for (needle, what) in PLACES {
+        complete(&mut c, what, &doc, after(TYPED, needle));
+    }
+    // Where nothing is typed yet.
+    for needle in ["let sum = ", "print(1) ", "fun main() {\n    ", "second: Int, ", "fun named() {}\n"] {
+        complete(&mut c, needle, &doc, after(TYPED, needle));
+    }
+    c.finish();
+}
+
+#[test]
+fn fixes_write_what_is_missing() {
+    let (_dir, mut c, doc) = writing("fixes", "fun main() {}\n");
+    c.diagnostics("diagnostics", &doc);
+    let mut version = 1;
+    for (text, needle, title, _) in FIXED {
+        version += 1;
+        c.change(&doc, version, text);
+        c.diagnostics(title, &doc);
+        let place = at(text, needle, 0, needle.len() as u32 - 1);
+        actions(&mut c, title, &doc, place.clone(), place);
+    }
+    c.finish();
+}
+
+#[test]
+fn imports_are_put_in_order() {
+    let (_dir, mut c, doc) = writing("imports in order", IMPORTS);
+    c.diagnostics("diagnostics", &doc);
+    let start = pos(0, 0);
+    c.request(
+        "organise the imports",
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": doc },
+            "range": { "start": start, "end": start },
+            "context": { "diagnostics": [], "only": ["source.organizeImports"] },
+        }),
+    );
+    c.finish();
+}
+
+#[test]
+fn parts_of_a_text_fold_and_selections_grow() {
+    for text in [FOLDED, TYPED, MAIN, IMPORTS, SHAPES] {
+        let (_dir, mut c, doc) = writing("folding and selection", text);
+        c.request("folding", "textDocument/foldingRange", json!({ "textDocument": { "uri": doc } }));
+        let places: Vec<Value> = (0..text.lines().count() as u32).flat_map(|l| [pos(l, 0), pos(l, 9)]).collect();
+        let params = json!({ "textDocument": { "uri": doc }, "positions": places });
+        c.request("selection", "textDocument/selectionRange", params);
+        c.finish();
+    }
+}
+
+#[test]
+fn completion_does_not_wait_for_the_check() {
+    let text = lsp_writing::long_program();
+    let (_dir, mut c, doc) = writing("completion before the check", &text);
+    c.diagnostics("diagnostics", &doc);
+    let line = at(&text, "print(step1", 0, 0)["line"].as_u64().unwrap() as u32;
+    let typed = [
+        ("    let fresh = ori\n", 0, 0, 19, "a name while the check waits"),
+        ("gin\n    fr", 0, 19, 6, "one no check has seen"),
+        ("esh\n    origin.", 1, 6, 11, "members while the check waits"),
+    ];
+    for (i, (new, down, column, then, label)) in typed.into_iter().enumerate() {
+        let place = pos(line + down, column);
+        let changes = json!([{ "range": { "start": place, "end": place }, "text": new }]);
+        let of = json!({ "uri": doc, "version": i + 2 });
+        c.notify("textDocument/didChange", json!({ "textDocument": of, "contentChanges": changes }));
+        let end = if new.ends_with('\n') { line } else { line + down + 1 };
+        complete(&mut c, label, &doc, pos(end, then));
+    }
+    c.request(
+        "what waits for the check",
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": doc }, "position": pos(line, 8) }),
+    );
     c.finish();
 }

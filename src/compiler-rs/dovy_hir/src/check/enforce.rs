@@ -9,7 +9,8 @@
 //! written in Dovy, in `src/std/validation`.
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+// The editor checks on a thread of its own, which takes the facts with it.
+use std::sync::Arc as Rc;
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{SyntaxNode, TextRange};

@@ -1,0 +1,367 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Code written from what a program already says: the members a type lacks
+// for a trait, and the function that a call names and nothing declares
+// (src/compiler-rs/dovy_cli/src/lsp/create.rs). Each fails until someone
+// writes it.
+
+import syntax.{Tree, Kind}
+import types.TypeKind
+
+const BODY_OF_NEW: String = "fail(\"not written yet\")"
+
+// What `text` has between backquotes.
+fun quotedIn(text: String): List<String> {
+    var out: List<String> = []
+    for (i, part) in text.split("`").indexed() {
+        if i % 2 == 1 {
+            out.add(part)
+        }
+    }
+    return out
+}
+
+// The members that the type around `s..e` lacks, as `message` lists them:
+// `Sq` does not implement the members `area`, `name` that `Shape` requires.
+internal fun missingMembers(a: Analysis, file: Int, s: Int, e: Int, message: String): List<Edit> {
+    let listed = message.__find(" does not implement the member", 0)
+    if listed < 0 {
+        return []
+    }
+    var names = quotedIn(message.__slice(listed, message.byteCount))
+    let of = names.removeLast() ?? return []
+    let tree = a.files[file].tree
+    let here = nodeAt(tree, s, e)
+    let decl =
+        ancestorOf(tree, here, [Kind.VALUE_DECL, Kind.CLASS_DECL, Kind.ENUM_DECL, Kind.EXTEND_DECL])
+    if decl < 0 {
+        return []
+    }
+    var found = -1
+    for (i, t) in a.program.traits.indexed() {
+        if found < 0 and t.name == of and names.all({ n -> t.members.any({ m -> m.name == n }) }) {
+            found = i
+        }
+    }
+    if found < 0 {
+        return []
+    }
+    let def = a.program.traits[found]
+    // `Source<Port>`: what the trait's parameters are here.
+    var given: Map<String, String> = [:]
+    var i = here
+    while i < tree.afters[here] {
+        if not tree.isToken(i) and tree.kinds[i] == Kind.TYPE_ARGS {
+            for (k, arg) in tree.nodes(i).indexed() {
+                if k < def.generics.count {
+                    given[a.program.params[def.generics[k]].name] = tree.textOf(arg)
+                }
+            }
+            break
+        }
+        i += 1
+    }
+    let text = a.files[file].text
+    let ls = lineStartOf(text, tree.starts[decl])
+    var indentEnd = ls
+    while indentEnd < text.byteCount and (
+        text.__byte(indentEnd) == 32 or text.__byte(indentEnd) == 9
+    ) {
+        indentEnd += 1
+    }
+    let indent = text.__slice(ls, indentEnd)
+    let v = tree.child(decl, Kind.VISIBILITY)
+    let shown = tree.kinds[decl] == Kind.EXTEND_DECL or (v >= 0 and tree.textOf(v) == "pub")
+    var code: List<String> = []
+    for m in def.members {
+        if not names.contains(m.name) {
+            continue
+        }
+        let f = m.func
+        if a.funcFile[f] < 0 or a.funcStart[f] < 0 {
+            return []
+        }
+        let from = a.files[a.funcFile[f]].tree
+        let header =
+            memberHeader(from, a.declNode(a.funcFile[f], a.funcStart[f], a.funcEnd[f]), given)
+        if header == "" {
+            return []
+        }
+        let words = (if shown then "pub " else "") + (
+            if m.isStatic then "static " else ""
+        ) + (if m.mutates then "mut " else "")
+        code.add("$indent    $words$header {\n$indent        $BODY_OF_NEW\n$indent    }\n")
+    }
+    let all = code.join("\n")
+    let body = tree.child(decl, Kind.BODY)
+    if body < 0 {
+        let end = tree.ends[lastToken(tree, decl)]
+        return [Edit(file, end, end, " {\n$all$indent}")]
+    }
+    let close = lastToken(tree, body)
+    if close < 0 or tree.kinds[close] != Kind.R_BRACE {
+        return []
+    }
+    let at = tree.starts[close]
+    let closeLine = lineStartOf(text, at)
+    if isBlank(text.__slice(closeLine, at)) {
+        let empty = tree.nodes(body).all { c -> tree.starts[c] == tree.ends[c] }
+        return [Edit(file, closeLine, closeLine, (if empty then "" else "\n") + all)]
+    }
+    return [Edit(file, at, at, "\n$all$indent")]
+}
+
+// The header of a member, `fun next(): T?`, with the trait's parameters as
+// `given`; "" when it has none.
+fun memberHeader(tree: Tree, decl: Int, given: Map<String, String>): String {
+    if decl < 0 {
+        return ""
+    }
+    var out: List<String> = []
+    var started = false
+    var i = decl + 1
+    while i < tree.afters[decl] {
+        let k = tree.kinds[i]
+        if not tree.isToken(i) and (k == Kind.FUN_BODY or k == Kind.CONTRACT) {
+            break
+        }
+        if tree.isToken(i) {
+            started = started or k == Kind.FUN_KW or k == Kind.GET_KW
+            if started and k != Kind.COMMENT and k != Kind.DOC_COMMENT {
+                let text = tree.textOf(i)
+                out.add(if k == Kind.IDENT then given[text] ?? text else text)
+            }
+        }
+        i += 1
+    }
+    return out.join("").trimEnd()
+}
+
+// The name that nothing has, when it is called at `s..e`, and the function
+// it would be: its parameters are of the types of what it is given.
+internal fun missingFunction(a: Analysis, file: Int, s: Int, e: Int): (String, List<Edit>)? {
+    let tree = a.files[file].tree
+    var path = nodeAt(tree, s, e)
+    while path >= 0 and not (
+        tree.kinds[path] == Kind.PATH_EXPR and tree.starts[path] == s and tree.ends[path] == e
+    ) {
+        path = tree.parents[path]
+    }
+    let call = if path >= 0 then tree.parents[path] else -1
+    if call < 0 or tree.kinds[call] != Kind.CALL_EXPR or tree.firstNode(call) != path or tree.child(call, Kind.LAMBDA) >= 0 {
+        return null
+    }
+    let list = tree.child(call, Kind.ARG_LIST)
+    if list < 0 {
+        return null
+    }
+    var names: List<String> = []
+    var params: List<String> = []
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] != Kind.ARG {
+            continue
+        }
+        let inside = tree.nodes(arg)
+        if inside.isEmpty {
+            return null
+        }
+        let value = inside[inside.count - 1]
+        let ty = typeTextOf(a, file, value) ?? return null
+        let given = tree.child(arg, Kind.NAME)
+        let base = if given >= 0 then tree.textOf(given) else nameOfValue(tree, value)
+        var own = base
+        var i = 2
+        while names.contains(own) {
+            own = "$base$i"
+            i += 1
+        }
+        names.add(own)
+        params.add("$own: $ty")
+    }
+    let wanted = wantedBy(a, file, call) ?? "Unit"
+    let gives = if wanted == "Unit" then "" else ": $wanted"
+    var item = call
+    while tree.parents[item] > 0 {
+        item = tree.parents[item]
+    }
+    let name = tree.textOf(path)
+    let code = "\n\nfun $name(${params.join(", ")})$gives {\n    $BODY_OF_NEW\n}"
+    return (name, [Edit(file, tree.ends[item], tree.ends[item], code)])
+}
+
+// The name that `a.b.c` or `c` ends with, `value` for another.
+fun nameOfValue(tree: Tree, value: Int): String {
+    var out = "value"
+    if tree.kinds[value] == Kind.PATH_EXPR or tree.kinds[value] == Kind.FIELD_EXPR {
+        for n in importedParts(tree, value) {
+            out = n
+        }
+    }
+    return out
+}
+
+// The type of an expression, as it is written: null for one that the
+// declaration of a function cannot name alone.
+fun typeTextOf(a: Analysis, file: Int, value: Int): String? {
+    let tree = a.files[file].tree
+    var known = a.exprWithRange(file, tree.starts[value], tree.ends[value])
+    if known == null and tree.kinds[value] == Kind.PATH_EXPR {
+        let f = a.funcAt(file, tree.starts[value])
+        let b = if f >= 0 then a.body(f) else null
+        if b != null {
+            for l in b.locals {
+                if l.name == tree.textOf(value) {
+                    known = l.ty
+                }
+            }
+        }
+    }
+    if known != null {
+        let ty = known ?? fail("")
+        let shown = a.show(ty)
+        // One that names a parameter of the function around means nothing
+        // in another.
+        if ty.kind == TypeKind.Error or ty.kind == TypeKind.Never or shown.contains("{") {
+            return null
+        }
+        return if typeParametersAround(tree, value).any({ p -> namesWord(shown, p) }) then null else shown
+    }
+    let token = firstToken(tree, value)
+    if token < 0 {
+        return null
+    }
+    if tree.kinds[value] == Kind.STRING_LIT {
+        return "String"
+    }
+    if tree.kinds[value] != Kind.LITERAL {
+        return null
+    }
+    return match tree.kinds[token] {
+        Kind.STR_OPEN | Kind.RAW_STRING -> "String"
+        Kind.INT_NUMBER                 -> "Int"
+        Kind.FLOAT_NUMBER               -> "f64"
+        Kind.CHAR                       -> "Char"
+        Kind.TRUE_KW | Kind.FALSE_KW    -> "Bool"
+        else                            -> null
+    }
+}
+
+fun namesWord(shown: String, name: String): Bool {
+    var at = shown.__find(name, 0)
+    while at >= 0 {
+        let end = at + name.byteCount
+        if (at == 0 or not namePart(shown.__byte(at - 1))) and (end == shown.byteCount or not namePart(shown.__byte(end))) {
+            return true
+        }
+        at = shown.__find(name, end)
+    }
+    return false
+}
+
+fun typeParametersAround(tree: Tree, node: Int): List<String> {
+    var out: List<String> = []
+    var n = node
+    while n >= 0 {
+        let list = if tree.isToken(n) then -1 else tree.child(n, Kind.TYPE_PARAMS)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                let name = tree.child(p, Kind.NAME)
+                if name >= 0 {
+                    out.add(tree.textOf(name))
+                }
+            }
+        }
+        n = tree.parents[n]
+    }
+    return out
+}
+
+// The type that the place of `call` wants, where it says one.
+fun wantedBy(a: Analysis, file: Int, call: Int): String? {
+    let tree = a.files[file].tree
+    let parent = tree.parents[call]
+    if parent < 0 {
+        return null
+    }
+    let first = tree.firstNode(parent) == call
+    return match tree.kinds[parent] {
+        Kind.PAREN_EXPR                  -> wantedBy(a, file, parent)
+        Kind.LOCAL_DECL                  -> {
+            var found: String? = null
+            for c in tree.nodes(parent) {
+                let k = tree.kinds[c]
+                if found == null and (k == Kind.PATH_TYPE or k == Kind.NULLABLE_TYPE or k == Kind.TUPLE_TYPE or k == Kind.FUN_TYPE) {
+                    found = tree.textOf(c)
+                }
+            }
+            found
+        }
+        Kind.RETURN_EXPR | Kind.FUN_BODY -> resultAround(tree, call)
+        // The last one of a function's block is its result.
+        Kind.EXPR_STMT                   -> {
+            let block = tree.parents[parent]
+            let inside = if block >= 0 then tree.nodes(block) else []
+            let ends = not inside.isEmpty and inside[inside.count - 1] == parent
+            let body = if block >= 0 then tree.parents[block] else -1
+            if ends and body >= 0 and tree.kinds[body] == Kind.FUN_BODY then resultAround(tree, call) else null
+        }
+        Kind.IF_EXPR | Kind.WHILE_STMT   -> if first then "Bool" else null
+        Kind.ASSERT_STMT                 -> "Bool"
+        Kind.PREFIX_EXPR                 -> {
+            let op = firstToken(tree, parent)
+            if op >= 0 and tree.kinds[op] == Kind.NOT_KW then "Bool" else null
+        }
+        Kind.BIN_EXPR                    -> {
+            var other = -1
+            for c in tree.nodes(parent) {
+                if other < 0 and c != call {
+                    other = c
+                }
+            }
+            if tree.token(parent, Kind.AND_KW) >= 0 or tree.token(parent, Kind.OR_KW) >= 0 then "Bool" else if other < 0 then null else typeTextOf(a, file, other)
+        }
+        Kind.ARG                         -> wantedByParameter(a, file, parent)
+        else                             -> null
+    }
+}
+
+fun resultAround(tree: Tree, call: Int): String? {
+    let decl = ancestorOf(tree, call, [Kind.FUN_DECL, Kind.LAMBDA])
+    let ret = if decl >= 0 then tree.child(decl, Kind.RET_TYPE) else -1
+    let inside = if ret >= 0 then tree.nodes(ret) else []
+    return if inside.isEmpty then null else tree.textOf(inside[inside.count - 1])
+}
+
+// The type of the parameter that the argument `arg` of a call fills.
+fun wantedByParameter(a: Analysis, file: Int, arg: Int): String? {
+    let tree = a.files[file].tree
+    let list = tree.parents[arg]
+    let outer = tree.parents[list]
+    let callee = if outer >= 0 then tree.firstNode(outer) else -1
+    if callee >= 0 and tree.textOf(callee) == "print" {
+        return "String"
+    }
+    let found = callAt(a, file, tree.starts[list] + 1) ?? return null
+    let named = tree.child(arg, Kind.NAME)
+    var at = 0
+    for n in tree.nodes(list) {
+        if n == arg {
+            break
+        }
+        if tree.kinds[n] == Kind.ARG {
+            at += 1
+        }
+    }
+    var i = 0
+    for p in a.program.funcs[found.2].params {
+        if p.name == "self" {
+            continue
+        }
+        if (named >= 0 and p.name == tree.textOf(named)) or (named < 0 and i == at) {
+            return if p.ty.kind == TypeKind.Param then null else a.show(p.ty)
+        }
+        i += 1
+    }
+    return null
+}

@@ -118,16 +118,16 @@ A lint is silenced with `@Suppress("name")` on a declaration, or configured for 
 
 | Feature | |
 |---|---|
-| Completion | Members, imports, named arguments, `match` arms, annotation arguments |
+| Completion | Members, imports, named arguments, `match` arms, annotation arguments, the types of the language and each keyword where it can stand; with the documentation of each name and the arguments of a function to fill in. A name that the file does not import yet, of the project, a dependency or the standard library, comes with its import |
 | Navigation | Definition, implementations of a trait, references, call hierarchy, type hierarchy |
 | Proofs | On hover of a call, an index, a division, an operator or a value, whether its condition ([32](32-facts.md)) is proved or checked when the program runs, with the facts and their lines; on a clause or a `where`, where it is proved and where it is checked. Inline, only the conditions someone wrote (`requires`, `ensures`, the type of a value) that stay checked: `checked: n > 0`. "Test it first with `require`" on a call, an index or a division that is not proved. The clauses of a function in its hover and its signature help, and their words in completion |
 | Information | Types on hover, inferred types and parameter names inline, documentation; for an annotation, the declaration its name means in that file |
-| Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value` |
-| Diagnostics | Errors and lints as you type, with quick fixes; the tests of a file whose answer is known, removed together ([32.13](32-facts.md#3213-messages)) |
+| Editing | Rename, extract function or variable, inline, change signature, convert `class` to `value`; put the imports in order, without those nothing uses; fold blocks, imports and comments, and grow a selection |
+| Diagnostics | Errors and lints as you type, with quick fixes, which also import an unknown name, add the missing arms of a `match`, implement the missing members of a trait and create the function that a call names; the tests of a file whose answer is known, removed together ([32.13](32-facts.md#3213-messages)) |
 | Generated code | Show what `@Derive` and other annotations produced: on an annotation, what that one wrote, the types and declarations beside the type included; on the type, all of it |
 | Migration | Show the original Java, Python, PHP or Rust for a migrated declaration |
 
-The language server uses the same incremental queries as the compiler, so it never disagrees with a build.
+The language server uses the same incremental queries as the compiler, so it never disagrees with a build. While a program that takes long to check is being changed, completion answers from the last check, moved to where the text is now.
 
 Migrated code: `dovy migrate` writes before each part its source map, `// FILE:FIRST-LAST`, the original's path from the project's directory and its lines (16.8). Hover on that comment shows the original's lines, go to definition opens them, and the `dovy/originalSource` request gives, for any position, the original of the part around it (`uri`, `range`, `language`, `code`).
 

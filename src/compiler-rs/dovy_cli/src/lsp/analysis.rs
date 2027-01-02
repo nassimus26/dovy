@@ -29,6 +29,8 @@ pub struct File {
     /// A file of the program (not generated, not the library's): only
     /// these are indexed name by name.
     pub user: bool,
+    /// A file whose statements at the top may be the program (18.7).
+    pub script: bool,
 }
 
 /// What a name refers to.
@@ -80,6 +82,22 @@ pub struct Analysis {
     pub(super) trait_decls: Vec<Option<(usize, usize)>>,
     /// The packages the project depends on, by the names it imports.
     pub deps: Vec<String>,
+    /// The file whose text changed since the check: what is known of it was
+    /// moved to where it is now ([`Analysis::follow`]).
+    pub changed: Option<usize>,
+    /// The names of the prelude, described once: every file has them.
+    prelude: std::sync::OnceLock<Vec<Named>>,
+}
+
+/// A name that can be written at a place.
+#[derive(Clone)]
+pub struct Named {
+    pub label: String,
+    pub kind: Member,
+    pub detail: String,
+    pub docs: Option<String>,
+    /// For what is called, its arguments to fill in: `(${1:name})`.
+    pub arguments: Option<String>,
 }
 
 const FIELD_DECLS: &[SyntaxKind] = &[FIELD, BODY_FIELD, PROPERTY, VARIANT_FIELD];
@@ -125,6 +143,8 @@ impl Analysis {
             adt_decls: Vec::new(),
             trait_decls: Vec::new(),
             deps: Vec::new(),
+            changed: None,
+            prelude: std::sync::OnceLock::new(),
         };
         a.adt_decls = (0..a.hir.adts.len()).map(|i| a.find_adt_decl(AdtId(i as u32))).collect();
         a.trait_decls = (0..a.hir.traits.len()).map(|i| a.find_trait_decl(TraitId(i as u32))).collect();
@@ -141,9 +161,27 @@ impl Analysis {
     fn find_adt_decl(&self, adt: AdtId) -> Option<(usize, usize)> {
         let def = self.hir.adt(adt);
         let name = short(&def.name);
+        // An enum has no constructor to be near: its variants tell it from
+        // another of its name.
+        if def.kind == AdtKind::Enum {
+            let same = |f: usize, i: usize| {
+                let mine = self.decls[f].iter().filter(|d| d.parent == Some(i) && d.kind == VARIANT);
+                mine.map(|d| &d.name).eq(def.variants.iter().map(|v| &v.name))
+            };
+            let all = self.decls.iter().enumerate().flat_map(|(f, ds)| (0..ds.len()).map(move |i| (f, i)));
+            let mut named = all.filter(|(f, i)| {
+                let d = &self.decls[*f][*i];
+                d.kind == ENUM_DECL && d.name == name
+            });
+            let first = named.next()?;
+            return if same(first.0, first.1) {
+                Some(first)
+            } else {
+                named.find(|(f, i)| same(*f, *i)).or(Some(first))
+            };
+        }
         let ctor = self.hir.funcs.get(def.ctor.0 as usize).filter(|f| f.kind == FuncKind::Ctor { adt });
-        let wanted = if def.kind == AdtKind::Enum { &[ENUM_DECL][..] } else { &[VALUE_DECL, CLASS_DECL][..] };
-        self.find_decl(name, wanted, ctor.map(|c| c.span))
+        self.find_decl(name, &[VALUE_DECL, CLASS_DECL], ctor.map(|c| c.span))
     }
 
     fn find_trait_decl(&self, t: TraitId) -> Option<(usize, usize)> {
@@ -905,10 +943,10 @@ impl Analysis {
 
     /// The members a value of type `ty` offers after `.`: name, what it
     /// is, and its type or signature.
-    pub fn members(&self, ty: Ty) -> Vec<(String, Member, String)> {
+    pub fn members(&self, ty: Ty) -> Vec<Named> {
         let hir = &self.hir;
         let ty = hir.inner(ty).unwrap_or(ty);
-        let mut out: Vec<(String, Member, String)> = Vec::new();
+        let mut out: Vec<Named> = Vec::new();
         let mut traits: Vec<TraitId> = Vec::new();
         let mut adts = Vec::new();
         if let Some((adt, _)) = hir.adt_of(ty) {
@@ -918,9 +956,9 @@ impl Analysis {
                 cur = hir.adt(a).parent.and_then(|p| hir.adt_of(p)).map(|(p, _)| p);
             }
             let def = hir.adt(adt);
-            for f in &def.fields {
+            for (i, f) in def.fields.iter().enumerate() {
                 if written(&f.name) {
-                    out.push((f.name.clone(), Member::Field, hir.show(f.ty)));
+                    out.push(self.named(&f.name, Member::Field, hir.show(f.ty), Target::Field(adt, i)));
                 }
             }
             for a in &adts {
@@ -944,17 +982,19 @@ impl Analysis {
             };
             let name = short(&f.name);
             if fits && written(name) {
-                out.push((name.to_string(), Member::Method, self.signature(FuncId(i as u32))));
+                let f = FuncId(i as u32);
+                out.push(self.named(name, Member::Method, self.signature(f), Target::Func(f)));
             }
         }
         let mut seen = std::collections::HashSet::new();
-        out.retain(|(n, _, _)| seen.insert(n.clone()));
+        out.retain(|n| seen.insert(n.label.clone()));
         out
     }
 
     /// The names in scope at `offset` of `file`: its function's locals
-    /// bound before it, then the package's functions and types.
-    pub fn names_at(&self, file: usize, offset: usize) -> Vec<(String, Member, String)> {
+    /// bound before it, then the package's functions and types and those
+    /// the file imports.
+    pub fn names_at(&self, file: usize, offset: usize) -> Vec<Named> {
         let hir = &self.hir;
         let mut out = Vec::new();
         if let Some(f) = self.func_at(file, offset)
@@ -966,61 +1006,187 @@ impl Analysis {
                 if l.is_self || !written(&l.name) {
                     continue;
                 }
-                let bound = match self.def_of(Target::Local(f, l_id)) {
+                let target = Target::Local(f, l_id);
+                let bound = match self.def_of(target) {
                     Some((_, r)) => r.end() <= at && !self.being_given(file, r, at),
                     None => body.params.contains(&l_id),
                 };
                 // Code being written does not say every type.
                 let ty = Some(hir.show(l.ty)).filter(|t| !t.contains("{error}")).unwrap_or_default();
                 if bound {
-                    out.push((l.name.clone(), Member::Local, ty));
+                    let label = l.name.clone();
+                    out.push(Named { label, kind: Member::Local, detail: ty, docs: None, arguments: None });
                 }
             }
             out.reverse();
         }
-        let package = hir.file_packages.get(file).cloned().unwrap_or_default();
-        // The prelude's own helpers are not `pub`, and not offered.
-        let visible_at = |span_file: usize, name: TextRange| {
-            if span_file == hir.prelude_file {
-                return self.is_pub(span_file, name);
+        if self.changed == Some(file) {
+            out.extend(self.bound_before(file, offset));
+        }
+        let scope = self.scope_of(file);
+        out.extend(self.declared_names(&|f, at, name| scope.label(self, f, at, name)));
+        let prelude = |f, at, name: &str| (f == hir.prelude_file && self.is_pub(f, at)).then(|| name.to_string());
+        out.extend(self.prelude.get_or_init(|| self.declared_names(&prelude)).iter().cloned());
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|n| seen.insert(n.label.clone()));
+        out
+    }
+
+    /// The types that `name` can be in `file`: those in scope before others
+    /// of that name.
+    pub fn types_called(&self, file: usize, name: &str) -> Vec<AdtId> {
+        let scope = self.scope_of(file);
+        let reached = |i: usize| {
+            let Some((f, d)) = self.adt_decls[i] else { return false };
+            let (at, own) = (self.decls[f][d].name_range, short(&self.hir.adts[i].name));
+            if f == self.hir.prelude_file {
+                own == name && self.is_pub(f, at)
+            } else {
+                scope.label(self, f, at, own).as_deref() == Some(name)
             }
-            hir.file_packages.get(span_file).is_some_and(|p| *p == package)
         };
+        let mut all: Vec<usize> = (0..self.hir.adts.len()).filter(|i| reached(*i)).collect();
+        if all.is_empty() {
+            all = (0..self.hir.adts.len()).filter(|i| short(&self.hir.adts[*i].name) == name).collect();
+        }
+        all.into_iter().map(|i| AdtId(i as u32)).collect()
+    }
+
+    /// The functions, the types and the traits that `label` gives a name to,
+    /// by their file, their place and their own name.
+    fn declared_names(&self, label: &dyn Fn(usize, TextRange, &str) -> Option<String>) -> Vec<Named> {
+        let hir = &self.hir;
+        let mut out = Vec::new();
         for (i, f) in hir.funcs.iter().enumerate() {
             if f.kind == FuncKind::Free
-                && visible_at(f.span.file, f.span.range)
                 && written(&f.name)
                 && !f.name.contains('.')
+                && let Some(label) = label(f.span.file, f.span.range, &f.name)
             {
-                out.push((f.name.clone(), Member::Function, self.signature(FuncId(i as u32))));
+                let f = FuncId(i as u32);
+                out.push(self.named(&label, Member::Function, self.signature(f), Target::Func(f)));
             }
         }
         for (i, a) in hir.adts.iter().enumerate() {
             if let Some((f, d)) = self.adt_decls[i]
-                && visible_at(f, self.decls[f][d].name_range)
                 && written(&a.name)
+                && let Some(label) = label(f, self.decls[f][d].name_range, short(&a.name))
             {
-                out.push((short(&a.name).to_string(), Member::Type, self.describe(Target::Adt(AdtId(i as u32)))));
+                let target = Target::Adt(AdtId(i as u32));
+                out.push(self.named(&label, Member::Type, self.describe(target), target));
             }
         }
         for (i, t) in hir.traits.iter().enumerate() {
             if let Some((f, d)) = self.trait_decls[i]
-                && visible_at(f, self.decls[f][d].name_range)
                 && written(&t.name)
+                && let Some(label) = label(f, self.decls[f][d].name_range, short(&t.name))
             {
-                out.push((short(&t.name).to_string(), Member::Trait, self.describe(Target::Trait(TraitId(i as u32)))));
+                let target = Target::Trait(TraitId(i as u32));
+                out.push(self.named(&label, Member::Trait, self.describe(target), target));
             }
         }
         for (f, decls) in self.decls.iter().enumerate() {
-            for (i, d) in decls.iter().enumerate().filter(|(_, d)| d.kind == TYPE_ALIAS) {
-                if visible_at(f, d.name_range) && written(&d.name) {
-                    out.push((d.name.clone(), Member::Type, self.describe(Target::Alias(f, i))));
+            for (i, d) in decls.iter().enumerate().filter(|(_, d)| d.kind == TYPE_ALIAS && written(&d.name)) {
+                if let Some(label) = label(f, d.name_range, &d.name) {
+                    let target = Target::Alias(f, i);
+                    out.push(self.named(&label, Member::Type, self.describe(target), target));
                 }
             }
         }
-        let mut seen = std::collections::HashSet::new();
-        out.retain(|(n, _, _)| seen.insert(n.clone()));
         out
+    }
+
+    /// `target` as a name: with its documentation and, for a function, the
+    /// arguments it needs.
+    pub fn named(&self, label: &str, kind: Member, detail: String, target: Target) -> Named {
+        let docs = self.def_of(target).and_then(|(f, r)| self.docs(f, r)).filter(|d| !d.is_empty());
+        let arguments = match target {
+            Target::Func(f) if self.is_called(f) => {
+                // Those with a value of their own are left out.
+                let params = self.hir.func(f).params.iter().filter(|p| p.name != "self");
+                let needed = params.clone().filter(|p| p.default.is_none() && !p.variadic);
+                let filled: Vec<String> =
+                    needed.enumerate().map(|(i, p)| format!("${{{}:{}}}", i + 1, p.name)).collect();
+                Some(match (filled.is_empty(), params.count()) {
+                    (true, 0) => "()".to_string(),
+                    (true, _) => "($1)".to_string(),
+                    _ => format!("({})", filled.join(", ")),
+                })
+            }
+            _ => None,
+        };
+        Named { label: label.to_string(), kind, detail, docs, arguments }
+    }
+
+    /// The names bound before `offset` in the function around it, as the
+    /// tree has them: of code no check has seen yet.
+    fn bound_before(&self, file: usize, offset: usize) -> Vec<Named> {
+        let root = self.files[file].parse.syntax();
+        let at = TextSize::from(offset as u32);
+        let Some(token) = root.token_at_offset(at).left_biased() else { return Vec::new() };
+        let decl = token.parent_ancestors().filter(|n| matches!(n.kind(), FUN_DECL | TEST_DECL)).last();
+        let binds = |n: &SyntaxNode| n.parent().is_some_and(|p| matches!(p.kind(), BIND_PAT | PARAM | LAMBDA_PARAM));
+        let names = decl.iter().flat_map(|d| d.descendants()).filter(|n| n.kind() == NAME && binds(n));
+        let before = names.filter(|n| n.text_range().end() <= at && !self.being_given(file, n.text_range(), at));
+        let named = |n: SyntaxNode| Named {
+            label: n.text().to_string(),
+            kind: Member::Local,
+            detail: String::new(),
+            docs: None,
+            arguments: None,
+        };
+        let mut out: Vec<Named> = before.map(named).collect();
+        out.reverse();
+        out
+    }
+
+    /// Take `text` for `file`, which changed in one place since the check:
+    /// what comes after the change moves with it. Names and types are those
+    /// of the check, for what has to be answered before the next one.
+    pub fn follow(&mut self, file: usize, text: &str) {
+        let old = std::mem::take(&mut self.files[file].text);
+        let same = |a: &mut dyn Iterator<Item = (char, char)>| {
+            a.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>()
+        };
+        let start = same(&mut old.chars().zip(text.chars()));
+        let end = same(&mut old[start..].chars().rev().zip(text[start..].chars().rev()));
+        let (from, until) = (TextSize::from(start as u32), TextSize::from((old.len() - end) as u32));
+        let grown = text.len() as i64 - old.len() as i64;
+        let last = TextSize::from((text.len() - end) as u32);
+        let shifted = |p: TextSize| TextSize::from((i64::from(u32::from(p)) + grown) as u32);
+        // What is written at the end of a name is part of none yet.
+        let moved = |r: &mut TextRange| {
+            let first = match r.start() {
+                p if p >= until => shifted(p),
+                p => p.min(last),
+            };
+            let after = match r.end() {
+                p if p <= from => p,
+                p if p >= until => shifted(p),
+                _ => last,
+            };
+            *r = TextRange::new(first, after.max(first));
+        };
+        for f in self.hir.funcs.iter_mut().filter(|f| f.span.file == file) {
+            moved(&mut f.span.range);
+            let Some(body) = &mut f.body else { continue };
+            body.locals.iter_mut().filter_map(|l| l.def.as_mut()).for_each(moved);
+            body.exprs.iter_mut().filter(|e| e.span.file == file).for_each(|e| moved(&mut e.span.range));
+            body.pats.iter_mut().filter(|p| p.span.file == file).for_each(|p| moved(&mut p.span.range));
+        }
+        for d in self.hir.annotation_defs.iter_mut().filter(|d| d.span.file == file) {
+            moved(&mut d.span.range);
+        }
+        self.occs.iter_mut().filter(|o| o.file == file).for_each(|o| moved(&mut o.range));
+        for d in &mut self.decls[file] {
+            moved(&mut d.range);
+            moved(&mut d.name_range);
+        }
+        let f = &mut self.files[file];
+        f.text = text.to_string();
+        f.lines = LineIndex::new(text);
+        f.parse = if f.script { dovy_syntax::parse_snippet(text) } else { dovy_syntax::parse(text) };
+        self.changed = Some(file);
     }
 
     /// Whether `at` is in the value that the variable declared at `name`
@@ -1049,13 +1215,10 @@ impl Analysis {
             return false;
         }
         let Some(t) = root.token_at_offset(name.start()).right_biased() else { return false };
-        let Some(decl) =
-            t.parent_ancestors().find(|n| n.children().any(|c| c.kind() == NAME && c.text_range() == name))
-        else {
+        let Some(decl) = t.parent_ancestors().find(|n| !matches!(n.kind(), NAME | NAME_REF | BIND_PAT)) else {
             return false;
         };
-        decl.descendants().any(|n| n.kind() == VISIBILITY && n.text().to_string().starts_with("pub"))
-            && !decl.descendants().any(|n| n.kind() == VISIBILITY && n.text().to_string().contains('('))
+        decl.children().any(|n| n.kind() == VISIBILITY && n.text() == "pub")
     }
 
     /// The type of the expression that ends at `offset` (the receiver
@@ -1351,6 +1514,16 @@ impl Analysis {
 
     fn is_const(&self, f: FuncId) -> bool {
         self.value_word(f) == Some("const")
+    }
+
+    /// Whether `f` is called with arguments: not a constant, nor a property.
+    pub fn is_called(&self, f: FuncId) -> bool {
+        let def = self.hir.func(f);
+        let declared = self.def_of(Target::Func(f)).and_then(|(file, r)| self.decl_node(file, r));
+        match declared {
+            Some(d) => d.kind() == FUN_DECL,
+            None => !def.params.is_empty(),
+        }
     }
 
     /// `const`, or `lazy let` for a value of the whole program: each is a

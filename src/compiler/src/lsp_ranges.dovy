@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The parts of a text an editor folds, and those it selects as a selection
+// grows: read from the tree alone (src/compiler-rs/dovy_cli/src/lsp/ranges.rs).
+
+import syntax.{Tree, Kind, parse}
+
+// Lines that fold into the first one; `kind` is `comment`, `imports` or "".
+internal value Fold(internal start: Int, internal end: Int, internal kind: String)
+
+// What folds in `text`, in order, one for each line it starts at.
+internal fun foldingOf(text: String): List<Fold> {
+    let tree = parse(text)
+    let ix = lineIndex(text)
+    let line = { at: Int -> ix.position(at, true).0 }
+    var all: List<Fold> = []
+    // Lines of comments, and of imports, that follow each other.
+    var from = -1
+    var to = -1
+    var blank = true
+    for t in 0..<tree.count {
+        if not tree.isToken(t) {
+            continue
+        }
+        let k = tree.kinds[t]
+        if k == Kind.NEWLINE {
+            blank = true
+        } else if (k == Kind.COMMENT or k == Kind.DOC_COMMENT) and blank {
+            let at = line(tree.starts[t])
+            if from < 0 or to + 1 != at {
+                if from >= 0 {
+                    all.add(Fold(from, to, "comment"))
+                }
+                from = at
+            }
+            to = line(tree.ends[t])
+            blank = false
+        } else if k != Kind.WHITESPACE {
+            blank = false
+        }
+    }
+    if from >= 0 {
+        all.add(Fold(from, to, "comment"))
+    }
+    from = -1
+    for n in tree.nodes(0) {
+        if tree.kinds[n] != Kind.IMPORT {
+            continue
+        }
+        let s = line(tree.starts[n])
+        if from < 0 or to + 1 < s {
+            if from >= 0 {
+                all.add(Fold(from, to, "imports"))
+            }
+            from = s
+        }
+        to = line(tree.ends[n])
+    }
+    if from >= 0 {
+        all.add(Fold(from, to, "imports"))
+    }
+    for n in 0..<tree.count {
+        if tree.isToken(n) {
+            continue
+        }
+        var open = -1
+        var close = -1
+        var c = tree.first(n)
+        while c >= 0 {
+            let k = tree.kinds[c]
+            if open < 0 and (
+                k == Kind.L_BRACE or k == Kind.L_PAREN or k == Kind.L_BRACK or k == Kind.STR_OPEN
+            ) {
+                open = c
+            }
+            if k == Kind.R_BRACE or k == Kind.R_PAREN or k == Kind.R_BRACK or k == Kind.STR_CLOSE {
+                close = c
+            }
+            c = tree.next(c)
+        }
+        if open >= 0 and close >= 0 {
+            // The line that closes it stays shown.
+            all.add(Fold(line(tree.starts[open]), line(tree.starts[close]) - 1, ""))
+        }
+    }
+    var out: List<Fold> = []
+    for f in all.filter({ f -> f.end > f.start }).sortedWith(
+        { x, y -> if x.start != y.start then x.start - y.start else y.end - x.end },
+    ) {
+        if out.isEmpty or out[out.count - 1].start != f.start {
+            out.add(f)
+        }
+    }
+    return out
+}
+
+// The ranges around `offset`, the smallest first.
+internal fun rangesAround(tree: Tree, offset: Int): List<(Int, Int)> {
+    let after = tokenAt(tree, offset, false)
+    let before = tokenAt(tree, offset, true)
+    let token = if after >= 0 and not isTrivia(tree.kinds[after]) then after else before
+    if token < 0 {
+        return [(0, tree.text.byteCount)]
+    }
+    var out = [(tree.starts[token], tree.ends[token])]
+    var n = tree.parents[token]
+    while n >= 0 {
+        let last = out[out.count - 1]
+        let r = (tree.starts[n], tree.ends[n])
+        if r != last and r.0 <= last.0 and r.1 >= last.1 {
+            out.add(r)
+        }
+        n = tree.parents[n]
+    }
+    return out
+}

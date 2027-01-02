@@ -178,7 +178,7 @@ pub fun exprStmt(e: Int): Stmt = Stmt(S_EXPR, e, -1, -1)
 // An arm of a `match`: its pattern and guard, or -1.
 pub value Arm(pub pat: Int, pub guard: Int, pub body: Int)
 
-pub class Expr(pub var kind: Int, pub var ty: Type, pub start: Int, pub end: Int) {
+pub class Expr(pub var kind: Int, pub var ty: Type, pub var start: Int, pub var end: Int) {
     pub var a: Int = -1
     pub var b: Int = -1
     pub var c: Int = -1
@@ -208,7 +208,7 @@ pub const P_NULL: Int = 8
 pub const P_SOME: Int = 9     // a
 pub const P_TYPE: Int = 10    // target, a: local or -1
 
-pub class Pat(pub var kind: Int, pub var ty: Type, pub start: Int, pub end: Int) {
+pub class Pat(pub var kind: Int, pub var ty: Type, pub var start: Int, pub var end: Int) {
     pub var a: Int = -1
     pub var b: Int = -1
     pub var items: List<Int> = []
