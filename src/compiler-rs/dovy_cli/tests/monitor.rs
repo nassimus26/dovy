@@ -168,6 +168,29 @@ fn a_running_program_is_watched_and_profiled() {
     ok(&["profile", "show", flight], &["samples", "hot"]);
     drop(watched);
 
+    // A program that starts while a tool looks for what killed programs
+    // left keeps its socket: `ps` here takes its time after its list.
+    let slow = tmp.join("slow-ps");
+    std::fs::create_dir_all(&slow).unwrap();
+    std::fs::write(slow.join("ps"), "#!/bin/sh\n/bin/ps \"$@\"\nsleep 2\n").unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(slow.join("ps")).status().unwrap().success());
+    let watched = start(&program, "on");
+    let looks = Command::new(&tool)
+        .args(["monitor", &watched.0.id().to_string(), "--once"])
+        .env("PATH", format!("{}:{}", slow.display(), std::env::var("PATH").unwrap()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let held = Command::new(&program).env("DOVY_PROFILED", "1").stdout(Stdio::null()).spawn().unwrap();
+    let mut held = Running(held);
+    Running(looks).0.wait().unwrap();
+    let id = Command::new("id").arg("-u").output().unwrap();
+    let socket = format!("/tmp/dovy-{}/{}.sock", String::from_utf8_lossy(&id.stdout).trim(), held.0.id());
+    assert!(held.0.try_wait().unwrap().is_none() && Path::new(&socket).exists(), "{socket} was removed");
+    drop((watched, held));
+
     // One that refuses goes on, and a process that is none is told apart.
     let mut closed = start(&program, "off");
     let pid = closed.0.id().to_string();
