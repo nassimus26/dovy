@@ -4,6 +4,7 @@
 package dev.dovy.intellij
 
 import com.intellij.execution.Executor
+import com.intellij.execution.actions.ConfigurationContext
 import com.intellij.execution.configurations.ConfigurationTypeUtil
 import com.intellij.execution.executors.DefaultRunExecutor
 import com.intellij.execution.runners.ProgramRunner
@@ -165,6 +166,15 @@ class DovyPluginTest : BasePlatformTestCase() {
         assertNotNull(DovyRunLineMarkerContributor().getInfo(main))
         assertNotNull(DovyRunLineMarkerContributor().getInfo(test))
         assertNull(DovyRunLineMarkerContributor().getInfo(file.findElementAt(source.indexOf("add("))!!))
+    }
+
+    fun testATestsNameIsOneArgument() {
+        val file = myFixture.configureByText("main.dovy", source)
+        val test = file.findElementAt(source.indexOf("test \""))!!
+        val made = ConfigurationContext(test).configurationsFromContext!!.single().configuration as DovyRunConfiguration
+        assertEquals("Test adds two numbers", made.name)
+        assertEquals("Test adds two numbers", made.suggestedName())
+        assertEquals(listOf("test", "--format", "teamcity", "adds two numbers"), made.commandLine().parametersList.parameters)
     }
 
     fun testErrorLinks() {

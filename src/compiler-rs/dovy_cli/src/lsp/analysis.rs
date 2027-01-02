@@ -850,6 +850,12 @@ impl Analysis {
                     | FACT_DECL
             )
         })?;
+        // A parameter or a local inside the declaration is not what the
+        // comment speaks of: only the declaration's own name is.
+        let part = token.parent_ancestors().take_while(|n| *n != decl).last();
+        if part.is_some_and(|n| !matches!(n.kind(), NAME | BIND_PAT | TUPLE_PAT | CTOR_PAT | LIST_PAT)) {
+            return None;
+        }
         let mut lines = Vec::new();
         // Doc comments are trivia before the declaration's first token,
         // inside it or before it.

@@ -21,15 +21,36 @@ const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b
 // Much more than the systems keep on the way.
 const SIZE: Int = 32_000_000
 
-// How much of `path`'s answer arrives for a client that asks for it, waits
-// several times the server's patience, then reads.
-fun unread(port: Int, path: String, trusted: TlsConfig?): Int {
+// How many servers are done with their clients.
+shared class Done {
+    var servers = 0
+
+    internal fun add() {
+        servers += 1
+    }
+
+    internal fun both(): Bool = servers == 2
+}
+
+// Waits for both servers, for a minute at most: one that gives nobody up is
+// never done. A client that read after a fixed time would be a good one for a
+// server that a busy machine lets answer later than that.
+fun finish(done: Done) {
+    let until = __monotonicNanos() + 60_000_000_000
+    while not done.both() and __monotonicNanos() < until {
+        sleep(20ms)
+    }
+}
+
+// How much of `path`'s answer arrives for a client that asks for it and
+// reads once the servers are done.
+fun unread(port: Int, path: String, trusted: TlsConfig?, done: Done): Int {
     let conn = TcpStream.connect("127.0.0.1", port).ok() ?? return -1
     let ask = "GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     var n = 0
     if trusted == null {
         _ = conn.writeText(ask)
-        sleep(2500ms)
+        finish(done)
         while true {
             let piece = conn.read(262144).ok() ?? break
             if piece.isEmpty {
@@ -40,7 +61,7 @@ fun unread(port: Int, path: String, trusted: TlsConfig?): Int {
     } else {
         let secure = TlsStream.over(conn, "localhost", trusted).ok() ?? return -1
         _ = secure.writeText(ask)
-        sleep(2500ms)
+        finish(done)
         while true {
             let piece = secure.read().ok() ?? break
             if piece.isEmpty {
@@ -71,14 +92,23 @@ fun main(): Result<Unit, HttpError> {
                 x.send(piece)
             }
         }
-    let plain = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = 300ms).bind()?
-    let secure = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = 300ms, tls = config).bind()?
-    let first = async { plain.serve(router, connections = 3) }
-    let second = async { secure.serve(router, connections = 3) }
+    let plain = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = 2s).bind()?
+    let secure = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = 2s, tls = config).bind()?
+    let done = Done()
+    let first = async {
+        let end = plain.serve(router, connections = 3)
+        done.add()
+        end
+    }
+    let second = async {
+        let end = secure.serve(router, connections = 3)
+        done.add()
+        end
+    }
     var clients: List<(String, Task<Int>)> = []
     for path in ["/whole", "/streamed", "/pieces"] {
-        clients.add(("http $path", async { unread(plain.port, path, null) }))
-        clients.add(("https $path", async { unread(secure.port, path, trusted) }))
+        clients.add(("http $path", async { unread(plain.port, path, null, done) }))
+        clients.add(("https $path", async { unread(secure.port, path, trusted, done) }))
     }
     for (name, client) in clients {
         let n = await client
