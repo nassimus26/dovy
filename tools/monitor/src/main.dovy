@@ -26,10 +26,14 @@ usage:
                                     record what fibers wait for, and where
   dovy profile memory PID [--for 30s] [--all] [-o NAME.html]
                                     record what allocates, and what stays live
+  dovy profile heap PID [--for 30s] [--all] [-o NAME.html]
+                                    a snapshot of all that lives and what holds
+                                    it; with --for, also where what was made
+                                    meanwhile was allocated
   dovy profile KIND [options] -- PROGRAM [ARGUMENTS]
                                     start a program built with `dovy build` and
-                                    record it (cpu, wall, locks or memory) from
-                                    its start until it ends, Ctrl-C or --for
+                                    record it (cpu, wall, locks, memory or heap)
+                                    from its start until it ends, Ctrl-C or --for
   dovy profile dump PID [-o NAME.dovyrec]
                                     write down what the flight recorder kept
   dovy profile show FILE [--top N]  the functions and lines of a recording
@@ -216,13 +220,14 @@ value Plan(
     // What the runtime calls it.
     pub get topic: String = match kind {
         "locks" -> "waits"
+        "heap"  -> "memory"
         else    -> kind
     }
 
     pub get start: String = match kind {
         "cpu"    -> "cpu start $hz"
-        "memory" -> if all { "memory start 1" } else { "memory start" }
-        else     -> "$topic start"
+        "locks"  -> "waits start"
+        else     -> if all { "memory start 1" } else { "memory start" }
     }
 }
 
@@ -245,7 +250,7 @@ fun planOf(kind: String, a: Args): Result<Plan, any Error> {
 const FLAGS: List<String> = ["--all", "--quiet"]
 const VALUED: List<String> = ["--for", "--hz", "-o", "--top", "--format", "--against"]
 
-fun isKind(what: String): Bool = ["cpu", "wall", "locks", "memory"].contains(what)
+fun isKind(what: String): Bool = ["cpu", "wall", "locks", "memory", "heap"].contains(what)
 
 // How a program was built, in one word for a recording's first line.
 fun buildOf(program: Attached): Result<String, any Error> {
@@ -261,6 +266,11 @@ fun collect(p: Plan, program: Attached, build: String, looks: List<String>, nano
         "cpu"  -> {
             program.ask("cpu stop")?
             program.ask("cpu read")?
+        }
+        "heap" -> {
+            let read = program.ask("heap")?
+            program.ask("memory stop")?
+            read
         }
         else   -> {
             // Read before it stops: afterwards blocks are freed unseen.
@@ -301,6 +311,8 @@ fun keep(p: Plan, text: String, name: String): Result<Unit, any Error> {
 fun tables(text: String, path: String, top: Int): Result<Unit, any Error> {
     if isFlight(text) {
         flight(parseFlight(text)?, top)
+    } else if isHeap(text) {
+        heap(parseHeap(text), top)
     } else if isMemory(text) {
         let (made, live) = parseMemory(text)
         memory(made, live, top)
@@ -310,6 +322,19 @@ fun tables(text: String, path: String, top: Int): Result<Unit, any Error> {
         report(load(path)?, top)
     }
     return Ok(Unit)
+}
+
+fun heap(s: Snapshot, top: Int) {
+    print("${s.blocks} blocks live, ${size(s.bytes)}")
+    if s.unseen > 0 {
+        print("and ${s.unseen} large blocks that nothing was seen to hold, ${size(s.unseenBytes)}")
+    }
+    print("")
+    events(s.held, "type", { it.what }, top) { n -> size(n) }
+    events(s.held, "held by", { "${it.what} < ${holders(it)}" }, top) { n -> size(n) }
+    if not s.made.isEmpty {
+        events(s.made, "allocated at, while recorded", { "${it.what}: ${it.site}" }, top) { n -> size(n) }
+    }
 }
 
 fun locks(recorded: List<Event>, top: Int) {
@@ -476,13 +501,16 @@ fun profile(args: List<String>): Result<Unit, any Error> {
     if isKind(what) and a.words.count == 2 {
         let pid = pidOf(a.words[1])?
         let p = planOf(what, a)?
-        let time = p.time ?? 30s
+        // A snapshot is of one moment, unless it is to say where things were
+        // allocated.
+        let atOnce = what == "heap" and p.time == null
+        let time = if atOnce { 0ms } else { p.time ?? 30s }
         let program = attach(pid)?
         let build = buildOf(program)?
-        if what != "wall" {
+        if what != "wall" and not atOnce {
             program.ask(p.start)?
         }
-        print("recording process $pid for ${brief(time.nanos)}")
+        print(if atOnce { "reading the heap of process $pid" } else { "recording process $pid for ${brief(time.nanos)}" })
         let start = Instant.now()
         var looks: List<String> = []
         if what == "wall" {
@@ -514,13 +542,20 @@ fun profile(args: List<String>): Result<Unit, any Error> {
     }
     if what == "show" and a.words.count == 2 {
         let text = fs.readText(a.words[1])?
-        let other = isFlight(text) or isMemory(text) or isWaits(text)
+        let other = isFlight(text) or isHeap(text) or isMemory(text) or isWaits(text)
         return tables(text, a.words[1], numberOf(a, "--top", if other { 15 } else { 30 }, 100000)?)
     }
     if what == "diff" and a.words.count == 3 {
         let (before, after) = (fs.readText(a.words[1])?, fs.readText(a.words[2])?)
-        if isMemory(before) != isMemory(after) or isWaits(before) != isWaits(after) {
-            return Err(ToolError("a recording of the memory or of the waits compares only with another"))
+        if isMemory(before) != isMemory(after) or isWaits(before) != isWaits(after) or isHeap(before) != isHeap(after) {
+            return Err(ToolError("a recording of the memory, of the heap or of the waits compares only with another"))
+        }
+        if isHeap(before) {
+            let top = numberOf(a, "--top", 15, 100000)?
+            let (x, y) = (parseHeap(before).held, parseHeap(after).held)
+            changes(x, y, "live, by type", { it.what }, top) { n -> size(n) }
+            changes(x, y, "held by", { "${it.what} < ${holders(it)}" }, top) { n -> size(n) }
+            return Ok(Unit)
         }
         if isWaits(before) {
             let top = numberOf(a, "--top", 15, 100000)?

@@ -324,6 +324,132 @@ fn a_program_is_recorded_from_its_start_to_its_end() {
     assert!(status == Some(1) && text.contains("missing"), "{text}");
 }
 
+/// `dovy profile heap`: every live block by what holds it, from a program
+/// whose fibers wait, compute and have ended.
+#[test]
+fn a_snapshot_of_the_heap_says_what_holds_each_block() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("heap");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let source = tmp.join("holds.dovy");
+    std::fs::write(
+        &source,
+        r#"class Item(pub let name: String, pub let n: Int)
+
+class Shelf() {
+    pub var items: List<Item> = []
+}
+
+// Two that hold each other, and nothing else holds.
+class Twin(pub let n: Int) {
+    pub var other: Twin? = null
+}
+
+value Entry(pub name: String, pub n: Int)
+
+lazy let table: List<Entry> = (0..<3000).toList().map { Entry("an entry of the table, number $it", it) }
+
+fun leave(n: Int) {
+    let a = Twin(n)
+    let b = Twin(-n)
+    a.other = b
+    b.other = a
+}
+
+fun keep(n: Int) {
+    let shelf = Shelf()
+    for i in 0..<n {
+        shelf.items.add(Item("item number $i of this shelf", i))
+    }
+    sleep(300s)
+    print(shelf.items.count)
+}
+
+fun compute(n: Int) {
+    var mine: List<Item> = []
+    for i in 0..<n {
+        mine.add(Item("one of those that are computed with $i", i))
+    }
+    var x = 0
+    while x >= 0 {
+        for item in mine {
+            x = (x * 31 + item.n) % 1000003
+        }
+    }
+    print(mine.count)
+}
+
+fun main() {
+    print(table.count)
+    for i in 1..50 {
+        leave(i)
+    }
+    async { keep(20000) }
+    async { compute(700) }
+    sleep(300s)
+}
+"#,
+    )
+    .unwrap();
+    let tool = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/monitor"), "heap/dovy-monitor");
+    let run = |args: &[&str]| {
+        let out = dovy().args(args).env("DOVY_MONITOR", &tool).current_dir(&tmp).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {text}");
+        text
+    };
+    for release in [false, true] {
+        let out = tmp.join(if release { "holds-release" } else { "holds" });
+        let mut c = dovy();
+        c.arg("build").args(release.then_some("--release")).arg(&source).arg("-o").arg(&out);
+        let built = c.output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let running = start(&out, "on");
+        let pid = running.0.id().to_string();
+        let text = run(&["profile", "heap", &pid, "-o", "one.dovyrec", "--top", "100"]);
+        let kept = std::fs::read_to_string(tmp.join("one.dovyrec")).unwrap();
+        // The blocks at the end of a path that starts as `steps`.
+        let held = |steps: &[&str], within: &str| {
+            kept.lines()
+                .filter(|l| {
+                    let mut parts = l.split('\t');
+                    parts.next().is_some_and(|p| p.starts_with("held "))
+                        && steps.iter().all(|s| parts.next() == Some(s))
+                        && l.contains(within)
+                })
+                .map(|l| l.split([' ', '\t']).nth(1).unwrap().parse::<u64>().unwrap())
+                .sum::<u64>()
+        };
+        // A variable that is no longer used may still show one of them, which
+        // is then nearer to the function than to the list, or the list itself.
+        let nearly = |n: u64, all: u64| assert!((all - 5..=all).contains(&n), "{n} of {all}: {text}");
+        nearly(held(&["[Item]", "[List<Item>]"], "\tkeep heap/holds.dovy:"), 20_000);
+        nearly(held(&["[text or numbers of Item]", "[Item]", "[List<Item>]"], "\tkeep "), 20_000);
+        nearly(held(&["[Item]", "[List<Item>]"], "\tcompute heap/holds.dovy:"), 700);
+        nearly(held(&["[text or numbers of List<Entry>]", "[List<Entry>]"], ""), 3000);
+        assert!(held(&["[List<Entry>]"], "(lazy let)") == 1 || held(&["[List<Entry>]"], "\tmain ") == 1, "{text}");
+        // What a loop left in registers may still show one of the twins.
+        assert!((98..=100).contains(&(held(&["[Twin]"], ""))), "{text}");
+        assert!(held(&["[Twin]"], "(held only by each other)") >= 96, "{text}");
+        assert!(text.contains("Item < List<Item> < ") && text.contains("keep (heap/holds.dovy:"), "{text}");
+        // The blocks of every path are those the allocator counts.
+        let (first, rest) = kept.split_once('\n').unwrap();
+        let sum: u64 = rest.lines().map(|l| l.split(' ').nth(1).unwrap().parse::<u64>().unwrap()).sum();
+        assert_eq!(first.split(' ').nth(1).unwrap(), sum.to_string(), "{first}");
+        // The program goes on, and a second look says the same.
+        run(&["profile", "heap", &pid, "--for", "200ms", "--all", "-o", "two.dovyrec"]);
+        let text = run(&["profile", "diff", "one.dovyrec", "two.dovyrec"]);
+        assert!(text.contains("live, by type"), "{text}");
+        assert!(run(&["monitor", &pid, "--once"]).contains("Processor"));
+    }
+    let json = run(&["profile", "export", "one.dovyrec", "--format", "json", "-o", "-"]);
+    for w in ["\"kind\":\"heap\"", "\"unit\":\"bytes\"", "\"unit\":\"blocks\"", "\"name\":\"[Shelf]\"", "Heap snapshot"]
+    {
+        assert!(json.contains(w), "no `{w}`: {json}");
+    }
+    let text = run(&["profile", "show", "one.dovyrec"]);
+    assert!(text.contains("blocks live") && text.contains("Item < List<Item>"), "{text}");
+}
+
 /// The tool takes the place of `dovy`, so that what an editor or a terminal
 /// sends to `dovy` reaches it, with the arguments as they were.
 #[test]

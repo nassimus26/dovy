@@ -25,7 +25,13 @@ pub(crate) struct Sample {
     fiber: AtomicUsize,
     /// The interrupted address, then the return addresses.
     stack: [AtomicUsize; DEPTH],
+    /// The interrupted address, the stack pointer, the frame pointer and the
+    /// end of the stack, then the registers, for a snapshot of the heap.
+    state_then: [AtomicUsize; 4 + REGISTERS],
 }
+
+/// The most general registers a processor here has.
+pub(crate) const REGISTERS: usize = 31;
 
 const FREE: u32 = 0;
 const ASKED: u32 = 1;
@@ -38,6 +44,7 @@ impl Sample {
             count: AtomicUsize::new(0),
             fiber: AtomicUsize::new(0),
             stack: [const { AtomicUsize::new(0) }; DEPTH],
+            state_then: [const { AtomicUsize::new(0) }; 4 + REGISTERS],
         }
     }
 
@@ -65,6 +72,23 @@ impl Sample {
         self.count.store(n, Ordering::Relaxed);
         self.fiber.store(fiber as usize, Ordering::Relaxed);
         self.state.store(TAKEN, Ordering::Release);
+    }
+
+    /// Called by the handler before [`Sample::take`]: where the carrier is,
+    /// and its registers.
+    pub(crate) fn note(&self, place: [usize; 4], registers: impl Iterator<Item = usize>) {
+        if self.state.load(Ordering::Acquire) == ASKED {
+            let all = place.into_iter().chain(registers).chain(core::iter::repeat(0));
+            for (to, v) in self.state_then.iter().zip(all) {
+                to.store(v, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// What [`Sample::note`] kept of the look that was taken, if there is one.
+    pub(crate) fn noted(&self) -> Option<[usize; 4 + REGISTERS]> {
+        (self.state.load(Ordering::Acquire) == TAKEN)
+            .then(|| core::array::from_fn(|i| self.state_then[i].load(Ordering::Relaxed)))
     }
 
     /// Called by the diagnostics thread: whether the carrier may be
@@ -438,6 +462,7 @@ fn request(line: &[u8], out: &mut Text) {
             out.push(b"ok\n");
         }
         (b"cpu", b"read") => recording(out),
+        (b"heap", _) => crate::heap::take(out),
         (b"flight", _) => crate::flight::read(out),
         (what @ (b"waits" | b"memory"), action) => {
             crate::watch::request(what == b"memory", action, words.next().and_then(number), out)
@@ -510,6 +535,27 @@ fn place(file: &[u8], line: u64, out: &mut Text) {
     out.push(b":");
     if line != 0 {
         out.int(line);
+    }
+}
+
+/// Have every carrier that runs something look at itself, and wait until
+/// they have; the looks stay to be read.
+pub(crate) fn look_at_all() {
+    if !sys::handle_profile(fiber::on_profile) {
+        return;
+    }
+    fiber::each_sample(|s| {
+        s.read(&mut [0; DEPTH]);
+    });
+    fiber::interrupt_carriers(true);
+    let until = sys::now() + PATIENCE;
+    loop {
+        let mut left = false;
+        fiber::each_sample(|s| left |= s.asked() && s.noted().is_none());
+        if !left || sys::now() > until {
+            return;
+        }
+        sys::pause(20_000);
     }
 }
 

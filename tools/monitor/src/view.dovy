@@ -7,8 +7,10 @@
 // below draws it in a browser and in VS Code, and the plugin for IntelliJ
 // draws it with the IDE's own components.
 
-// Whose code a place is in.
-fun originOf(place: String): String = match {
+// Whose code a place is in. An object that holds others, `[Cache]`, belongs
+// to the project's picture wherever its type comes from.
+fun originOf(place: String, name: String): String = match {
+    name.startsWith("[")  -> "project"
     place.isEmpty         -> "native"
     place.startsWith("<") -> "library"
     else                  -> "project"
@@ -45,7 +47,7 @@ class Seen(pub let name: String) {
         let where_ = place()
         let change = before
         let old = if change == null { "" } else { ",\"before\":$change" }
-        return "\"name\":${quoted(name)},\"place\":${quoted(where_)},\"origin\":\"${originOf(where_)}\",\"own\":$own,\"total\":$total$old"
+        return "\"name\":${quoted(name)},\"place\":${quoted(where_)},\"origin\":\"${originOf(where_, name)}\",\"own\":$own,\"total\":$total$old"
     }
 }
 
@@ -72,7 +74,7 @@ class Call(name: String) {
 fun projectOnly(r: Recording): Recording =
     r.copy(
         stacks = r.stacks.map { s ->
-            let own = s.frames.filter { originOf(it.place) == "project" }
+            let own = s.frames.filter { originOf(it.place, it.name) == "project" }
             Stack(s.count, if own.isEmpty { [Frame("(outside your code)", "")] } else { own })
         },
     )
@@ -188,6 +190,7 @@ fun summary(all: Graphs): String {
     let time = brief(all.nanos)
     var parts = match all.kind {
         "memory" -> ["Memory", "${all.samples} allocations recorded in $time"]
+        "heap"   -> ["Heap snapshot", "${all.samples} blocks live"]
         "locks"  -> ["Locks and waits", "${all.samples} waits in $time"]
         "wall"   -> ["Wall time", "${all.samples} samples in $time, ${all.hz} a second"]
         "flight" -> ["Flight recorder", "${all.samples} samples in $time, ${all.hz} a second"]
@@ -418,7 +421,7 @@ test "two recordings compare by share, the largest change first" {
 test "the test runner's place holds a space" {
     let frames = framesOf(["1", "__run <test runner>:23", "Map.get<Int, String> <prelude>:3047", "main src/main.dovy:3"])
     assert frames.map { it.name } == ["__run", "Map.get<Int, String>", "main"]
-    assert frames.map { originOf(it.place) } == ["library", "library", "project"]
+    assert frames.map { originOf(it.place, it.name) } == ["library", "library", "project"]
 }
 
 test "the summary says what was measured" {

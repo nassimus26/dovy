@@ -505,7 +505,11 @@ fn alloc_large(size: usize) -> *mut u8 {
     if !p.is_null() {
         counters::count(C::LargeAllocs);
         // SAFETY: a live block from `big_alloc`.
-        counters::add(C::LargeAllocBytes, unsafe { big_extent(p).1 } as u64);
+        unsafe {
+            let (raw, bytes) = big_extent(p);
+            counters::add(C::LargeAllocBytes, bytes as u64);
+            note_size(p, raw, bytes);
+        }
     }
     p
 }
@@ -580,6 +584,20 @@ unsafe fn big_extent(p: *mut u8) -> (*mut u8, usize) {
     }
 }
 
+/// Keep the size of the large block `p` in the word before the one that
+/// says where its memory starts: a snapshot of the heap reads it there, and
+/// knows by the two that a block is one (`large_at`).
+///
+/// # Safety
+/// `p` came from `big_alloc` and its memory starts at `raw`: 16 bytes
+/// before it at least, as both are multiples of 16.
+unsafe fn note_size(p: *mut u8, raw: *mut u8, bytes: usize) {
+    if p as usize - raw as usize >= 2 * size_of::<usize>() {
+        // SAFETY: inside the block, before what its user has.
+        unsafe { p.cast::<usize>().sub(2).write(bytes) };
+    }
+}
+
 /// Give the memory of a large block back.
 ///
 /// # Safety
@@ -592,7 +610,10 @@ unsafe fn big_release(p: *mut u8) {
             sys::unmap(start, len);
             counters::add(C::ReturnedBytes, len as u64);
         } else {
-            sys::dealloc(big_extent(p).0);
+            let raw = big_extent(p).0;
+            // What is left of it in free memory is no block.
+            p.cast::<usize>().sub(1).write(0);
+            sys::dealloc(raw);
         }
     }
 }
@@ -1264,16 +1285,20 @@ unsafe fn resize(p: *mut u8, size: usize) -> *mut u8 {
                     return q;
                 }
             }
+            p.cast::<usize>().sub(1).write(0);
             let moved = sys::realloc(raw, size + lead);
             if moved.is_null() {
+                p.cast::<usize>().sub(1).write(raw as usize);
                 return moved;
             }
             counters::count(C::LargeFrees);
             counters::add(C::LargeFreeBytes, before);
             counters::count(C::LargeAllocs);
-            counters::add(C::LargeAllocBytes, sys::usable_size(moved) as u64);
+            let bytes = sys::usable_size(moved);
+            counters::add(C::LargeAllocBytes, bytes as u64);
             let q = moved.add(lead);
             q.cast::<*mut u8>().sub(1).write(moved);
+            note_size(q, moved, bytes);
             q
         };
     };
@@ -1458,4 +1483,186 @@ pub(crate) unsafe fn spill_sometimes(pool: *mut Pool) {
             spill(pool, false);
         }
     }
+}
+
+// ---------------------------------------------------- a snapshot of the heap
+
+use crate::heap::{List, Memory};
+
+/// A chunk in a snapshot: its address, the number of its first block, and
+/// of each page its class and the number of its first block in the chunk.
+#[derive(Clone, Copy)]
+struct Carved {
+    at: usize,
+    first: usize,
+    classes: [u8; PAGES],
+    firsts: [u32; PAGES],
+}
+
+/// The blocks carved from pages in a snapshot (`heap`), free ones too, by
+/// number.
+pub(crate) struct Small {
+    /// By address.
+    chunks: List<Carved>,
+    pub(crate) count: usize,
+}
+
+impl Small {
+    pub(crate) const fn new() -> Small {
+        Small { chunks: List::new(), count: 0 }
+    }
+
+    /// Find the chunks.
+    pub(crate) fn find(&mut self, mem: &mut impl Memory) {
+        for root in 0..ROOTS {
+            let Some(leaf) = mem.word((&raw const MAP) as usize + root * 8).filter(|l| *l != 0) else { continue };
+            for w in 0..LEAF_BITS / 64 {
+                let mut bits = mem.word(leaf + w * 8).unwrap_or(0);
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let at = ((root << LEAF_SHIFT) + w * 64 + bit) << CHUNK_SHIFT;
+                    self.chunk(mem, at);
+                }
+            }
+        }
+    }
+
+    fn chunk(&mut self, mem: &mut impl Memory, at: usize) {
+        mem.readable(at, CHUNK);
+        let mut c = Carved { at, first: self.count, classes: [0; PAGES], firsts: [0; PAGES] };
+        if !mem.read(at, &mut c.classes) {
+            return;
+        }
+        let mut n = 0;
+        for (class, first) in c.classes.iter_mut().zip(&mut c.firsts) {
+            *class = if (*class as usize) < CLASSES { *class } else { 0 };
+            *first = n;
+            if *class != 0 {
+                n += (PAGE / (*class as usize * STEP)) as u32;
+            }
+        }
+        if self.chunks.push(c) {
+            self.count += n as usize;
+        }
+    }
+
+    fn holds(&self, a: usize) -> Option<&Carved> {
+        let all = self.chunks.all();
+        let i = all.partition_point(|c| c.at <= a).checked_sub(1)?;
+        (a - all[i].at < CHUNK).then(|| &all[i])
+    }
+
+    /// Whether `a` lies in a chunk.
+    pub(crate) fn covers(&self, a: usize) -> bool {
+        self.holds(a).is_some()
+    }
+
+    /// The number of the block that `a` lies in.
+    pub(crate) fn number(&self, a: usize) -> Option<usize> {
+        let c = self.holds(a)?;
+        let page = (a - c.at) >> PAGE_SHIFT;
+        let size = c.classes[page] as usize * STEP;
+        if size == 0 {
+            return None;
+        }
+        let k = (a & (PAGE - 1)) / size;
+        (k < PAGE / size).then_some(c.first + c.firsts[page] as usize + k)
+    }
+
+    /// The address and the size of block `i`.
+    pub(crate) fn extent(&self, i: usize) -> (usize, usize) {
+        let all = self.chunks.all();
+        let c = &all[all.partition_point(|c| c.first <= i) - 1];
+        let k = (i - c.first) as u32;
+        // The last of the pages that start there: those before it are empty.
+        let page = c.firsts.partition_point(|f| *f <= k) - 1;
+        let size = c.classes[page] as usize * STEP;
+        (c.at + (page << PAGE_SHIFT) + (k - c.firsts[page]) as usize * size, size)
+    }
+
+    /// Call `f` with the number of every block that is free in one of `pools`
+    /// or outside them; it says whether that is news.
+    pub(crate) fn each_free(&self, mem: &mut impl Memory, pools: &[usize], f: &mut dyn FnMut(usize) -> bool) {
+        // A list that is being changed may lead anywhere: it ends there.
+        let mut list = |mem: &mut dyn FnMut(usize) -> Option<usize>, first: usize| {
+            let mut at = first;
+            while at != 0 && self.number(at).is_some_and(&mut *f) {
+                at = mem(at).unwrap_or(0);
+            }
+        };
+        let field = |pool: usize, off: usize, class: usize| pool + off + class * 8;
+        for pool in pools {
+            for class in 1..CLASSES {
+                let mut word = |a: usize| mem.word(a);
+                for off in [core::mem::offset_of!(Pool, heads), core::mem::offset_of!(Pool, aside)] {
+                    let first = word(field(*pool, off, class)).unwrap_or(0);
+                    list(&mut word, first);
+                }
+                let next = word(field(*pool, core::mem::offset_of!(Pool, next), class)).unwrap_or(0);
+                let end = word(field(*pool, core::mem::offset_of!(Pool, end), class)).unwrap_or(0);
+                // The part of the page that was never handed out is one
+                // page at most.
+                let mut at = next;
+                while at != 0 && at < end && end - next <= PAGE {
+                    list(&mut |_| None, at);
+                    at += class * STEP;
+                }
+            }
+        }
+        for b in &BATCHES {
+            let mut word = |a: usize| mem.word(a);
+            let mut batch = word((&raw const b.first) as usize).unwrap_or(0);
+            while batch != 0 && self.covers(batch) {
+                list(&mut word, batch);
+                let next = word(batch + 8).unwrap_or(0);
+                batch = if next == batch { 0 } else { next };
+            }
+        }
+    }
+}
+
+/// Call `f` with the address of every pool there is, for [`Small::each_free`].
+pub(crate) fn each_pool_address(f: &mut dyn FnMut(usize)) {
+    crate::fiber::each_pool(|p| f(p as usize));
+    f((&raw const SHARED) as usize);
+}
+
+/// Call `f` with every large block that was freed and is kept for the next
+/// of its size, as `mem` has them.
+pub(crate) fn each_kept_large(mem: &mut impl Memory, f: &mut dyn FnMut(usize)) {
+    for i in 0..KEEP_SLOTS {
+        let at = (&raw const KEPT) as usize
+            + core::mem::offset_of!(Kept, blocks)
+            + i * size_of::<(*mut u8, usize)>()
+            + core::mem::offset_of!((*mut u8, usize), 0);
+        if let Some(p) = mem.word(at).filter(|p| *p != 0) {
+            f(p);
+        }
+    }
+    for bin in 0..HUGE_BINS {
+        let mut p = mem.word((&raw const HUGE) as usize + core::mem::offset_of!(Huge, heads) + bin * 8).unwrap_or(0);
+        // A list that is being changed may lead round: no more than these.
+        for _ in 0..1 << 16 {
+            if p == 0 {
+                break;
+            }
+            f(p);
+            p = mem.word(p).unwrap_or(0);
+        }
+    }
+}
+
+/// The large block at `at`, if the two words before it say that there is
+/// one: the bytes of its memory, and how many of them lie before it.
+pub(crate) fn large_at(mem: &mut impl Memory, at: usize) -> Option<(usize, usize)> {
+    let start = mem.word(at.checked_sub(8)?)?;
+    let size = mem.word(at.checked_sub(16)?)?;
+    let lead = at.checked_sub(start & !1)?;
+    let right = if start & 1 == 1 {
+        lead == MAPPED_LEAD && size != 0 && size.is_multiple_of(1 << 16)
+    } else {
+        start.is_multiple_of(16) && (16..=64 + BIG_PHASE + 8).contains(&lead) && size > LARGEST + lead
+    };
+    (right && size < 1 << ADDRESS_BITS).then_some((size, lead))
 }

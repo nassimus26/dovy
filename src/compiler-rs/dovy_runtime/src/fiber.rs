@@ -7666,6 +7666,10 @@ pub(crate) unsafe extern "C" fn on_profile(_: i32, _: *const u8, context: *const
     unsafe {
         let (pc, sp, fp) = sys::registers(context);
         let (sp, fp, high, id) = bounds(w, sp, fp);
+        if crate::heap::looks() {
+            let (at, n) = sys::general(context);
+            (*w).sample.note([pc, sp, fp, high], (0..n).map(|i| at.add(i).read_unaligned()));
+        }
         (*w).sample.take(pc, sys::link(context), sp, fp, high, id);
     }
 }
@@ -7820,6 +7824,69 @@ pub(crate) fn each_parked(f: &mut dyn FnMut(usize, &[u8], &[usize], u64)) -> usi
     // SAFETY: from `sys::alloc`, and no longer used.
     unsafe { sys::dealloc(seen.cast()) };
     more
+}
+
+/// Call `f` with the stack of every fiber, as `mem` has them, and what else
+/// its record holds, for a snapshot of the heap. Of one that runs it is not
+/// known where its stack is in use: only the end is given.
+pub(crate) fn each_stack(mem: &mut impl crate::heap::Memory, f: &mut dyn FnMut(crate::heap::Stack)) {
+    use core::mem::offset_of;
+    if !CHECKED || INIT.load(Ordering::Acquire) != 2 {
+        return;
+    }
+    let mut look = |mem: &mut dyn FnMut(usize) -> usize, p: usize, main: bool| {
+        // The bytes of the word they are in.
+        let mut byte = |off: usize| mem((p + off) & !7).to_ne_bytes()[(p + off) & 7];
+        if byte(offset_of!(Fiber, done)) != 0 {
+            return;
+        }
+        let (fresh, off_cpu) = (byte(offset_of!(Fiber, fresh)) != 0, byte(offset_of!(Fiber, off_cpu)) != 0);
+        let more = [mem(p + offset_of!(Fiber, context)), if fresh { mem(p + offset_of!(Fiber, arg)) } else { 0 }];
+        let mut s = crate::heap::Stack { sp: 0, high: 0, pc: 0, fp: 0, more, registers: 0 };
+        let mut idle_sp = 0;
+        if !fresh && !off_cpu {
+            let w = mem(p + offset_of!(Fiber, worker));
+            if w != 0 && mem(w + offset_of!(Worker, current)) == p {
+                idle_sp = mem(w + offset_of!(Worker, idle_sp));
+            }
+        }
+        if !fresh && (off_cpu || idle_sp != 0) {
+            let sp = if idle_sp != 0 { idle_sp.next_multiple_of(8) } else { mem(p + offset_of!(Fiber, sp)) };
+            let stack = mem(p + offset_of!(Fiber, stack));
+            if sp != 0 && (main || (sp >= stack && sp < stack + STACK_SIZE)) {
+                // What `switch` saved holds variables too.
+                (s.sp, s.high) = (sp, (sp | (STACK_SIZE - 1)) + 1);
+                s.fp = if idle_sp != 0 { 0 } else { mem(sp + FP_SLOT * 8) };
+            }
+        } else if !fresh {
+            let stack = if main { MAIN_STACK.load(Ordering::Relaxed) } else { mem(p + offset_of!(Fiber, stack)) };
+            s.high = stack + STACK_SIZE;
+        }
+        f(s);
+    };
+    let mut word = |a: usize| mem.word(a).unwrap_or(0);
+    // SAFETY: addresses of statics, and of the first worker's fiber.
+    unsafe {
+        let workers = word((&raw const WORKERS) as usize);
+        if MAIN_C_TOP.load(Ordering::Relaxed) != 0 && workers != 0 && !(*WORKERS).own_stack {
+            look(&mut word, workers + offset_of!(Worker, base), true);
+        }
+        let mut p = word((&raw const dovy_debug_fibers.head) as usize);
+        while p != 0 {
+            look(&mut word, p, false);
+            p = word(p + offset_of!(Fiber, listed_next));
+        }
+    }
+}
+
+/// Call `f` with the cell of every `lazy let` that was computed, as `mem`
+/// has them.
+pub(crate) fn each_lazy(mem: &mut impl crate::heap::Memory, f: &mut dyn FnMut(usize)) {
+    let mut o = mem.word((&raw const ONCES) as usize).unwrap_or(0);
+    while o != 0 {
+        f(mem.word(o + core::mem::offset_of!(Once, value)).unwrap_or(0));
+        o = mem.word(o + core::mem::offset_of!(Once, next)).unwrap_or(0);
+    }
 }
 
 /// Where `switch` saves the frame pointer, and how many words it pushes in

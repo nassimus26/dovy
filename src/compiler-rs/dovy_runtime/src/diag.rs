@@ -163,6 +163,9 @@ mod os {
     pub fn own(_: &[u8], out: &mut super::Text) {
         out.push(b"!this system has no profiler\n");
     }
+    pub fn with_copy(_: &crate::heap::Roots, out: &mut super::Text) {
+        out.push(b"!this system has no profiler\n");
+    }
 }
 
 #[cfg(any(
@@ -856,6 +859,154 @@ mod os {
             let n = read(from, bytes.as_mut_ptr().cast(), 8);
             wake();
             (n == 8).then(|| usize::from_ne_bytes(bytes[..8].try_into().unwrap_or([0; 8])))
+        }
+    }
+
+    /// This process's memory, in a copy of it that runs nothing else.
+    struct Own {
+        /// A pipe that no one else uses: the system refuses to write from
+        /// an address where nothing is.
+        pipe: [c_int; 2],
+        /// The pages that were tried, by number: whether they can be read.
+        tried: crate::heap::Table,
+        /// The megabytes that are known to be there.
+        known: crate::heap::Table,
+    }
+
+    impl Own {
+        fn page(&mut self, page: usize) -> bool {
+            if self.known.get(page >> 8, 0).is_some() {
+                return true;
+            }
+            if let Some(ok) = self.tried.get(page, 0) {
+                return ok == 1;
+            }
+            let mut byte = 0u8;
+            // SAFETY: `write` checks the address it is given; `byte` is
+            // writable, and the pipe holds one.
+            let ok = unsafe {
+                write(self.pipe[1], (page << 12) as *const c_void, 1) == 1
+                    && read(self.pipe[0], (&raw mut byte).cast(), 1) == 1
+            };
+            self.tried.put(page, 0, u32::from(ok));
+            ok
+        }
+    }
+
+    impl crate::heap::Memory for Own {
+        fn read(&mut self, at: usize, to: &mut [u8]) -> bool {
+            let Some(last) = at.checked_add(to.len().saturating_sub(1)) else { return false };
+            if !(at >> 12..=last >> 12).all(|page| self.page(page)) {
+                return false;
+            }
+            // SAFETY: every page can be read, and no other thread runs here.
+            unsafe { core::ptr::copy_nonoverlapping(at as *const u8, to.as_mut_ptr(), to.len()) };
+            true
+        }
+
+        fn readable(&mut self, at: usize, len: usize) {
+            for part in at >> 20..(at + len) >> 20 {
+                self.known.put(part, 0, 1);
+            }
+        }
+    }
+
+    /// Have a copy of this process, which shares its memory until one of the
+    /// two writes, read the heap and answer. The program waits for the copy
+    /// to be made and no longer, and nothing that goes wrong there harms it.
+    pub fn with_copy(roots: &crate::heap::Roots, out: &mut Text) {
+        unsafe extern "C" {
+            fn fork() -> c_int;
+            fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+            fn kill(pid: c_int, sig: c_int) -> c_int;
+            fn _exit(status: c_int) -> !;
+            fn signal(sig: c_int, handler: usize) -> usize;
+            #[cfg(target_os = "linux")]
+            fn alarm(seconds: u32) -> u32;
+        }
+        /// How long the copy may take, in milliseconds.
+        const PATIENCE: c_int = 300_000;
+        let mut fds: [c_int; 2] = [-1, -1];
+        // SAFETY: `fds` holds two descriptors; F_SETFD with FD_CLOEXEC.
+        unsafe {
+            if pipe(fds.as_mut_ptr()) != 0 {
+                out.push(b"!the system gives no pipe\n");
+                return;
+            }
+            fcntl(fds[0], 2, 1 as c_int);
+            fcntl(fds[1], 2, 1 as c_int);
+        }
+        // SAFETY: the copy has this thread alone. It takes no lock that
+        // another thread may have held, `malloc`'s aside, which the C
+        // library gives back to the copy, and leaves without running
+        // anything of the program's.
+        let pid = crate::watch::with_blocks(|| unsafe { fork() });
+        if pid == 0 {
+            // SAFETY: as above.
+            unsafe {
+                close(fds[0]);
+                // SIGSEGV and SIGBUS end the copy and say nothing.
+                for sig in [11, if cfg!(target_os = "macos") { 10 } else { 7 }] {
+                    signal(sig, 0);
+                }
+                #[cfg(target_os = "linux")]
+                alarm(PATIENCE as u32 / 1000);
+                let mut tries: [c_int; 2] = [-1, -1];
+                if pipe(tries.as_mut_ptr()) != 0 {
+                    _exit(1);
+                }
+                let mut own = Own { pipe: tries, tried: crate::heap::Table::new(), known: crate::heap::Table::new() };
+                let mut text = Text::new();
+                crate::heap::snapshot(&mut own, roots, &mut text);
+                let mut at = 0;
+                let bytes = text.bytes();
+                while at < bytes.len() {
+                    let n = write(fds[1], bytes.as_ptr().add(at).cast(), bytes.len() - at);
+                    if n <= 0 {
+                        _exit(1);
+                    }
+                    at += n as usize;
+                }
+                _exit(0);
+            }
+        }
+        // SAFETY: descriptors of this function; `buffer` is writable.
+        unsafe {
+            close(fds[1]);
+            if pid < 0 {
+                close(fds[0]);
+                out.push(b"!the system has no room for a copy of the program\n");
+                return;
+            }
+            let until = sys::now() + PATIENCE as u64 * 1_000_000;
+            let mut buffer = [0u8; 4096];
+            loop {
+                let mut from = PollFd { fd: fds[0], events: POLLIN, revents: 0 };
+                let left = until.saturating_sub(sys::now()) / 1_000_000;
+                let ready = poll(&mut from, 1, left as c_int);
+                if ready < 0 && *sys::errno_location() == 4 {
+                    continue;
+                }
+                let n = if ready > 0 { read(fds[0], buffer.as_mut_ptr().cast(), buffer.len()) } else { -1 };
+                if n < 0 && ready > 0 && *sys::errno_location() == 4 {
+                    continue;
+                }
+                if n <= 0 {
+                    break;
+                }
+                out.push(&buffer[..n as usize]);
+            }
+            close(fds[0]);
+            // It is done, or takes too long.
+            let mut status: c_int = 0;
+            if sys::now() >= until {
+                kill(pid, 9);
+            }
+            while waitpid(pid, &mut status, 0) < 0 && *sys::errno_location() == 4 {}
+            if status != 0 || out.bytes().is_empty() {
+                *out = Text::new();
+                out.push(b"!the heap could not be read\n");
+            }
         }
     }
 

@@ -946,6 +946,15 @@ mod imp {
                     0
                 }
             }
+            /// Where the general registers are, and how many.
+            ///
+            /// # Safety
+            /// As for [`registers`].
+            pub unsafe fn general(ctx: *const u8) -> (*const usize, usize) {
+                let (at, n) = if cfg!(target_arch = "aarch64") { (184, 31) } else { (40, 16) };
+                // SAFETY: as in `registers`.
+                (unsafe { ctx.add(at) }.cast(), n)
+            }
         }
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -1006,6 +1015,15 @@ mod imp {
                     let _ = ctx;
                     0
                 }
+            }
+            /// As on Linux.
+            ///
+            /// # Safety
+            /// As for [`registers`].
+            pub unsafe fn general(ctx: *const u8) -> (*const usize, usize) {
+                // SAFETY: as in `registers`.
+                let m = unsafe { ctx.add(48).cast::<*const u8>().read_unaligned().add(16) };
+                (m.cast(), if cfg!(target_arch = "aarch64") { 31 } else { 16 })
             }
         }
 
@@ -1102,7 +1120,7 @@ mod imp {
             }
         }
 
-        pub use os::{link, registers};
+        pub use os::{general, link, registers};
 
         /// Give `sig` its default action back and send it to the program
         /// again: it arrives when the handler that called returns.
@@ -1183,6 +1201,12 @@ mod imp {
         /// None: there is nothing to read here.
         pub unsafe fn link(_: *const u8) -> usize {
             0
+        }
+
+        /// # Safety
+        /// None: there is nothing to read here.
+        pub unsafe fn general(_: *const u8) -> (*const usize, usize) {
+            (core::ptr::null(), 0)
         }
 
         /// Run `handler` when `sig` arrives.
@@ -1350,7 +1374,7 @@ mod imp {
         ASKED.load(Ordering::SeqCst) as i64
     }
 
-    pub use fault::{again, handle_free, link, registers};
+    pub use fault::{again, general, handle_free, link, registers};
 
     /// The signal a carrier is interrupted with, for a look at its stack.
     const SIGPROF: c_int = 27;
@@ -1496,6 +1520,12 @@ mod imp {
     /// None: there is nothing to read here.
     pub unsafe fn link(_: *const u8) -> usize {
         0
+    }
+
+    /// # Safety
+    /// None: there is nothing to read here.
+    pub unsafe fn general(_: *const u8) -> (*const usize, usize) {
+        (core::ptr::null(), 0)
     }
 
     pub fn thread_id() -> usize {

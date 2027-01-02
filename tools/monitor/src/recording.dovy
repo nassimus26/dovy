@@ -141,6 +141,100 @@ pub fun isWaits(text: String): Bool = text.startsWith("waits ")
 
 pub fun isMemory(text: String): Bool = text.startsWith("memory ")
 
+pub fun isHeap(text: String): Bool = text.startsWith("heap ")
+
+// A snapshot of the heap: what lives, by what holds it.
+pub value Snapshot(
+    pub blocks: Int,
+    pub bytes: Int,
+    // Large blocks that live and that nothing was seen to hold, and their
+    // bytes.
+    pub unseen: Int,
+    pub unseenBytes: Int,
+    // For each path from a variable to blocks: their type, how many they are,
+    // their bytes, and what holds them: the nearest first, objects by their
+    // type, then the functions whose variable leads there.
+    pub held: List<Event>,
+    // Where those were made whose allocation was recorded.
+    pub made: List<Event>,
+)
+
+// The answer to `heap`.
+pub fun parseHeap(text: String): Snapshot {
+    let lines = text.split("\n")
+    let head = lines[0].split(" ")
+    let number = { i: Int -> if i < head.count { head[i].toInt() ?? 0 } else { 0 } }
+    var held: List<Event> = []
+    var made: List<Event> = []
+    for i in 1..<lines.count {
+        let parts = lines[i].split("\t")
+        let words = parts[0].split(" ")
+        if words.count != 3 {
+            continue
+        }
+        if words[0] == "held" and parts.count > 1 {
+            var frames = framesOf(parts)
+            let what = typeName(frames[0].name)
+            frames.removeAt(0)
+            held.add(Event(what, words[1].toInt() ?? 0, words[2].toInt() ?? 0, frames))
+        } else if words[0] == "made" {
+            let what = if words[2] == "-" { "(text or numbers)" } else { words[2] }
+            made.add(Event(what, 1, words[1].toInt() ?? 0, framesOf(parts)))
+        }
+    }
+    return Snapshot(number(1), number(2), number(3), number(4), held, made)
+}
+
+// `[Map<String,Int>]`, as a path has it, without its brackets; words in
+// parentheses for blocks that do not say their type.
+fun typeName(step: String): String {
+    let name = if step.startsWith("[") and step.endsWith("]") { step.drop(1).dropLast(1) } else { step }
+    return if name.startsWith("text or numbers") or name == "object" or name == "closure" { "($name)" } else { name }
+}
+
+// A snapshot as a recording: each block under what holds it, by bytes or by
+// how many there are.
+pub fun heldBy(s: Snapshot, blocks: Bool): Recording {
+    var stacks: List<Stack> = []
+    var total = 0
+    for e in s.held {
+        let n = if blocks { e.count } else { e.amount }
+        var frames = [Frame("[${e.what}]", "")]
+        for f in e.frames {
+            frames.add(f)
+        }
+        stacks.add(Stack(n, frames))
+        total += n
+    }
+    return Recording(0, total, 0, 1, stacks)
+}
+
+// What holds the blocks of `e`, in one line: `List<Node> < Cache < main`.
+// The functions behind the one whose variable it is are left out.
+pub fun holders(e: Event): String {
+    var steps: List<String> = []
+    for f in e.frames {
+        if f.name.startsWith("[") {
+            steps.add(typeName(f.name))
+        } else if f.place.isEmpty {
+            steps.add(f.name)
+        } else if not f.place.startsWith("<prelude>") {
+            steps.add("${f.name} (${f.place})")
+            break
+        }
+    }
+    // The middle of a long way tells least.
+    if steps.count > 6 {
+        var short = steps.take(3)
+        short.add("... ${steps.count - 5} more")
+        for last in steps.drop(steps.count - 2) {
+            short.add(last)
+        }
+        steps = short
+    }
+    return if steps.isEmpty { "(outside Dovy code)" } else { steps.join(" < ") }
+}
+
 // The allocations and the live blocks of `memory read`. A live block
 // stands for as many of its size as its bytes hold.
 pub fun parseMemory(text: String): (List<Event>, List<Event>) {
@@ -253,6 +347,17 @@ pub fun graphsOf(text: String, path: String): Result<Graphs, any Error> {
             Graph("Still live", "bytes", weighed(live)),
         ]
         return Ok(Graphs("memory", word(3), word(1).toInt() ?? 0, made.map { it.count }.sum(), 0, 0, graphs))
+    }
+    if isHeap(text) {
+        let s = parseHeap(text)
+        var graphs = [
+            Graph("Live memory, by what holds it", "bytes", heldBy(s, false)),
+            Graph("Live blocks, by what holds them", "blocks", heldBy(s, true)),
+        ]
+        if not s.made.isEmpty {
+            graphs.add(Graph("Where it was allocated, while recorded", "bytes", weighed(s.made)))
+        }
+        return Ok(Graphs("heap", word(5), 0, s.blocks, 0, 0, graphs))
     }
     if isFlight(text) {
         let f = parseFlight(text)?
@@ -548,4 +653,12 @@ pub fun parseFlight(text: String): Result<Flight, any Error> {
     let every = if head.count > 3 { head[3].toInt() ?? 0 } else { 0 }
     let cpu = Recording(span, samples, 0, if every > 0 { 1000000000 / every } else { 20 }, stacks)
     return Ok(Flight(head[1].toInt() ?? 0, head[2].toInt() ?? 0, span, cpu, waits, cycles, memory, figures))
+}
+
+test "a snapshot names what holds each block" {
+    let s = parseHeap("heap 12 400 1 9000 dev/cranelift/0.6.0\nheld 2 100\t[Item]\t[List<Item>]\tkeep src/main.dovy:4\tmain src/main.dovy:9\nheld 10 300\t[text or numbers of Item]\t(lazy let)\nmade 48 Item\tkeep src/main.dovy:3\n")
+    assert s.blocks == 12 and s.bytes == 400 and s.unseen == 1 and s.unseenBytes == 9000
+    assert s.held.map { "${it.count} ${it.what} < ${holders(it)}" } == ["2 Item < List<Item> < keep (src/main.dovy:4)", "10 (text or numbers of Item) < (lazy let)"]
+    assert heldBy(s, true).samples == 12 and heldBy(s, false).samples == 400
+    assert s.made.map { "${it.what} ${it.site}" } == ["Item keep (src/main.dovy:3)"]
 }

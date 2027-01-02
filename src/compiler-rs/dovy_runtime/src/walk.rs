@@ -26,6 +26,25 @@ pub(crate) unsafe fn walk(
     out: &mut [usize; DEPTH],
     from: usize,
 ) -> usize {
+    // SAFETY: guaranteed by the caller.
+    unsafe { walk_records((low, end), sp, fp, high, out, None, from) }
+}
+
+/// The same, and into `records` where the frame record of each is, which
+/// lies between what that function called had on the stack and what the
+/// function itself has.
+///
+/// # Safety
+/// As for [`walk`].
+pub(crate) unsafe fn walk_records(
+    (low, end): (usize, usize),
+    sp: usize,
+    fp: usize,
+    high: usize,
+    out: &mut [usize; DEPTH],
+    mut records: Option<&mut [usize; DEPTH]>,
+    from: usize,
+) -> usize {
     /// How far a frame record is searched for: the runtime's functions
     /// and C's callbacks below a Dovy frame.
     const SEARCH: usize = 64 * 1024;
@@ -58,6 +77,9 @@ pub(crate) unsafe fn walk(
             fp = a;
         }
         out[n] = word(fp + 8);
+        if let Some(r) = records.as_deref_mut() {
+            r[n] = fp;
+        }
         n += 1;
         at = fp + 16;
         fp = word(fp);

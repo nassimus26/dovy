@@ -458,6 +458,31 @@ fn read_heap(out: &mut Text) {
     BUSY.store(false, Ordering::Release);
 }
 
+/// Run `f` while no allocation is recorded, with what calls its argument on
+/// the address, the weight and the stack of each recorded block.
+pub(crate) fn with_blocks<R>(f: impl FnOnce() -> R) -> R {
+    fiber::short_lock(&BUSY);
+    let r = f();
+    BUSY.store(false, Ordering::Release);
+    r
+}
+
+/// Call `f` with the address, the size and the allocating stack of each
+/// recorded block that lives. Inside [`with_blocks`], or in a copy of the
+/// process that was made there.
+pub(crate) fn each_block(f: &mut dyn FnMut(usize, usize, &[usize])) {
+    // SAFETY: nobody changes the recording.
+    unsafe {
+        let heap = &*(&raw const HEAP);
+        for i in 0..heap.room {
+            let b = *heap.blocks.add(i);
+            if b.at != 0 {
+                f(b.at, b.weight, heap.made.stack(b.stack));
+            }
+        }
+    }
+}
+
 /// The name of the type of the block at `at`, from its header, which may
 /// not have been written yet: each address is one the system can read
 /// before it is followed.
