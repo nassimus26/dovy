@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Samples that are mostly zeros, such as the words of texts, kept as
+// their other values only: SciPy's compressed sparse rows.
+
+import tensor.{Tensor, tensor}
+
+// `rows` samples of `columns` features. The values of row `i`, and their
+// columns in increasing order, are at `starts[i]..<starts[i + 1]` of
+// `values` and `indices`.
+pub value Sparse(pub rows: Int, pub columns: Int, pub starts: List<Int>, pub indices: List<Int>, pub values: List<f64>) {
+    // [samples, features]
+    pub get shape: List<Int> = [rows, columns]
+
+    // How many values are kept.
+    pub get stored: Int = values.count
+
+    // All the values, zeros too.
+    pub fun dense(): Tensor<f64> {
+        var out = repeatedF(0.0, rows * columns)
+        for i in 0..<rows {
+            for p in starts[i]..<starts[i + 1] {
+                out[i * columns + indices[p]] += values[p]
+            }
+        }
+        return tensor(out, [rows, columns])
+    }
+
+    // The samples `picked`.
+    pub fun picked(picked: List<Int>): Sparse {
+        var s = [0]
+        var at: List<Int> = []
+        var v: List<f64> = []
+        for i in picked {
+            at.addAll(indices.slice(starts[i], starts[i + 1]))
+            v.addAll(values.slice(starts[i], starts[i + 1]))
+            s.add(at.count)
+        }
+        return Sparse(picked.count, columns, s, at, v)
+    }
+
+    // The sum over row `i` of its values times `w`, which starts at
+    // `from` in a longer list.
+    internal fun dotRow(i: Int, w: List<f64>, from: Int = 0): f64 {
+        var s = 0.0
+        for p in starts[i]..<starts[i + 1] {
+            s += values[p] * w[from + indices[p]]
+        }
+        return s
+    }
+
+    // `self` times `w`, of `k` columns.
+    internal fun times(w: List<f64>, k: Int): List<f64> {
+        var out = repeatedF(0.0, rows * k)
+        for i in 0..<rows {
+            for p in starts[i]..<starts[i + 1] {
+                for c in 0..<k {
+                    out[i * k + c] = out[i * k + c] + values[p] * w[indices[p] * k + c]
+                }
+            }
+        }
+        return out
+    }
+
+    // Its transpose times `w`, of `k` columns.
+    internal fun transposedTimes(w: List<f64>, k: Int): List<f64> {
+        var out = repeatedF(0.0, columns * k)
+        for i in 0..<rows {
+            for p in starts[i]..<starts[i + 1] {
+                for c in 0..<k {
+                    out[indices[p] * k + c] = out[indices[p] * k + c] + values[p] * w[i * k + c]
+                }
+            }
+        }
+        return out
+    }
+}
+
+// The samples `x` without their zeros.
+pub fun sparse(x: Tensor<f64>): Sparse {
+    let (v, n, d) = matrix(x, "sparse")
+    var starts = [0]
+    var at: List<Int> = []
+    var values: List<f64> = []
+    for i in 0..<n {
+        for j in 0..<d {
+            let e = v[i * d + j]
+            if e != 0.0 {
+                at.add(j)
+                values.add(e)
+            }
+        }
+        starts.add(at.count)
+    }
+    return Sparse(n, d, starts, at, values)
+}
+
+// Samples as maps from a feature to its value, as sparse rows of
+// `columns` features.
+pub fun sparseRows(samples: List<Map<Int, f64>>, columns: Int): Sparse {
+    var starts = [0]
+    var at: List<Int> = []
+    var values: List<f64> = []
+    for s in samples {
+        var keys: List<Int> = []
+        for (j, _) in s {
+            if j < 0 or j >= columns {
+                fail("sparseRows: feature ${j} of ${columns}")
+            }
+            keys.add(j)
+        }
+        keys.sort()
+        for j in keys {
+            at.add(j)
+            values.add(s[j] ?? 0.0)
+        }
+        starts.add(at.count)
+    }
+    return Sparse(samples.count, columns, starts, at, values)
+}
+
+// As `linearScores`, for sparse samples.
+internal fun sparseScores(x: Sparse, coef: Tensor<f64>, intercept: List<f64>, what: String): Tensor<f64> {
+    let k = coef.shape[0]
+    if k == 0 or coef.shape[1] != x.columns {
+        fail("${what}: fitted on ${coef.shape[1]} features, given ${x.columns}; call fit first")
+    }
+    let w = coef.toList()
+    var out: List<f64> = []
+    out.reserve(x.rows * k)
+    for i in 0..<x.rows {
+        for c in 0..<k {
+            out.add(intercept[c] + x.dotRow(i, w, c * x.columns))
+        }
+    }
+    return if k == 1 { tensor(out, [x.rows]) } else { tensor(out, [x.rows, k]) }
+}

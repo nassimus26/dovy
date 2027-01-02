@@ -51,6 +51,13 @@ pub trait Estimator {
     fun chances(x: Tensor<f64>): Chances? = null
     // The signed scores of `Scored`, for a model that gives them.
     fun margins(x: Tensor<f64>): Tensor<f64>? = null
+    // The same for sparse samples. The models used on texts work on them
+    // as they are; the others on a dense copy.
+    fun fitSparse(x: Sparse, y: Tensor<f64>) { fit(x.dense(), y) }
+    fun predictSparse(x: Sparse): Tensor<f64> = predict(x.dense())
+    fun chancesSparse(x: Sparse): Chances? = chances(x.dense())
+    fun marginsSparse(x: Sparse): Tensor<f64>? = margins(x.dense())
+    fun scoreSparse(x: Sparse, y: Tensor<f64>): f64 = if classifies() { accuracyScore(y, predictSparse(x)) } else { r2Score(y, predictSparse(x)) }
 }
 
 // The probability of each class for each row, `[samples, classes]`, and

@@ -493,3 +493,52 @@ internal fun smaller(a: f64, b: f64): f64 = if a < b { a } else { b }
 
 // `v`, or the nearer end of `low..high` when it is outside.
 internal fun within(v: f64, low: f64, high: f64): f64 = if v < low { low } else if v > high { high } else { v }
+
+// Lowers `f`, smooth, plus `l1` times the absolute values of the first
+// `held` entries, which puts some at exactly 0: accelerated proximal
+// gradient steps, sized by backtracking and restarted when they overshoot
+// (Beck and Teboulle; O'Donoghue and Candes). Stops when no entry could
+// move the sum by a slope above `tolerance`.
+internal fun minimizeSparse(x0: List<f64>, held: Int, l1: f64, f: (List<f64>) -> (f64, List<f64>), maxIter: Int, tolerance: f64): (List<f64>, Int) {
+    var x = x0
+    var y = x0
+    var t = 1.0
+    var step = 1.0
+    for round in 0..<maxIter {
+        let (fy, g) = f(y)
+        var next = y
+        while true {
+            var model = fy
+            for i in 0..<y.count {
+                let e = y[i] - step * g[i]
+                next[i] = if i >= held { e } else if e > l1 * step { e - l1 * step } else if e < -l1 * step { e + l1 * step } else { 0.0 }
+                let move = next[i] - y[i]
+                model += g[i] * move + move * move / (2.0 * step)
+            }
+            if f(next).0 <= model + 1e-14 * model.abs() or step < 1e-20 {
+                break
+            }
+            step /= 2.0
+        }
+        var off = 0.0
+        var turn = 0.0
+        for i in 0..<y.count {
+            off = larger(off, (next[i] - y[i]).abs() / step)
+            turn += (y[i] - next[i]) * (next[i] - x[i])
+        }
+        if off <= tolerance {
+            return (next, round + 1)
+        }
+        if turn > 0.0 {
+            t = 1.0
+        }
+        let after = (1.0 + (1.0 + 4.0 * t * t).sqrt()) / 2.0
+        for i in 0..<y.count {
+            y[i] = next[i] + (if turn > 0.0 { 0.0 } else { (t - 1.0) / after * (next[i] - x[i]) })
+        }
+        t = after
+        x = next
+        step *= 1.1
+    }
+    return (x, maxIter)
+}

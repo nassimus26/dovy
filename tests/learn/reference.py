@@ -475,6 +475,56 @@ def preprocess():
     return out
 
 
+TEXTS = [
+    "The cat sat on the mat, and the cat slept.", "Dogs chase cats; a dog barked at the cat!", "Stock prices fell as markets closed lower",
+    "Markets rallied: stock traders cheered prices", "The dog and the cat are friends", "Élan vital: naïve traders sold stock_options in 2024",
+    "My cat purrs while the dog sleeps on a mat", "Prices of stock rose, and markets closed higher",
+]
+ABOUT = [0, 0, 1, 1, 0, 1, 0, 1]
+
+
+@topic
+def text():
+    from sklearn.feature_extraction import text as t
+    from sklearn import naive_bayes as nb, linear_model as lm, svm, decomposition as d
+    y = np.array(ABOUT)
+    out = {"Y": y}
+    def words(name, v):
+        # The name of each column too, as the sum of its letters' codes.
+        m = v.fit_transform(TEXTS).toarray()
+        out[name] = m
+        out[name + "_NAMES"] = [sum(ord(c) * (i + 1) for i, c in enumerate(w)) for w in v.get_feature_names_out()]
+    words("COUNTS", t.CountVectorizer())
+    words("PAIRS", t.CountVectorizer(ngram_range=(1, 2), min_df=2, stop_words="english"))
+    words("LETTERS", t.CountVectorizer(analyzer="char", ngram_range=(2, 3), max_features=12))
+    words("IN_WORDS", t.CountVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=4, max_df=0.9, binary=True))
+    words("TFIDF", t.TfidfVectorizer())
+    words("TFIDF_OTHER", t.TfidfVectorizer(norm="l1", smooth_idf=False, sublinear_tf=True, min_df=2))
+    h = t.HashingVectorizer(n_features=32).transform(TEXTS).toarray()
+    out["HASHED"] = h
+    v = t.TfidfVectorizer()
+    x = v.fit_transform(TEXTS)
+    out["BAYES"] = nb.MultinomialNB().fit(x, y).predict_proba(x)
+    out["COMPLEMENT"] = nb.ComplementNB().fit(x, y).predict_proba(x)
+    out["BERNOULLI"] = nb.BernoulliNB().fit(x, y).predict_proba(x)
+    m = lm.LogisticRegression(tol=1e-10, max_iter=10000).fit(x, y)
+    out["LOGISTIC"] = m.predict_proba(x)
+    three = np.array([0, 0, 1, 1, 0, 2, 0, 2])
+    out["THREE"] = three
+    out["LOGISTIC_THREE"] = lm.LogisticRegression(tol=1e-10, max_iter=10000, class_weight="balanced").fit(x, three).predict_proba(x)
+    out["MARGIN"] = svm.LinearSVC(tol=1e-10, max_iter=1000000).fit(x, y).decision_function(x)
+    m = d.TruncatedSVD(3, algorithm="arpack").fit(x)
+    out["MEANING"], out["MEANING_RATIO"] = m.transform(x), m.explained_variance_ratio_
+    a, ya = data(50, 5, 61, spread=1.5)
+    two = ya < 2
+    out["A"], out["YA"], out["AT"], out["YT"] = a, ya, a[two], ya[two]
+    m = lm.LogisticRegression(C=0.3, l1_ratio=1.0, solver="saga", tol=1e-12, max_iter=200000).fit(a[two], ya[two])
+    out["L1"], out["L1_START"] = m.coef_, m.intercept_
+    m = lm.LogisticRegression(C=0.3, l1_ratio=0.5, solver="saga", tol=1e-12, max_iter=200000).fit(a, ya)
+    out["ELASTIC"] = m.predict_proba(a)
+    return out
+
+
 if __name__ == "__main__":
     import sklearn
     if not sklearn.__version__.startswith("1.10"):

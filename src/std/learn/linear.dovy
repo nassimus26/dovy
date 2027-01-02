@@ -103,7 +103,7 @@ internal fun repeatedF(value: f64, n: Int): List<f64> {
 // for more, minimized by L-BFGS as scikit-learn's default solver does.
 // The intercepts are not penalized; with several classes they are only
 // fixed up to a constant, and are given with mean 0.
-pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub tolerance: f64 = 1e-4) : Probabilistic {
+pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub tolerance: f64 = 1e-4, pub l1Ratio: Share = 0.0, pub balanced: Bool = false) : Probabilistic, Scored {
     pub var classes: List<Int> = []
     // `[classes, features]`, or `[1, features]` for two classes.
     pub var coef: Tensor<f64> = tensor([], [0, 0])
@@ -112,6 +112,16 @@ pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub t
 
     pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
         let (v, n, d) = matrix(x, "LogisticRegression")
+        learn(y, n, d, { p, k, ys, w, penalty -> if k == 2 { binaryLoss(p, v, n, d, ys, w, penalty) } else { softmaxLoss(p, v, n, d, k, ys, w, penalty) } })
+    }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) {
+        learn(y, x.rows, x.columns, { p, k, ys, w, penalty -> sparseLogLoss(p, x, if k == 2 { 1 } else { k }, ys, w, penalty) })
+    }
+
+    // `of` gives the loss and its gradient at some weights, for `k`
+    // classes, the targets, the samples' weights and the L2 penalty.
+    fun learn(y: Tensor<f64>, n: Int, d: Int, of: (List<f64>, Int, List<Int>, List<f64>, f64) -> (f64, List<f64>)) {
         let labels = labelsOf(y, n, "LogisticRegression")
         classes = classesOf(labels)
         let k = classes.count
@@ -126,32 +136,35 @@ pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub t
         for l in labels {
             ys.add(index[l] ?? 0)
         }
+        let w = if balanced { balancedWeights(ys.map { f64(it) }, k) } else { repeatedF(1.0, n) }
         // The mean loss plus the penalty over `n`, as scikit-learn: the
         // same minimum as the summed loss, better scaled for L-BFGS.
-        let penalty = alpha / f64(n)
-        if k == 2 {
-            let f = { p: List<f64> -> binaryLoss(p, v, n, d, ys, penalty) }
-            let (p, it) = minimize(repeatedF(0.0, d + 1), f, maxIter, tolerance)
-            iterations = it
-            coef = tensor(p.slice(0, d), [1, d])
-            intercept = tensor([p[d]], [1])
-        } else {
-            let f = { p: List<f64> -> softmaxLoss(p, v, n, d, k, ys, penalty) }
-            let (p, it) = minimize(repeatedF(0.0, k * (d + 1)), f, maxIter, tolerance)
-            iterations = it
-            var b = p.slice(k * d)
-            var mean = 0.0
-            for value in b {
-                mean += value
-            }
-            mean = mean / f64(k)
-            for i in 0..<k {
-                b[i] = b[i] - mean
-            }
-            coef = tensor(p.slice(0, k * d), [k, d])
-            intercept = tensor(b, [k])
+        let penalty = alpha * (1.0 - l1Ratio) / f64(n)
+        let width = if k == 2 { 1 } else { k }
+        let f = { p: List<f64> -> of(p, k, ys, w, penalty) }
+        let start = repeatedF(0.0, width * (d + 1))
+        let (p, it) = if l1Ratio == 0.0 { minimize(start, f, maxIter, tolerance) } else { minimizeSparse(start, width * d, alpha * l1Ratio / f64(n), f, 50 * maxIter, tolerance) }
+        iterations = it
+        var b = p.slice(width * d)
+        if width > 1 and l1Ratio == 0.0 {
+            let mean = meanAndDeviation(b).0
+            b = b.map { it - mean }
         }
+        coef = tensor(p.slice(0, width * d), [width, d])
+        intercept = tensor(b, [width])
     }
+
+    // The logarithm of the odds of the second of two classes, or one
+    // score per class.
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef, intercept, "LogisticRegression")
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+
+    pub override fun marginsSparse(x: Sparse): Tensor<f64>? = sparseScores(x, coef, intercept.toList(), "LogisticRegression")
+
+    pub override fun chancesSparse(x: Sparse): Chances? = Chances(classes, tensor(chancesOf(sparseScores(x, coef, intercept.toList(), "LogisticRegression").toList(), x.rows, coef.shape[0]), [x.rows, classes.count]))
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = highestScore(sparseScores(x, coef, intercept.toList(), "LogisticRegression"), classes)
 
     // The probability of each class for each row: `[samples, classes]`.
     pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
@@ -228,7 +241,7 @@ internal fun softplus(z: f64): f64 = if z > 0.0 { z + (-z).exp().log1p() } else 
 
 // The penalized loss of two classes and its gradient: `p` is the weights,
 // then the intercept.
-fun binaryLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, ys: List<Int>, penalty: f64): (f64, List<f64>) {
+fun binaryLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, ys: List<Int>, w: List<f64>, penalty: f64): (f64, List<f64>) {
     var loss = 0.0
     var g = repeatedF(0.0, d + 1)
     for r in 0..<n {
@@ -238,8 +251,8 @@ fun binaryLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, ys: List<Int>, penalt
         }
         let y = f64(ys[r])
         // -log p(y): softplus(z) - y z.
-        loss += softplus(z) - y * z
-        let e = sigmoid(z) - y
+        loss += w[r] * (softplus(z) - y * z)
+        let e = w[r] * (sigmoid(z) - y)
         for j in 0..<d {
             g[j] = g[j] + e * x[r * d + j]
         }
@@ -259,7 +272,7 @@ fun binaryLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, ys: List<Int>, penalt
 
 // The penalized multinomial loss and its gradient: `p` is the weights of
 // each class (`k` rows of `d`), then the `k` intercepts.
-fun softmaxLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, k: Int, ys: List<Int>, penalty: f64): (f64, List<f64>) {
+fun softmaxLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, k: Int, ys: List<Int>, w: List<f64>, penalty: f64): (f64, List<f64>) {
     var loss = 0.0
     var g = repeatedF(0.0, k * (d + 1))
     var z = repeatedF(0.0, k)
@@ -280,9 +293,9 @@ fun softmaxLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, k: Int, ys: List<Int
             total += (z[cl] - top).exp()
         }
         let lse = top + total.log()
-        loss += lse - z[ys[r]]
+        loss += w[r] * (lse - z[ys[r]])
         for cl in 0..<k {
-            let e = (z[cl] - lse).exp() - (if cl == ys[r] { 1.0 } else { 0.0 })
+            let e = w[r] * ((z[cl] - lse).exp() - (if cl == ys[r] { 1.0 } else { 0.0 }))
             for j in 0..<d {
                 g[cl * d + j] = g[cl * d + j] + e * x[r * d + j]
             }
@@ -294,6 +307,39 @@ fun softmaxLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, k: Int, ys: List<Int
     for i in 0..<g.count {
         g[i] = g[i] * scale
     }
+    for i in 0..<k * d {
+        loss += 0.5 * penalty * p[i] * p[i]
+        g[i] = g[i] + penalty * p[i]
+    }
+    return (loss, g)
+}
+
+// As `binaryLoss`, for one score per row (`k` 1), and `softmaxLoss`, for
+// sparse samples.
+fun sparseLogLoss(p: List<f64>, x: Sparse, k: Int, ys: List<Int>, w: List<f64>, penalty: f64): (f64, List<f64>) {
+    let d = x.columns
+    var loss = 0.0
+    var g = repeatedF(0.0, k * (d + 1))
+    for r in 0..<x.rows {
+        var z: List<f64> = []
+        for c in 0..<k {
+            z.add(p[k * d + c] + x.dotRow(r, p, c * d))
+        }
+        let lse = if k == 1 { softplus(z[0]) } else { logSumExp(z) }
+        loss += w[r] * (lse - (if k == 1 { f64(ys[r]) * z[0] } else { z[ys[r]] }))
+        for c in 0..<k {
+            let y = if k == 1 { f64(ys[r]) } else if c == ys[r] { 1.0 } else { 0.0 }
+            let e = w[r] * ((z[c] - lse).exp() - y)
+            for q in x.starts[r]..<x.starts[r + 1] {
+                let at = c * d + x.indices[q]
+                g[at] = g[at] + e * x.values[q]
+            }
+            g[k * d + c] = g[k * d + c] + e
+        }
+    }
+    let scale = 1.0 / f64(x.rows)
+    loss *= scale
+    g = g.map { it * scale }
     for i in 0..<k * d {
         loss += 0.5 * penalty * p[i] * p[i]
         g[i] = g[i] + penalty * p[i]

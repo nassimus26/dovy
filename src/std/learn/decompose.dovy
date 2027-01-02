@@ -145,6 +145,54 @@ pub class TruncatedSVD(pub count: AtLeastOne = 2) : Transformer {
         explainedVarianceRatio = explainedVariance.map { it / total }
     }
 
+    // For sparse samples with many features: the directions are found by
+    // repeated products, without any dense copy.
+    pub fun fitSparse(x: Sparse) {
+        let (n, d) = (x.rows, x.columns)
+        let most = if n < d { n } else { d }
+        if count > most {
+            fail("TruncatedSVD: ${count} directions for ${n} samples of ${d} features")
+        }
+        // A few more than asked make the ones asked settle quickly.
+        let k = if count + 10 < most { count + 10 } else { most }
+        var random = Random(seed = 0)
+        var q = perpendicular(allRows(d * k).map { random.normal() }, d, k)
+        var last = repeatedF(0.0, k)
+        for _ in 0..<300 {
+            q = perpendicular(x.transposedTimes(x.times(q, k), k), d, k)
+            let now = symmetricEigen(gram(x.times(q, k), n, k), k).0
+            let still = allRows(count).all { (now[it] - last[it]).abs() <= 1e-14 * now[0] }
+            last = now
+            if still {
+                break
+            }
+        }
+        // The best directions within the space found.
+        let (e, turn) = symmetricEigen(gram(x.times(q, k), n, k), k)
+        let found = transposedList(product(q, d, k, transposedList(turn, k, k), k), d, k)
+        var right: List<f64> = []
+        for c in 0..<count {
+            right.addAll(upright(found.slice(c * d, c * d + d)))
+        }
+        components = tensor(right, [count, d])
+        singularValues = e.slice(0, count).map { larger(it, 0.0).sqrt() }
+        explainedVariance = variances(transformSparse(x).toList(), n, count)
+        var squares = 0.0
+        for v in x.values {
+            squares += v * v
+        }
+        var total = squares / f64(n)
+        for m in x.transposedTimes(repeatedF(1.0 / f64(n), n), 1) {
+            total -= m * m
+        }
+        explainedVarianceRatio = explainedVariance.map { it / total }
+    }
+
+    pub fun transformSparse(x: Sparse): Tensor<f64> {
+        checkFitted(components.shape[1], x.columns, "TruncatedSVD")
+        return tensor(x.times(transposedList(components.toList(), count, x.columns), count), [x.rows, count])
+    }
+
     pub fun transform(x: Tensor<f64>): Tensor<f64> {
         let (v, n, d) = matrix(x, "TruncatedSVD")
         checkFitted(components.shape[1], d, "TruncatedSVD")
@@ -156,6 +204,34 @@ pub class TruncatedSVD(pub count: AtLeastOne = 2) : Transformer {
         checkFitted(count, k, "TruncatedSVD")
         return tensor(product(v, n, k, components.toList(), components.shape[1]), [n, components.shape[1]])
     }
+}
+
+// The `k` columns of `a` (`n` rows) made perpendicular and of length 1.
+internal fun perpendicular(a: List<f64>, n: Int, k: Int): List<f64> {
+    var c = transposedList(a, n, k)
+    for j in 0..<k {
+        // Twice, as the first pass leaves rounding errors.
+        for _ in 0..<2 {
+            for p in 0..<j {
+                var s = 0.0
+                for i in 0..<n {
+                    s += c[p * n + i] * c[j * n + i]
+                }
+                for i in 0..<n {
+                    c[j * n + i] = c[j * n + i] - s * c[p * n + i]
+                }
+            }
+        }
+        var length = 0.0
+        for i in 0..<n {
+            length += c[j * n + i] * c[j * n + i]
+        }
+        length = length.sqrt()
+        for i in 0..<n {
+            c[j * n + i] = if length > 1e-200 { c[j * n + i] / length } else { 0.0 }
+        }
+    }
+    return transposedList(c, k, n)
 }
 
 // The variance of each column.
