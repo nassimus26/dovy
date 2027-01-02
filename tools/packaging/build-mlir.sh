@@ -9,11 +9,12 @@
 #
 # LLVMDIR is an LLVM with MLIR, and TARGET its system: linux-x64 or
 # linux-arm64 (/usr/lib/llvm-18, from Ubuntu's mlir-18-tools), macos-arm64 or
-# macos-x64 (Homebrew's llvm@18), or windows-x64 (the folder of LLVM's own
-# archive for Windows). Writes OUTDIR/dovy-mlir-TARGET.tar.gz, .zip for
-# Windows: `mlir-opt` and `mlir-translate` in `bin`, the libraries they load
-# in `lib`, except the system's own, and the license of each in `licenses`.
-# On Linux it needs dpkg, to find those, and patchelf; on Windows, 7z.
+# macos-x64 (Homebrew's llvm@18), or windows-x64 (what get-mlir.sh makes of
+# conda-forge's packages, with their licenses in `licenses`). Writes
+# OUTDIR/dovy-mlir-TARGET.tar.gz, .zip for Windows: `mlir-opt` and
+# `mlir-translate` in `bin`, the libraries they load in `lib`, except the
+# system's own, and the license of each in `licenses`. On Linux it needs
+# dpkg, to find those, and patchelf; on Windows, 7z.
 set -eu
 [ $# -eq 3 ] || { echo "usage: $0 LLVMDIR TARGET OUTDIR" >&2; exit 2; }
 llvm="$1" target="$2" out="$3"
@@ -26,7 +27,7 @@ stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 name="dovy-mlir-$target"
 mkdir -p "$stage/$name/bin" "$stage/$name/licenses" "$out"
-# The tools for Windows load no library but the system's.
+# Windows looks for a tool's libraries beside it.
 case "$target" in windows-*) ;; *) mkdir -p "$stage/$name/lib" ;; esac
 
 # The tools run from the component, by themselves, and read a module.
@@ -91,7 +92,10 @@ windows-*)
     for tool in mlir-opt mlir-translate; do
         cp "$llvm/bin/$tool.exe" "$stage/$name/bin/"
     done
-    cp "$llvm/include/llvm/Support/LICENSE.TXT" "$stage/$name/licenses/llvm"
+    # The other libraries they load are Microsoft's, which come with the
+    # Visual C++ tools a build for Windows needs anyway.
+    cp "$llvm/bin/zlib.dll" "$llvm/bin/zstd.dll" "$stage/$name/bin/"
+    cp "$llvm"/licenses/* "$stage/$name/licenses/"
     works .exe
     (cd "$stage" && 7z a -bd "$name.zip" "$name" >/dev/null)
     mv -f "$stage/$name.zip" "$out/"
