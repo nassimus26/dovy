@@ -232,11 +232,11 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .home-pkgs { margin-top: 26px; }
 .home-pkgs h3 { margin: 0 0 10px; font-size: 1.15rem; }
 .home-pkgs h3 small { font-size: .85rem; font-weight: 400; color: var(--ink-2); }
-.home-pkgs dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 28px; margin: 0; }
-@media (max-width: 1000px) { .home-pkgs dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.home-pkgs .wide { grid-column: span 2; }
-.home-pkgs .all { grid-column: 1 / -1; }
-@media (max-width: 640px) { .home-pkgs dl { grid-template-columns: 1fr; gap: 12px; } .home-pkgs .wide { grid-column: auto; } }
+/* Columns that fill from top to bottom: a short group leaves no hole beside a long one. */
+.home-pkgs dl { columns: 3; column-gap: 32px; margin: 0; }
+.home-pkgs dl > div { break-inside: avoid; padding-bottom: 20px; }
+@media (max-width: 1000px) { .home-pkgs dl { columns: 2; } }
+@media (max-width: 640px) { .home-pkgs dl { columns: 1; } .home-pkgs dl > div { padding-bottom: 14px; } }
 .home-pkgs dt { font-size: .8rem; font-weight: 700; color: var(--ink-2); margin-bottom: 2px; }
 .home-pkgs dd { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: .92rem; }
 

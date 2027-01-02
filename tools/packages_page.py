@@ -161,8 +161,7 @@ def home(index):
             links.append(f'<a href="ecosystem.html#{slug(UI_PARTS)}">{UI_PARTS}</a>')
         # A long list takes two columns of the page, one of packages new to
         # GROUPS the whole width.
-        wide = ' class="all"' if title == MORE else ' class="wide"' if len(rows) > 10 else ""
-        out += f'        <div{wide}><dt>{html.escape(title)}</dt><dd>{"".join(links)}</dd></div>\n'
+        out += f'        <div><dt>{html.escape(title)}</dt><dd>{"".join(links)}</dd></div>\n'
     return out + '        '
 
 
