@@ -2883,12 +2883,35 @@ fn the_home_page_service_runs_as_shown() {
         let code = unescape(&code[..code.find("</code>").unwrap()]);
         let out = &card[p + prompt.len()..];
         let shown = unescape(&out[..out.find("</div>").unwrap()]);
+        // A second command may follow: the same program `with` another call.
+        let second = format!("<span class=\"prompt\">$ dovy run {name}    # with ");
+        let (shown, changed) = match shown.split_once(&second) {
+            Some((first, rest)) => (first.to_string(), rest.split_once("</span>")),
+            None => (shown, None),
+        };
         let dir = std::env::temp_dir().join(format!("dovy-home-{}-{seen}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(name), code).unwrap();
+        std::fs::write(dir.join(name), &code).unwrap();
         let got = dovy(&dir, &["run", name]);
-        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(lines(&got), lines(&shown), "{name}");
+        if let Some((call, shown)) = changed {
+            // `connect(70000)` takes the place of the call with a number, `connect(8080)`.
+            let open = call.find('(').unwrap() + 1;
+            let at = code
+                .match_indices(&call[..open])
+                .map(|(i, _)| i)
+                .find(|i| code[i + open..].starts_with(|c: char| c.is_ascii_digit()))
+                .unwrap_or_else(|| panic!("{name}: no call for `{call}` to replace"));
+            let end = at + code[at..].find(')').unwrap() + 1;
+            std::fs::write(dir.join(name), format!("{}{call}{}", &code[..at], &code[end..])).unwrap();
+            let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["run", name]).current_dir(&dir).output().unwrap();
+            assert!(!out.status.success(), "{name} with {call} is refused");
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            for line in lines(shown) {
+                assert!(lines(&said).contains(&line), "{name} with {call}: no line `{line}` in\n{said}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
         seen += 1;
     }
     assert!(seen >= 2, "the home page shows its examples");
