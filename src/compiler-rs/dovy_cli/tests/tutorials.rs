@@ -2864,8 +2864,18 @@ fn unescape(html: &str) -> String {
     html.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 }
 
+/// What `dovy` says of a program it must refuse.
+fn refused(dir: &Path, args: &[&str]) -> String {
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(dir).env("NO_COLOR", "1").output().unwrap();
+    assert!(!out.status.success(), "`dovy {}` in {} was to fail", args.join(" "), dir.display());
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
 /// Every example on the home page (one per tab) runs and prints what the
-/// page shows.
+/// page shows. A second run, `$ dovy run port.dovy    # with connect(70000)`,
+/// is of the program with that call in place of the one that has a number
+/// there: it does not compile, and the page shows lines of what `dovy` says.
 #[test]
 fn the_home_page_service_runs_as_shown() {
     let html = std::fs::read_to_string(repo().join("site/index.html")).unwrap();
@@ -2882,13 +2892,35 @@ fn the_home_page_service_runs_as_shown() {
         let code = &card[card.find("<code class=\"dovy\">").unwrap() + "<code class=\"dovy\">".len()..];
         let code = unescape(&code[..code.find("</code>").unwrap()]);
         let out = &card[p + prompt.len()..];
-        let shown = unescape(&out[..out.find("</div>").unwrap()]);
+        let shown = &out[..out.find("</div>").unwrap()];
+        let again = format!("<span class=\"prompt\">$ dovy run {name}    # with ");
+        let (shown, second) = match shown.split_once(&again) {
+            Some((first, second)) => (first, Some(second.split_once("</span>").expect("the second run's prompt ends"))),
+            None => (shown, None),
+        };
+        let shown = unescape(shown);
         let dir = std::env::temp_dir().join(format!("dovy-home-{}-{seen}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(name), code).unwrap();
+        std::fs::write(dir.join(name), &code).unwrap();
         let got = dovy(&dir, &["run", name]);
-        std::fs::remove_dir_all(&dir).ok();
         assert_eq!(lines(&got), lines(&shown), "{name}");
+        if let Some((call, shown)) = second {
+            let call = unescape(call);
+            let callee = &call[..=call.find('(').expect("a call")];
+            let at = code
+                .match_indices(callee)
+                .map(|(i, _)| i)
+                .find(|i| code[i + callee.len()..].starts_with(|c: char| c.is_ascii_digit()))
+                .unwrap_or_else(|| panic!("{name}: no `{callee}` with a number"));
+            let end = at + code[at..].find(')').unwrap() + 1;
+            std::fs::write(dir.join(name), format!("{}{call}{}", &code[..at], &code[end..])).unwrap();
+            let got = lines(&refused(&dir, &["run", name]));
+            let mut said = got.iter();
+            for line in lines(&unescape(shown)) {
+                assert!(said.any(|l| *l == line), "{name} with {call}: no `{line}` in order in {got:#?}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
         seen += 1;
     }
     assert!(seen >= 2, "the home page shows its examples");
