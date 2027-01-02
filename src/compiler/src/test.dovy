@@ -560,7 +560,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     var toRun: List<Int> = []
     var i = 0
     for k in selected {
-        if tests[k].ignore != null and (args.filter ?? "\u{0}") != tests[k].name {
+        if tests[k].ignore != null and not isNamed(tests[k], args.filter ?? "\u{0}") {
             ignored.add(k)
         } else {
             toRun.add(k)
@@ -921,12 +921,16 @@ fun statusOf(status: Int): String {
     return "signal: $signal$name"
 }
 
+// Whether `filter` is exactly the name of `t`: that of a benchmark with
+// parameters is the one of all its runs too.
+fun isNamed(t: TestDecl, filter: String): Bool = t.name == filter or t.of == filter
+
 // The tests a run selects, by filter and tag, in order.
 fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest, affected: List<Bool>?): List<Int> {
     let filter = args.filter
     var anyExact = false
     for t in tests {
-        if filter != null and t.name == filter {
+        if filter != null and isNamed(t, filter) {
             anyExact = true
         }
     }
@@ -944,7 +948,7 @@ fun selectTests(tests: List<TestDecl>, unit: BuildUnit, args: TestRequest, affec
         let package = unit.files[t.file].package
         var byName = true
         if filter != null {
-            byName = if anyExact then t.name == filter else t.name.contains(filter) or package.contains(filter)
+            byName = if anyExact then isNamed(t, filter) else t.name.contains(filter) or package.contains(filter)
         }
         var tagged = args.tags.count == 0
         var left = false
@@ -1060,7 +1064,15 @@ fun runnerSource(tests: List<TestDecl>, toRun: List<Int>, jobs: Int, failFast: B
     // Benchmarks take the time they take: only tests are watched.
     s.append("\nconst __watched: Bool = ${not bench}\n")
     for k in toRun {
-        var call = if tests[k].softly then "__softTest { ${testFnName(k)}() }" else "${testFnName(k)}()"
+        // Refused already: the build ends with why.
+        if not tests[k].problems.isEmpty {
+            s.append("\nfun __outcome_$k(): String = \"\"\n")
+            continue
+        }
+        var call = "${testFnName(tests[k].func)}(${tests[k].args})"
+        if tests[k].softly {
+            call = "__softTest { $call }"
+        }
         if tests[k].file < places.count {
             let (dir, stem) = places[tests[k].file]
             call = "__snapshotTest(${quotedText(dir)}, ${quotedText(stem)}, ${quotedText(tests[k].name)}, { $call })"

@@ -906,7 +906,7 @@ pub fn duration_text(nanos: i64) -> String {
 
 /// The tests a run selects, by filter and tag, in order.
 fn select(tests: &[TestDecl], unit: &project::Unit, args: &TestArgs, affected: Option<&[bool]>) -> Vec<usize> {
-    let any_exact = args.filter.as_ref().is_some_and(|f| tests.iter().any(|t| &t.name == f));
+    let any_exact = args.filter.as_ref().is_some_and(|f| tests.iter().any(|t| named(t, f)));
     (0..tests.len())
         .filter(|k| {
             let t = &tests[*k];
@@ -919,7 +919,7 @@ fn select(tests: &[TestDecl], unit: &project::Unit, args: &TestArgs, affected: O
             let package = &unit.files[t.file].package;
             let by_name = match &args.filter {
                 None => true,
-                Some(f) if any_exact => &t.name == f,
+                Some(f) if any_exact => named(t, f),
                 Some(f) => t.name.contains(f.as_str()) || package.contains(f.as_str()),
             };
             by_name
@@ -929,9 +929,15 @@ fn select(tests: &[TestDecl], unit: &project::Unit, args: &TestArgs, affected: O
         .collect()
 }
 
+/// Whether `filter` is exactly the name of `t`: that of a benchmark with
+/// parameters is the one of all its runs too.
+fn named(t: &TestDecl, filter: &str) -> bool {
+    t.name == filter || t.of == filter
+}
+
 /// A test named exactly runs even when it is ignored.
 fn exact(args: &TestArgs, t: &TestDecl) -> bool {
-    args.filter.as_deref() == Some(t.name.as_str())
+    args.filter.as_ref().is_some_and(|f| named(t, f))
 }
 
 /// The runner's source: `__outcome_K` turns each test's `Err` into text;
@@ -1055,8 +1061,13 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
     // Benchmarks take the time they take: only tests are watched.
     writeln!(s, "\nconst __watched: Bool = {}", !bench).unwrap();
     for k in to_run {
-        let f = test_fn_name(*k);
-        let call = if tests[*k].softly { format!("__softTest {{ {f}() }}") } else { format!("{f}()") };
+        // Refused already: the build ends with why.
+        if !tests[*k].problems.is_empty() {
+            writeln!(s, "\nfun __outcome_{k}(): String = \"\"").unwrap();
+            continue;
+        }
+        let call = format!("{}({})", test_fn_name(tests[*k].func), tests[*k].args);
+        let call = if tests[*k].softly { format!("__softTest {{ {call} }}") } else { call };
         let call = match places.get(tests[*k].file) {
             Some((dir, stem)) => {
                 format!("__snapshotTest({}, {}, {}, {{ {call} }})", quoted(dir), quoted(stem), quoted(&tests[*k].name))

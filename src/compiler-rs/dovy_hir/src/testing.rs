@@ -12,7 +12,7 @@
 //! `dovy test` generates calls them by those names. `bench` blocks (19.11)
 //! are numbered and compiled the same way; `dovy bench` runs them.
 
-use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::SyntaxKind::{self, *};
 use dovy_syntax::ast::{self, AstNode};
 use dovy_syntax::{Parse, SyntaxNode, TextRange};
 
@@ -40,11 +40,51 @@ pub struct TestDecl {
     pub table: bool,
     /// A `bench` block (19.11), which only `dovy bench` runs.
     pub bench: bool,
+    /// The parameters of a `bench` block, each with its values (19.14).
+    pub params: Vec<BenchParam>,
+    /// The `K` of the block's function, and what the runner calls it with.
+    pub func: usize,
+    pub args: String,
+    /// The name as written: that of a run with values ends with them.
+    pub of: String,
     /// Annotations that are not understood, with why.
     pub problems: Vec<(TextRange, String)>,
 }
 
+/// `{ size: Int -> ... }` with `@Param("size", [100, 10_000])`.
+#[derive(Debug, Clone)]
+pub struct BenchParam {
+    pub name: String,
+    pub range: TextRange,
+    /// Each value as the source has it, and as names show it.
+    pub values: Vec<(String, String)>,
+}
+
 impl TestDecl {
+    /// One of these for each combination of the parameters' values, named
+    /// `sorting[size=100]`; the last parameter changes first.
+    fn runs(self) -> Vec<TestDecl> {
+        let mut all: Vec<(Vec<String>, Vec<String>)> = vec![Default::default()];
+        for p in self.params.iter().filter(|p| !p.values.is_empty()) {
+            let mut next = Vec::new();
+            for (args, names) in &all {
+                for (written, shown) in &p.values {
+                    let (mut args, mut names) = (args.clone(), names.clone());
+                    args.push(written.clone());
+                    names.push(format!("{}={shown}", p.name));
+                    next.push((args, names));
+                }
+            }
+            all = next;
+        }
+        all.into_iter()
+            .map(|(args, names)| {
+                let name = if names.is_empty() { self.of.clone() } else { format!("{}[{}]", self.of, names.join(", ")) };
+                TestDecl { name, args: args.join(", "), ..self.clone() }
+            })
+            .collect()
+    }
+
     pub fn timeout(&self) -> i64 {
         self.timeout_nanos.unwrap_or(DEFAULT_TIMEOUT_NANOS)
     }
@@ -56,7 +96,8 @@ pub fn test_fn_name(k: usize) -> String {
 }
 
 /// Every `test` block of `files`, in file order, then in order of
-/// declaration: the index is the `K` of `__test_K`.
+/// declaration, which counts the `K` of `__test_K`; a benchmark with
+/// parameters is there once for each combination of their values.
 pub fn tests_in(files: &[Parse]) -> Vec<TestDecl> {
     let mut out = Vec::new();
     for (file, parse) in files.iter().enumerate() {
@@ -64,7 +105,7 @@ pub fn tests_in(files: &[Parse]) -> Vec<TestDecl> {
             out.push(read(file, &decl));
         }
     }
-    out
+    out.into_iter().enumerate().flat_map(|(func, t)| TestDecl { func, ..t }.runs()).collect()
 }
 
 /// The `test` blocks of `files` that this build keeps: a test that
@@ -91,7 +132,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         decl.children().find(|n| n.kind() == STRING_LIT).map_or(decl.text_range().end(), |n| n.text_range().end());
     let mut t = TestDecl {
         file,
-        name,
+        name: name.clone(),
         range: TextRange::new(start, end.max(start)),
         ignore: None,
         serial: false,
@@ -100,8 +141,13 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         tags: Vec::new(),
         table: decl.children_with_tokens().any(|e| e.kind() == FOR_KW),
         bench: decl.kind() == BENCH_DECL,
+        params: Vec::new(),
+        func: 0,
+        args: String::new(),
+        of: name,
         problems: Vec::new(),
     };
+    let types = read_params(&mut t, decl);
     for a in decl.children().filter(|n| n.kind() == ANNOTATION) {
         let range = a.text_range();
         let name = a.children().find(|n| n.kind() == PATH).map(|p| p.text().to_string()).unwrap_or_default();
@@ -128,6 +174,11 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
                 Some(n) if n > 0 => t.timeout_nanos = Some(n),
                 _ => t.problems.push((d.text_range(), "`@Timeout` takes a duration, such as `@Timeout(5s)`".into())),
             },
+            ("Param", args) if t.bench => read_values(&mut t, &types, range, args),
+            ("Param", _) => t.problems.push((
+                range,
+                "`@Param` is for `bench` blocks: a test of several values is a table, `test \"...\" for row in rows`".into(),
+            )),
             ("Ignore", _) => t.problems.push((range, "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`".into())),
             ("Serial", _) => t.problems.push((range, "`@Serial` takes no arguments".into())),
             ("Softly", _) => t.problems.push((range, "`@Softly` takes no arguments".into())),
@@ -141,7 +192,130 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             )),
         }
     }
+    for p in t.params.iter().filter(|p| p.values.is_empty()) {
+        // Values that were refused have their own message.
+        if t.problems.is_empty() {
+            t.problems.push((
+                p.range,
+                format!("`{0}` has no values: give them with `@Param(\"{0}\", [...])` above the benchmark", p.name),
+            ));
+            break;
+        }
+    }
     t
+}
+
+/// What a benchmark's parameter may be: its values are written out.
+const PARAM_TYPES: [&str; 5] = ["Int", "Float", "String", "Bool", "Duration"];
+
+/// The parameters a block starts with, and the type of each as written.
+fn read_params(t: &mut TestDecl, decl: &SyntaxNode) -> Vec<String> {
+    let mut types = Vec::new();
+    for p in params_of(decl) {
+        let range = p.text_range();
+        if !t.bench {
+            t.problems.push((range, "a test takes no parameters; only a `bench` block does, with `@Param`".into()));
+            break;
+        }
+        match param_parts(&p) {
+            Some((name, Some(ty))) => {
+                t.params.push(BenchParam { name, range, values: Vec::new() });
+                types.push(ty.text().to_string().trim().to_string());
+            }
+            _ => t.problems.push((
+                range,
+                "a benchmark's parameter is a name and its type, one of `Int`, `Float`, `String`, `Bool` and `Duration`: `{ size: Int -> ... }`".into(),
+            )),
+        }
+    }
+    types
+}
+
+/// The parameters that the block of a `bench` starts with.
+pub(crate) fn params_of(decl: &SyntaxNode) -> Vec<SyntaxNode> {
+    decl.children()
+        .find(|n| n.kind() == LAMBDA)
+        .and_then(|l| l.children().find(|n| n.kind() == LAMBDA_PARAMS))
+        .map(|l| l.children().filter(|n| n.kind() == LAMBDA_PARAM).collect())
+        .unwrap_or_default()
+}
+
+/// A parameter's name, and its type when it is one that may be there.
+pub(crate) fn param_parts(param: &SyntaxNode) -> Option<(String, Option<SyntaxNode>)> {
+    let text = |n: &SyntaxNode| n.text().to_string().trim().to_string();
+    let name = param.children().find(|n| n.kind() == BIND_PAT)?;
+    let ty = param.children().find(|n| crate::collect::is_type_node(n.kind()));
+    Some((text(&name), ty.filter(|n| PARAM_TYPES.contains(&text(n).as_str()))))
+}
+
+/// `@Param("size", [100, 10_000])`.
+fn read_values(t: &mut TestDecl, types: &[String], range: TextRange, args: &[SyntaxNode]) {
+    let name = args.first().and_then(|n| ast::StringLit::cast(n.clone())).and_then(|s| s.value());
+    let values: Vec<SyntaxNode> = match args {
+        [_, list] if list.kind() == LIST_EXPR => list.children().collect(),
+        _ => Vec::new(),
+    };
+    let (Some(name), false) = (name, values.is_empty()) else {
+        t.problems.push((
+            range,
+            "`@Param` takes the name of a parameter and its values: `@Param(\"size\", [100, 10_000])`".into(),
+        ));
+        return;
+    };
+    let Some(i) = t.params.iter().position(|p| p.name == name) else {
+        // A parameter that was refused has its own message.
+        if t.problems.is_empty() {
+            t.problems.push((
+                range,
+                format!("this benchmark has no parameter `{name}`: its block starts with them, `{{ {name}: Int -> ... }}`"),
+            ));
+        }
+        return;
+    };
+    if !t.params[i].values.is_empty() {
+        t.problems.push((range, format!("the values of `{name}` are given twice")));
+        return;
+    }
+    for v in &values {
+        let written = v.text().to_string().trim().to_string();
+        let found = literal_type(v);
+        if found != Some(types[i].as_str()) {
+            let ty = &types[i];
+            let why = match found {
+                Some(other) => format!("`{name}` is of type `{ty}`, and this value is of type `{other}`"),
+                None => format!("a value of `{name}` is written out, as a literal of type `{ty}`"),
+            };
+            t.problems.push((v.text_range(), why));
+            return;
+        }
+        let shown = ast::StringLit::cast(v.clone()).and_then(|s| s.value()).unwrap_or_else(|| written.clone());
+        if t.params[i].values.iter().any(|(_, s)| *s == shown) {
+            t.problems.push((v.text_range(), format!("this value of `{name}` is there twice")));
+            return;
+        }
+        t.params[i].values.push((written, shown));
+    }
+}
+
+/// The type of a literal, a number with its sign included.
+fn literal_type(node: &SyntaxNode) -> Option<&'static str> {
+    if let Some(s) = ast::StringLit::cast(node.clone()) {
+        return s.value().is_some_and(|v| !v.contains(['\n', '\t', '\r'])).then_some("String");
+    }
+    let signed = node.kind() == PREFIX_EXPR;
+    let lit = if signed { node.children().next()? } else { node.clone() };
+    let tokens: Vec<SyntaxKind> =
+        node.children_with_tokens().filter(|e| e.as_token().is_some()).map(|e| e.kind()).collect();
+    if signed && !tokens.contains(&MINUS) || lit.children().next().is_some() {
+        return None;
+    }
+    lit.children_with_tokens().find_map(|e| match e.kind() {
+        INT_NUMBER => Some("Int"),
+        FLOAT_NUMBER => Some("Float"),
+        DURATION if !signed => Some("Duration"),
+        TRUE_KW | FALSE_KW if !signed => Some("Bool"),
+        _ => None,
+    })
 }
 
 /// A duration literal (`250ms`, `5s`, `2min`) in nanoseconds.

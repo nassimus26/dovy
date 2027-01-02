@@ -868,6 +868,15 @@ fn lambda_has_params(p: &Parser<'_>) -> bool {
     }
 }
 
+/// A block, or a lambda when it starts with parameters.
+pub(crate) fn block_or_lambda(p: &mut Parser<'_>) {
+    if lambda_has_params(p) {
+        lambda(p);
+    } else {
+        block(p);
+    }
+}
+
 fn lambda(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
     let has_params = lambda_has_params(p);

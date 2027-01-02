@@ -1664,7 +1664,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
 
     // A `test` block: its block, then `Ok(())` (`test_body` of check.rs).
     internal fun testBody(decl: Int) {
-        let blk = tree.child(decl, Kind.BLOCK)
+        for p in def.params {
+            body.params.add(addLocal(p.name, p.ty, false, false))
+        }
+        let plain = tree.child(decl, Kind.BLOCK)
+        let blk = if plain >= 0 then plain else tree.child(decl, Kind.LAMBDA)
         if blk < 0 {
             return
         }
