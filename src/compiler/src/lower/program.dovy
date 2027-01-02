@@ -1061,12 +1061,13 @@ pub class Checked {
 
 // A unit checked, then lowered when nothing is wrong with it and `lower`,
 // as `check_and_lower` of src/compiler-rs/dovy_cli/src/main.rs (`dovyc build`).
-pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, lower: Bool = true, session: LiveCell? = null): Checked {
+// A check that `given` up is asked about between two functions, and gives
+// nothing once it says so.
+pub fun checkUnitProgram(files: List<Tree>, layout: Layout, displays: List<String>, name: String, lower: Bool = true, session: LiveCell? = null, givenUp: () -> Bool = { false }): Checked {
     let start = __monotonicNanos()
     let cx = collectedProject(files, layout)
     lap("collect", start)
-    let checked = checkCollected(textsOf(files), cx, displays, name, true, lower, session)
-    return checked
+    return checkCollected(textsOf(files), cx, displays, name, true, lower, session, givenUp)
 }
 
 // `errors` sorted by file, then by start, keeping the order of equal ones.
@@ -1257,8 +1258,11 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
     return if l.missedOne() then lowerAll(texts, cx, ck, shown, name, computed, session, true) else l
 }
 
-fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null): Checked {
+fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name: String, stop: Bool, lower: Bool = true, session: LiveCell? = null, givenUp: () -> Bool = { false }): Checked {
     var t = __monotonicNanos()
+    if givenUp() {
+        return Checked()
+    }
     let ck = Checker(cx)
     ck.start()
     // Every body, in the order the compiler written in Rust checks them:
@@ -1270,6 +1274,9 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             ck.ensure(f)
         }
         f += 1
+        if f % 16 == 0 and givenUp() {
+            return Checked()
+        }
     }
     expandLate(ck)
     lap("check bodies", t)
@@ -1293,13 +1300,22 @@ fun checkCollected(texts: List<String>, cx: Collected, shown: List<String>, name
             report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
         }
         let known = report.errors.count
+        if givenUp() {
+            return Checked()
+        }
         let found = afterBodies(ck, known, not cx.library)
+        if givenUp() {
+            return Checked()
+        }
         for e in found {
             report.errors.add(Problem(e.file, e.start, e.end, e.message, e.help))
         }
         computed = known == 0 and found.count == 0
         report.errors = inOrder(report.errors)
         report.warnings = finishWarnings(ck, report.errors.count)
+        if givenUp() {
+            return Checked()
+        }
         if report.errors.isEmpty {
             let unproved = unprovedConditions(ck, texts)
             if cx.unproved == "deny" {

@@ -9,7 +9,7 @@
 //! answers alike. The compiler written in Dovy has the same steps
 //! (`src/compiler/src/hir/implied.dovy`).
 
-use std::rc::Rc;
+use std::sync::Arc as Rc;
 
 use smallvec::smallvec;
 

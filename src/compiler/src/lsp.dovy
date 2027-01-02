@@ -13,7 +13,10 @@
 // Messages are handled in the order they come. The ones already read when
 // the server is done with one are taken together: a burst of edits costs
 // one check, and every request is answered from the check of the texts
-// the editor had sent before it.
+// the editor had sent before it. A program that takes long to check is
+// checked once the typing pauses, and its check is given up when it goes on:
+// completion answers from what the last check knew, moved to where the text
+// is now, and the rest waits.
 //
 // Not yet: an incremental check (each check checks the whole unit again),
 // and Windows, where standard input is not read as a file.
@@ -86,6 +89,15 @@ enum Trial {
     Fails
     Stays
 }
+
+// A check that took longer waits until the typing pauses, this long.
+const SLOW_NANOS: Int = 150_000_000
+const PAUSE: Duration = 200ms
+
+// What an editor is told of a request it took back, and of one whose
+// document changed before it was answered: it asks again.
+const CANCELLED: Int = -32800
+const MODIFIED: Int = -32801
 
 // A project whose check takes longer is not checked again for a rename.
 const RENAME_NANOS: Int = 2_000_000_000
@@ -288,6 +300,11 @@ internal class Server(internal std: String, internal prelude: String) {
     internal var initialized: Bool = false
     // The editor watches files for the server.
     internal var watch: Bool = false
+    // The editor fills in the arguments of what it completes.
+    internal var snippets: Bool = false
+    // The requests that wait for a check.
+    internal var waiting: List<JsonValue> = []
+    let library: LibraryReader = LibraryReader(std)
 
     internal fun send(message: JsonValue) {
         if quiet {
@@ -305,6 +322,77 @@ internal class Server(internal std: String, internal prelude: String) {
 
     internal fun log(message: String) {
         notify("window/logMessage", jobj([("type", jint(3)), ("message", jstr(message))]))
+    }
+
+    fun refuse(id: JsonValue, code: Int, message: String) {
+        send(jobj([("jsonrpc", jstr("2.0")), ("id", id), ("error", jobj([("code", jint(code)), ("message", jstr(message))]))]))
+    }
+
+    // Whether a program that takes long to check is behind what the editor
+    // has.
+    internal fun behind(): Bool = projects.any { p -> p.dirty and p.took > SLOW_NANOS }
+
+    // Handle one message, or keep it for when the program is checked: as
+    // `handle`.
+    internal fun take(message: JsonValue): Int {
+        let method = asStr(message.get("method")) ?? ""
+        let params = message.get("params") ?? JsonValue.Null
+        if method == "\$/cancelRequest" {
+            let id = params.get("id") ?? JsonValue.Null
+            for (i, m) in waiting.indexed() {
+                if (m.get("id") ?? JsonValue.Null).show() == id.show() {
+                    waiting.removeAt(i)
+                    refuse(id, CANCELLED, "the request was cancelled")
+                    break
+                }
+            }
+            return -1
+        }
+        if method == "textDocument/didChange" {
+            // Its positions are those of the text before.
+            let doc = asStr(jpath(params, ["textDocument", "uri"])) ?? ""
+            var kept: List<JsonValue> = []
+            for m in waiting {
+                if asStr(jpath(m, ["params", "textDocument", "uri"])) == doc {
+                    refuse(m.get("id") ?? JsonValue.Null, MODIFIED, "the document changed")
+                } else {
+                    kept.add(m)
+                }
+            }
+            waiting = kept
+        }
+        let id = message.get("id")
+        if id == null or method == "" or not initialized or shutDown or not behind() {
+            return handle(message)
+        }
+        if method == "textDocument/completion" {
+            let result = completionMeanwhile(params)
+            if result != null {
+                send(jobj([("jsonrpc", jstr("2.0")), ("id", id), ("result", result)]))
+                return -1
+            }
+        } else if ["initialize", "shutdown", "textDocument/documentSymbol", "textDocument/formatting", "textDocument/foldingRange", "textDocument/selectionRange"].contains(method) {
+            return handle(message)
+        }
+        waiting.add(message)
+        return -1
+    }
+
+    // Once the messages that came are handled: check what changed, and
+    // answer what waited for it. False when the check was `givenUp`.
+    internal fun goOn(givenUp: () -> Bool): Bool {
+        for i in 0..<projects.count {
+            if projects[i].dirty and projects[i].took > SLOW_NANOS and not check(i, givenUp) {
+                return false
+            }
+        }
+        refresh()
+        let all = waiting
+        waiting = []
+        for m in all {
+            handle(m)
+        }
+        return true
     }
 
     // Handle one message: the exit status when the server is to stop (0
@@ -503,6 +591,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 }
             }
             utf8 = offered
+            snippets = asBool(jpath(params, ["capabilities", "textDocument", "completion", "completionItem", "snippetSupport"])) ?? false
             let caps = jobj([
                 ("positionEncoding", jstr(if utf8 then "utf-8" else "utf-16")),
                 ("textDocumentSync", jobj([("openClose", jbool(true)), ("change", jint(2)), ("save", jobj([("includeText", jbool(false))]))])),
@@ -513,14 +602,16 @@ internal class Server(internal std: String, internal prelude: String) {
                 ("inlayHintProvider", jbool(true)),
                 ("callHierarchyProvider", jbool(true)),
                 ("typeHierarchyProvider", jbool(true)),
-                ("codeActionProvider", jobj([("codeActionKinds", jstrs(["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy"]))])),
+                ("codeActionProvider", jobj([("codeActionKinds", jstrs(["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy", "source.organizeImports"]))])),
                 ("referencesProvider", jbool(true)),
                 ("documentHighlightProvider", jbool(true)),
                 ("documentSymbolProvider", jbool(true)),
                 ("workspaceSymbolProvider", jbool(true)),
                 ("renameProvider", jobj([("prepareProvider", jbool(true))])),
                 ("documentFormattingProvider", jbool(true)),
-                ("completionProvider", jobj([("triggerCharacters", jstrs(["."]))])),
+                ("completionProvider", jobj([("triggerCharacters", jstrs([".", "@"]))])),
+                ("foldingRangeProvider", jbool(true)),
+                ("selectionRangeProvider", jbool(true)),
                 ("signatureHelpProvider", jobj([("triggerCharacters", jstrs(["(", ","])), ("retriggerCharacters", jstrs([","]))])),
                 ("semanticTokensProvider", jobj([("legend", jobj([("tokenTypes", jstrs(SEM_TYPES)), ("tokenModifiers", jstrs(["declaration", "readonly"]))])), ("full", jbool(true))])),
             ])
@@ -553,6 +644,8 @@ internal class Server(internal std: String, internal prelude: String) {
             "textDocument/rename"               -> rename(params)
             "textDocument/formatting"           -> formatting(params)
             "textDocument/completion"           -> completion(params)
+            "textDocument/foldingRange"         -> foldingRanges(params)
+            "textDocument/selectionRange"       -> selectionRanges(params)
             "textDocument/signatureHelp"        -> signatureHelp(params)
             "textDocument/semanticTokens/full"  -> semanticTokens(params)
             else                                -> failed(METHOD_NOT_FOUND, "`$method` is not supported")
@@ -838,7 +931,9 @@ internal class Server(internal std: String, internal prelude: String) {
         return if cleaned == null then [] else cleaned.edits
     }
 
-    internal fun check(i: Int) {
+    // Check project `i`, and publish what changed in the diagnostics. False
+    // when the check was `givenUp`.
+    internal fun check(i: Int, givenUp: () -> Bool = { false }): Bool {
         var texts = texts(i)
         let p = projects[i]
         // A new import may bring standard-library packages in.
@@ -867,19 +962,19 @@ internal class Server(internal std: String, internal prelude: String) {
         let unit = p.unit
         let saved = savedOf(p, texts)
         let start = __monotonicNanos()
-        let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+        let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false, givenUp = givenUp)
+        let ck = checked.checker ?? return false
         p.took = max(p.took, __monotonicNanos() - start)
         var files: List<LspFile> = []
         var k = 0
         while k < unit.files.count {
             let f = unit.files[k]
             let tree = if k < saved.files.count then saved.files[k] else parse(texts[k])
-            files.add(LspFile(p.paths[k], shownOf(f), texts[k], tree, not f.generated))
+            files.add(LspFile(p.paths[k], shownOf(f), texts[k], tree, not f.generated, f.script))
             k += 1
         }
         let preludeTree = saved.files[saved.files.count - 1]
         files.add(LspFile(null, "<prelude>", preludeTree.text, preludeTree, false))
-        let ck = checked.checker ?? fail("the unit was not checked")
         var deps: List<String> = []
         if not saved.layout.scopes.isEmpty {
             let scope = saved.layout.scopes[0]
@@ -890,6 +985,7 @@ internal class Server(internal std: String, internal prelude: String) {
             }
         }
         let a = Analysis(files, ck, saved.layout.packages, deps).build()
+        a.library = library
         p.dirty = false
         if not p.single {
             let meta = ck.cx.configMeta()
@@ -943,6 +1039,7 @@ internal class Server(internal std: String, internal prelude: String) {
         for m in messages {
             notify("textDocument/publishDiagnostics", m)
         }
+        return true
     }
 
     // The configuration files of the projects `path` is in are checked
@@ -1878,13 +1975,43 @@ internal class Server(internal std: String, internal prelude: String) {
             Err(r) -> return r
         }
         let a = analysisOf(at.0)
-        var seen: Map<String, Bool> = [:]
+        return replied(completed(a, complete(a, at.1, at.2)))
+    }
+
+    // The completions while the program is being changed, from what the last
+    // check knew; null where that does not say enough.
+    fun completionMeanwhile(params: JsonValue): JsonValue? {
+        let key = docKey(params) ?? return null
+        let doc = docs[key] ?? return null
+        let pi = holder(key)
+        if pi < 0 {
+            return null
+        }
+        let a = projects[pi].analysis ?? return null
+        var fi = -1
+        for (i, path) in projects[pi].paths.indexed() {
+            if path == key {
+                fi = i
+            }
+        }
+        if fi < 0 or fi >= a.files.count or a.files[fi].path != key {
+            return null
+        }
+        if a.files[fi].text != doc.text {
+            a.follow(fi, doc.text)
+        }
+        let found = complete(a, fi, offsetOf(a.files[fi].lines, params.get("position")))
+        return if found.unknown then null else completed(a, found)
+    }
+
+    fun completed(a: Analysis, found: Completions): JsonValue {
+        var seen: Set<String> = []
         var items: List<JsonValue> = []
-        for i in complete(a, at.1, at.2) {
-            if seen.containsKey(i.label) {
+        for i in found.items {
+            let needs = i.needs
+            if not seen.add(if needs != null then "${i.label} ${i.detail}" else i.label) {
                 continue
             }
-            seen[i.label] = true
             let kind = match i.kind {
                 0    -> 5
                 1    -> 2
@@ -1896,14 +2023,58 @@ internal class Server(internal std: String, internal prelude: String) {
                 7    -> 9
                 else -> 20
             }
-            var v = jobj([("label", jstr(i.label)), ("kind", jint(kind)), ("detail", jstr(i.detail))])
+            var v: List<(String, JsonValue)> = [("label", jstr(i.label)), ("kind", jint(kind)), ("detail", jstr(i.detail))]
             let ins = i.insert
-            if ins != null {
-                v = jset(v, "insertText", jstr(ins))
+            if snippets and i.snippet != "" {
+                v.add(("insertText", jstr(i.snippet)))
+                // Where nothing is left to fill in, it is plain text.
+                if i.snippet.contains("\$") {
+                    v.add(("insertTextFormat", jint(2)))
+                }
+            } else if ins != null {
+                v.add(("insertText", jstr(ins)))
             }
-            items.add(v)
+            if i.docs != "" {
+                v.add(("documentation", jobj([("kind", jstr("markdown")), ("value", jstr(i.docs))])))
+            }
+            if needs != null {
+                // After what is in scope.
+                v.add(("sortText", jstr("~${i.label}")))
+                v.add(("additionalTextEdits", jarr([jobj([("range", rangeJson(a, needs.file, needs.start, needs.end)), ("newText", jstr(needs.text))])])))
+            }
+            items.add(jobj(v))
         }
-        return replied(jobj([("isIncomplete", jbool(false)), ("items", jarr(items))]))
+        return jobj([("isIncomplete", jbool(found.more)), ("items", jarr(items))])
+    }
+
+    fun foldingRanges(params: JsonValue): Reply {
+        let doc = docs[docKey(params) ?? ""] ?? return replied(jarr([]))
+        var out: List<JsonValue> = []
+        for f in foldingOf(doc.text) {
+            var v = [("startLine", jint(f.start)), ("endLine", jint(f.end))]
+            if f.kind != "" {
+                v.add(("kind", jstr(f.kind)))
+            }
+            out.add(jobj(v))
+        }
+        return replied(jarr(out))
+    }
+
+    fun selectionRanges(params: JsonValue): Reply {
+        let doc = docs[docKey(params) ?? ""] ?? return replied(jarr([]))
+        let tree = parse(doc.text)
+        let ix = lineIndex(doc.text)
+        var out: List<JsonValue> = []
+        for p in asList(params.get("positions")) {
+            var made: JsonValue? = null
+            for r in rangesAround(tree, offsetOf(ix, p)).reversed() {
+                let range = ("range", plainRange(ix, r.0, r.1))
+                let outer = made
+                made = jobj(if outer == null then [range] else [range, ("parent", outer)])
+            }
+            out.add(made ?? JsonValue.Null)
+        }
+        return replied(jarr(out))
     }
 
     internal fun signatureHelp(params: JsonValue): Reply {
@@ -2193,6 +2364,17 @@ internal class Reader(internal input: File) {
         return null
     }
 
+    // The next message; null at the end of the input.
+    internal fun next(): String? {
+        while true {
+            let body = ready()
+            if body != null or not more() {
+                return body
+            }
+        }
+        return null
+    }
+
     // Read more of the input; false at its end.
     internal fun more(): Bool {
         if ended {
@@ -2206,6 +2388,88 @@ internal class Reader(internal input: File) {
         buffer = buffer + chunk
         return true
     }
+}
+
+// The messages of the editor, which a task of its own reads: what comes
+// while the program is checked is seen at once.
+class Inbox(from: Channel<String>) {
+    var came: List<String> = []
+
+    // Whether a message is there.
+    internal fun arrived(): Bool {
+        if came.isEmpty {
+            let body = from.tryReceive() ?? return false
+            came.add(body)
+        }
+        return true
+    }
+
+    // Whether the typing goes on: a change, or a completion asked for.
+    internal fun typing(): Bool {
+        while true {
+            came.add(from.tryReceive() ?? break)
+        }
+        return came.any { m ->
+            let start = m.__slice(0, min(m.byteCount, 200))
+            start.contains("\"textDocument/didChange\"") or start.contains("\"textDocument/completion\"")
+        }
+    }
+
+    // The next message; null at the end of the input.
+    internal fun next(): String? = if came.isEmpty then from.receive() else came.removeAt(0)
+
+    // Wait for a message, `PAUSE` at most.
+    internal fun within(): Bool {
+        if arrived() {
+            return true
+        }
+        let body = select {
+            m from from -> m
+            after PAUSE -> null
+        }
+        if body != null {
+            came.add(body)
+        }
+        return body != null
+    }
+}
+
+fun readMessages(to: Channel<String>) {
+    let reader = Reader(fs.stdin())
+    while true {
+        let body = reader.next() ?? break
+        to.send(body)
+        // Nothing follows it, whether the editor closes the stream or not.
+        if body.byteCount < 200 and asStr((json.parse(body).ok() ?? JsonValue.Null).get("method")) == "exit" {
+            break
+        }
+    }
+    to.close()
+}
+
+// Serve the protocol until the editor says `exit`: the exit status.
+fun serveEditor(server: Server, inbox: Inbox): Int {
+    while true {
+        // The messages waiting are handled together, then checked once.
+        let first = inbox.next()
+        if first == null {
+            // The editor closed the stream without `exit`.
+            return if server.shutDown then 0 else 1
+        }
+        var body = first
+        while true {
+            let status = server.take(json.parse(body).ok() ?? JsonValue.Null)
+            if status >= 0 {
+                return status
+            }
+            // Typing goes on, most likely: a long check waits for a pause.
+            if not inbox.arrived() and (not server.behind() or not inbox.within()) and server.goOn({ inbox.typing() }) {
+                break
+            }
+            body = inbox.next() ?? return if server.shutDown then 0 else 1
+        }
+    }
+    return 1
 }
 
 // The file where the library's source `display` is shown, `<prelude>` or
@@ -2278,32 +2542,10 @@ internal fun lspCommand(args: List<String>): Int {
     if shown != null {
         return showSource(shown, request.std, request.prelude)
     }
-    let input = fs.stdin()
     let server = Server(request.std, request.prelude)
-    let reader = Reader(input)
-    while true {
-        // The messages waiting are handled together, then checked once.
-        var handled = 0
-        while true {
-            let body = reader.ready()
-            if body == null {
-                if handled > 0 {
-                    break
-                }
-                if not reader.more() {
-                    // The editor closed the stream without `exit`.
-                    return if server.shutDown then 0 else 1
-                }
-                continue
-            }
-            handled += 1
-            let message = json.parse(body).ok() ?? JsonValue.Null
-            let status = server.handle(message)
-            if status >= 0 {
-                return status
-            }
-        }
-        server.refresh()
-    }
-    return 0
+    let messages = Channel<String>(capacity = 1024)
+    let reading = async { readMessages(messages) }
+    let status = serveEditor(server, Inbox(messages))
+    await reading
+    return status
 }

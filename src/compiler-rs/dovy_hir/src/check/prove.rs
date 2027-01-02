@@ -8,7 +8,8 @@
 //! those of the chapter, and of `src/compiler/src/hir/prove.dovy`, so that
 //! both compilers prove the same programs.
 
-use std::rc::Rc;
+// The editor checks on a thread of its own, which takes the facts with it.
+use std::sync::Arc as Rc;
 
 use smallvec::SmallVec;
 

@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use dovy_hir::incremental::Session;
 use dovy_hir::{Diagnostic, Hir};
 use dovy_syntax::TextRange;
 
@@ -19,15 +20,24 @@ use super::Project;
 use super::actions::Edit;
 use super::known;
 
+/// The program with `texts` for its files.
+pub(super) fn check(
+    session: &mut Session,
+    migrations: &[(String, String)],
+    texts: &[String],
+) -> (Hir, Vec<Diagnostic>) {
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    // The schema the project's migrations build, as a build gives it: a
+    // query naming a table or a column that does not exist is reported in
+    // the editor, before anything is compiled (24.6).
+    dovy_hir::schema::set_migrations(migrations.to_vec());
+    session.check(&refs)
+}
+
 impl Project {
     /// The program with `texts` for its files.
     pub(super) fn run(&mut self, texts: &[String]) -> (Hir, Vec<Diagnostic>) {
-        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        // The schema the project's migrations build, as a build gives it:
-        // a query naming a table or a column that does not exist is
-        // reported in the editor, before anything is compiled (24.6).
-        dovy_hir::schema::set_migrations(self.unit.migrations.clone());
-        self.session.check(&refs)
+        check(&mut self.session, &self.unit.migrations, texts)
     }
 
     /// Those of `tests`, problems of `file`, that can go together. With

@@ -19,7 +19,8 @@ mod stated;
 use stated::Counted;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
+// The editor checks on a thread of its own, which takes the facts with it.
+use std::sync::Arc as Rc;
 
 use smallvec::{SmallVec, smallvec};
 

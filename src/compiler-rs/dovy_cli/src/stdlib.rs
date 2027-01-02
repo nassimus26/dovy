@@ -413,6 +413,12 @@ pub(crate) fn source(path: &str) -> Option<&'static str> {
     FILES.iter().find(|(_, p, _)| *p == path).map(|(_, _, text)| &**text)
 }
 
+/// Every text of the library, with its package.
+#[allow(dead_code)]
+pub(crate) fn texts() -> impl Iterator<Item = (&'static str, &'static str)> {
+    FILES.iter().map(|(p, _, text)| (*p, &**text))
+}
+
 /// The top-level modules of the standard library.
 pub(crate) fn modules() -> BTreeSet<&'static str> {
     FILES.iter().map(|(p, _, _)| p.split('.').next().unwrap_or(p)).collect()

@@ -702,7 +702,7 @@ pub(crate) struct Extra {
 /// `dovy_syntax::MAX_CHAIN` links), and the passes after it recurse along
 /// the tree: this is room for the deepest program the parser accepts. It
 /// is address space; only the pages a compilation touches are used.
-const COMPILER_STACK: usize = 1 << 30;
+pub(crate) const COMPILER_STACK: usize = 1 << 30;
 
 /// The diagnostics shown in full; the count says how many there are.
 const SHOWN_ERRORS: usize = 200;

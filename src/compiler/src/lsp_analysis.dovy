@@ -8,12 +8,12 @@
 
 import check.{Checker, Body, children}
 import check.{E_LOCAL, E_CALL, E_CCALLBACK, E_FIELD, E_VARIANT, P_VARIANT, P_FIELDS}
-import hir.{Tags, Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_LAZY_GETTER, SOURCE_SCRIPT, wrappersOf}
-import syntax.{Tree, Kind}
+import hir.{Tags, Problem, Program, FuncKind, AdtKind, Collected, SOURCE_CONST, SOURCE_LAZY_GETTER, SOURCE_SCRIPT, SOURCE_GENERATED, wrappersOf}
+import syntax.{Tree, Kind, parse, parseSnippet}
 import types.{Type, TypeKind, TypeNames, TypeTable, UNIT}
 
 // One file of the check.
-internal class LspFile(internal path: String?, internal display: String, internal text: String, internal tree: Tree, internal user: Bool) {
+internal class LspFile(internal path: String?, internal display: String, internal text: String, internal tree: Tree, internal user: Bool, internal script: Bool = false) {
     internal var lines: LineIndex = lineIndex(text)
 }
 
@@ -50,7 +50,9 @@ internal const M_KEYWORD: Int = 6
 internal const M_MODULE: Int = 7
 internal const M_VARIANT: Int = 8
 
-internal value Named(internal name: String, internal kind: Int, internal detail: String)
+// A name that can be written at a place: with its documentation and, for
+// what is called, its arguments to fill in, `(${1:name})`; "" for none.
+internal value Named(internal name: String, internal kind: Int, internal detail: String, internal docs: String = "", internal arguments: String = "")
 
 // The part of a function's or type's name after its owner: `sum` of
 // `Point.sum`, `Date` of `time.Date`.
@@ -106,6 +108,13 @@ internal fun childrenOf(tree: Tree, i: Int): List<Int> {
 
 // The innermost element covering the bytes `s..e`.
 internal fun coveringAt(tree: Tree, s: Int, e: Int): Int {
+    if s < e {
+        var at = tokenAt(tree, s, false)
+        while at > 0 and (tree.ends[at] < e or tree.starts[at] > s) {
+            at = tree.parents[at]
+        }
+        return max(at, 0)
+    }
     var at = 0
     while true {
         if tree.isToken(at) {
@@ -114,7 +123,7 @@ internal fun coveringAt(tree: Tree, s: Int, e: Int): Int {
         var inner = -1
         var c = tree.first(at)
         while c >= 0 {
-            if tree.starts[c] <= s and e <= tree.ends[c] and (tree.ends[c] > tree.starts[c] or s == e) {
+            if tree.starts[c] <= s and e <= tree.ends[c] {
                 inner = c
                 break
             }
@@ -137,26 +146,24 @@ internal fun nodeAt(tree: Tree, s: Int, e: Int): Int {
 // The token at `offset`: on a boundary between two, the one before it
 // (`left`) or after it.
 internal fun tokenAt(tree: Tree, offset: Int, left: Bool): Int {
-    var before = -1
-    var i = 0
-    while i < tree.count {
-        if tree.isToken(i) and tree.ends[i] > tree.starts[i] {
-            if tree.starts[i] < offset and offset < tree.ends[i] {
-                return i
-            }
-            if tree.ends[i] == offset {
-                before = i
-            }
-            if tree.starts[i] == offset {
-                if left and before >= 0 {
-                    return before
-                }
-                return i
-            }
+    // The elements are in the order they start: what starts before
+    // `offset` is before `from`.
+    let from = firstFrom(tree, offset)
+    var before = from - 1
+    while before >= 0 and not (tree.isToken(before) and tree.ends[before] > tree.starts[before]) {
+        before -= 1
+    }
+    if before >= 0 and (tree.ends[before] > offset or left) {
+        return if tree.ends[before] >= offset then before else -1
+    }
+    var i = from
+    while i < tree.count and tree.starts[i] == offset {
+        if tree.isToken(i) and tree.ends[i] > offset {
+            return i
         }
         i += 1
     }
-    return before
+    return if before >= 0 and tree.ends[before] == offset then before else -1
 }
 
 // The first ancestor of `i` (itself included) of one of `kinds`, or -1.
@@ -292,7 +299,7 @@ fun walkDecls(tree: Tree, node: Int, parent: Int, out: inout List<Decl>) {
 // ------------------------------------------------------------ analysis
 
 internal class Analysis(
-    internal files: List<LspFile>,
+    internal var files: List<LspFile>,
     internal ck: Checker,
     internal packages: List<String>,
     // The packages the project depends on, by the names it imports.
@@ -317,6 +324,13 @@ internal class Analysis(
     internal var funcEnd: List<Int> = []
     // The prelude's file, the last.
     internal var preludeFile: Int = files.count - 1
+    // The file whose text changed since the check, or -1: what is known of
+    // it was moved to where it is now (`follow`).
+    internal var changed: Int = -1
+    // What the standard library declares, read when it is asked for.
+    internal var library: LibraryReader = LibraryReader("")
+    // The names of the prelude, described once: every file has them.
+    var preludeNames: List<Named>? = null
     // The checker's errors, as `problemsOf` found them.
     internal var errors: List<Problem> = []
 
@@ -330,7 +344,12 @@ internal class Analysis(
             var file = -1
             var s = -1
             var e = -1
-            if src.file >= 0 and src.file < files.count and src.tree === files[src.file].tree and src.node >= 0 {
+            // A file with parts for other targets is checked with those
+            // blank, in a tree of its own where the rest has its place.
+            let inPlace = src.file >= 0 and src.file < files.count and (
+                src.tree === files[src.file].tree or (src.kind != SOURCE_GENERATED and src.tree.text.byteCount == files[src.file].text.byteCount)
+            )
+            if inPlace and src.node >= 0 {
                 file = src.file
                 let tree = src.tree
                 // A constant's node is its value, and the one of a `lazy let`
@@ -1369,9 +1388,9 @@ internal class Analysis(
         let adts = adtChain(ty)
         if adts.count > 0 {
             let def = program.adts[adts[0]]
-            for f in def.fields {
+            for (k, f) in def.fields.indexed() {
                 if written(f.name) {
-                    out.add(Named(f.name, M_FIELD, show(f.ty)))
+                    out.add(named(f.name, M_FIELD, show(f.ty), Sym(T_FIELD, adts[0], k)))
                 }
             }
             for a in adts {
@@ -1402,7 +1421,7 @@ internal class Analysis(
             }
             let name = short(f.name)
             if fits and written(name) {
-                out.add(Named(name, M_METHOD, signature(i)))
+                out.add(named(name, M_METHOD, signature(i), Sym(T_FUNC, i, 0)))
             }
             i += 1
         }
@@ -1470,22 +1489,66 @@ internal class Analysis(
                 }
             }
         }
-        let package = if file < packages.count then packages[file] else ""
+        if changed == file {
+            out.addAll(boundBefore(file, offset))
+        }
+        let scope = scopeOf(self, file)
+        out.addAll(declaredNames({ f, s, e, name -> scope.label(self, f, s, e, name) }))
+        var known = preludeNames
+        if known == null {
+            known = declaredNames({ f, s, e, name -> if f == preludeFile and isPub(f, s, e) then name else null })
+            preludeNames = known
+        }
+        out.addAll(known ?? [])
+        return unique(out)
+    }
+
+    // The types that `name` can be in `file`: those in scope before others of
+    // that name.
+    internal fun typesCalled(file: Int, name: String): List<Int> {
+        let scope = scopeOf(self, file)
+        var reached: List<Int> = []
+        var others: List<Int> = []
+        for (i, def) in program.adts.indexed() {
+            let own = short(def.name)
+            if own == name {
+                others.add(i)
+            }
+            if adtFile[i] < 0 {
+                continue
+            }
+            let f = adtFile[i]
+            let d = decls[f][adtDecl[i]]
+            if (if f == preludeFile then own == name and isPub(f, d.nameStart, d.nameEnd) else scope.label(self, f, d.nameStart, d.nameEnd, own) == name) {
+                reached.add(i)
+            }
+        }
+        return if reached.isEmpty then others else reached
+    }
+
+    // The functions, the types and the traits that `label` gives a name to,
+    // by their file, their place and their own name.
+    fun declaredNames(label: (Int, Int, Int, String) -> String?): List<Named> {
+        var out: List<Named> = []
         var i = 0
         while i < program.funcs.count {
             let def = program.funcs[i]
-            if def.kind == FuncKind.Free and funcFile[i] >= 0 and visibleAt(package, funcFile[i], funcStart[i], funcEnd[i]) and written(def.name) and not def.name.contains(".") {
-                out.add(Named(def.name, M_FUNCTION, signature(i)))
+            if def.kind == FuncKind.Free and funcFile[i] >= 0 and written(def.name) and not def.name.contains(".") {
+                let name = label(funcFile[i], funcStart[i], funcEnd[i], def.name)
+                if name != null {
+                    out.add(named(name, M_FUNCTION, signature(i), Sym(T_FUNC, i, 0)))
+                }
             }
             i += 1
         }
         i = 0
         while i < program.adts.count {
             let a = program.adts[i]
-            if adtFile[i] >= 0 {
+            if adtFile[i] >= 0 and written(a.name) {
                 let d = decls[adtFile[i]][adtDecl[i]]
-                if visibleAt(package, adtFile[i], d.nameStart, d.nameEnd) and written(a.name) {
-                    out.add(Named(short(a.name), M_TYPE, describe(Sym(T_ADT, i, 0))))
+                let name = label(adtFile[i], d.nameStart, d.nameEnd, short(a.name))
+                if name != null {
+                    out.add(named(name, M_TYPE, describe(Sym(T_ADT, i, 0)), Sym(T_ADT, i, 0)))
                 }
             }
             i += 1
@@ -1493,30 +1556,161 @@ internal class Analysis(
         i = 0
         while i < program.traits.count {
             let t = program.traits[i]
-            if traitFile[i] >= 0 {
+            if traitFile[i] >= 0 and written(t.name) {
                 let d = decls[traitFile[i]][traitDecl[i]]
-                if visibleAt(package, traitFile[i], d.nameStart, d.nameEnd) and written(t.name) {
-                    out.add(Named(short(t.name), M_TRAIT, describe(Sym(T_TRAIT, i, 0))))
+                let name = label(traitFile[i], d.nameStart, d.nameEnd, short(t.name))
+                if name != null {
+                    out.add(named(name, M_TRAIT, describe(Sym(T_TRAIT, i, 0)), Sym(T_TRAIT, i, 0)))
                 }
             }
             i += 1
         }
         for (at, list) in decls.indexed() {
             for (k, d) in list.indexed() {
-                if d.kind == Kind.TYPE_ALIAS and visibleAt(package, at, d.nameStart, d.nameEnd) and written(d.name) {
-                    out.add(Named(d.name, M_TYPE, describe(Sym(T_ALIAS, at, k))))
+                if d.kind == Kind.TYPE_ALIAS and written(d.name) {
+                    let name = label(at, d.nameStart, d.nameEnd, d.name)
+                    if name != null {
+                        out.add(named(name, M_TYPE, describe(Sym(T_ALIAS, at, k)), Sym(T_ALIAS, at, k)))
+                    }
                 }
             }
         }
-        return unique(out)
+        return out
     }
 
-    // The prelude's own helpers are not `pub`, and not offered.
-    fun visibleAt(package: String, file: Int, s: Int, e: Int): Bool {
-        if file == preludeFile {
-            return isPub(file, s, e)
+    // `target` as a name: with its documentation and, for a function, the
+    // arguments it needs.
+    internal fun named(name: String, kind: Int, detail: String, target: Sym): Named {
+        let d = defOf(target)
+        let docs = if d != null then docs(d.file, d.start, d.end) ?? "" else ""
+        var arguments = ""
+        if target.kind == T_FUNC and isCalled(target.a) {
+            // Those with a value of their own are left out.
+            var filled: List<String> = []
+            var count = 0
+            for p in program.funcs[target.a].params {
+                if p.name == "self" {
+                    continue
+                }
+                count += 1
+                if p.fallback < 0 and not p.variadic {
+                    filled.add("\${${filled.count + 1}:${p.name}}")
+                }
+            }
+            arguments = if not filled.isEmpty then "(${filled.join(", ")})" else if count == 0 then "()" else "(\$1)"
         }
-        return file < packages.count and packages[file] == package
+        return Named(name, kind, detail, docs, arguments)
+    }
+
+    // Whether `f` is called with arguments: not a constant, nor a property.
+    fun isCalled(f: Int): Bool {
+        let d = defOf(Sym(T_FUNC, f, 0)) ?? return not program.funcs[f].params.isEmpty
+        let decl = declNode(d.file, d.start, d.end)
+        return if decl >= 0 then files[d.file].tree.kinds[decl] == Kind.FUN_DECL else not program.funcs[f].params.isEmpty
+    }
+
+    // The names bound before `offset` in the function around it, as the tree
+    // has them: of code no check has seen yet.
+    fun boundBefore(file: Int, offset: Int): List<Named> {
+        let tree = files[file].tree
+        var decl = -1
+        var n = tokenAt(tree, offset, true)
+        while n >= 0 {
+            if not tree.isToken(n) and (tree.kinds[n] == Kind.FUN_DECL or tree.kinds[n] == Kind.TEST_DECL) {
+                decl = n
+            }
+            n = tree.parents[n]
+        }
+        if decl < 0 {
+            return []
+        }
+        var out: List<Named> = []
+        var i = tree.afters[decl] - 1
+        while i > decl {
+            if not tree.isToken(i) and tree.kinds[i] == Kind.NAME and tree.ends[i] <= offset {
+                let pk = tree.kinds[tree.parents[i]]
+                if (pk == Kind.BIND_PAT or pk == Kind.PARAM or pk == Kind.LAMBDA_PARAM) and not beingGiven(
+                    file,
+                    Place(file, tree.starts[i], tree.ends[i]),
+                    offset,
+                ) {
+                    out.add(Named(tree.textOf(i), M_LOCAL, ""))
+                }
+            }
+            i -= 1
+        }
+        return out
+    }
+
+    // Take `text` for `file`, which changed in one place since the check:
+    // what comes after the change moves with it. Names and types are those
+    // of the check, for what has to be answered before the next one.
+    internal fun follow(file: Int, text: String) {
+        let old = files[file].text
+        let shortest = min(old.byteCount, text.byteCount)
+        var from = 0
+        while from < shortest and old.__byte(from) == text.__byte(from) {
+            from += 1
+        }
+        var end = 0
+        while end < shortest - from and old.__byte(old.byteCount - 1 - end) == text.__byte(text.byteCount - 1 - end) {
+            end += 1
+        }
+        // Not inside a character.
+        while from > 0 and from < old.byteCount and old.__byte(from) >= 128 and old.__byte(from) < 192 {
+            from -= 1
+        }
+        let until = old.byteCount - end
+        let last = text.byteCount - end
+        let grown = text.byteCount - old.byteCount
+        // What is written at the end of a name is part of none yet.
+        let first = { p: Int -> if p >= until then p + grown else min(p, last) }
+        let after = { p: Int -> if p <= from then p else if p >= until then p + grown else last }
+        for f in 0..<program.funcs.count {
+            if funcFile[f] != file {
+                continue
+            }
+            if funcStart[f] >= 0 {
+                funcStart[f] = first(funcStart[f])
+                funcEnd[f] = max(after(funcEnd[f]), funcStart[f])
+            }
+            let b = body(f) ?? continue
+            for l in b.locals {
+                if l.defStart >= 0 {
+                    l.defStart = first(l.defStart)
+                    l.defEnd = max(after(l.defEnd), l.defStart)
+                }
+            }
+            for x in b.exprs {
+                x.start = first(x.start)
+                x.end = max(after(x.end), x.start)
+            }
+            for x in b.pats {
+                x.start = first(x.start)
+                x.end = max(after(x.end), x.start)
+            }
+        }
+        for d in program.annotationDefs {
+            if d.file == file {
+                d.start = first(d.start)
+                d.end = max(after(d.end), d.start)
+            }
+        }
+        for (i, o) in occs.indexed() {
+            if o.file == file {
+                let s = first(o.start)
+                occs[i] = Occ(file, s, max(after(o.end), s), o.target, o.def)
+            }
+        }
+        for (i, d) in decls[file].indexed() {
+            let s = first(d.start)
+            let n = first(d.nameStart)
+            decls[file][i] = Decl(d.name, d.kind, s, max(after(d.end), s), n, max(after(d.nameEnd), n), d.parent)
+        }
+        let f = files[file]
+        let tree = if f.script then parseSnippet(text) else parse(text)
+        files[file] = LspFile(f.path, f.display, text, tree, f.user, f.script)
+        changed = file
     }
 
     // Whether the declaration named at `s..e` is `pub`.
@@ -1525,41 +1719,12 @@ internal class Analysis(
         if e > tree.text.byteCount {
             return false
         }
-        let t = tokenAt(tree, s, false)
-        if t < 0 {
-            return false
-        }
-        var decl = tree.parents[t]
-        while decl >= 0 {
-            var holds = false
-            for c in tree.nodes(decl) {
-                if tree.kinds[c] == Kind.NAME and tree.starts[c] == s and tree.ends[c] == e {
-                    holds = true
-                }
-            }
-            if holds {
-                break
-            }
+        var decl = tokenAt(tree, s, false)
+        while decl >= 0 and (tree.isToken(decl) or tree.kinds[decl] == Kind.NAME or tree.kinds[decl] == Kind.NAME_REF or tree.kinds[decl] == Kind.BIND_PAT) {
             decl = tree.parents[decl]
         }
-        if decl < 0 {
-            return false
-        }
-        var isPublic = false
-        var i = decl + 1
-        while i < tree.afters[decl] {
-            if not tree.isToken(i) and tree.kinds[i] == Kind.VISIBILITY {
-                let v = tree.textOf(i)
-                if v.contains("(") {
-                    return false
-                }
-                if v.startsWith("pub") {
-                    isPublic = true
-                }
-            }
-            i += 1
-        }
-        return isPublic
+        let v = if decl >= 0 then tree.child(decl, Kind.VISIBILITY) else -1
+        return v >= 0 and tree.textOf(v) == "pub"
     }
 
     // The type of the expression that ends at `offset` (the receiver
