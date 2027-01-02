@@ -171,7 +171,12 @@ dovy test --record                        # use the application and get the test
 <p>One whose type changed starts again, and the window says which, on standard error and in <code>window.resetOnReload</code>.</p>
 </details>
 <p>The program starts again when a change cannot be put into it: a type it already uses got other fields, or <code>main</code> itself changed, which has run already. The watch says why, and the window takes back each state that holds a number, a <code>Bool</code> or a <code>String</code>. <code>window.saveState()</code> and <code>window.restoreState(text)</code> do the same by hand, in tests for instance. A build with errors shows them and leaves the running program as it is.</p>
+<details class="deep"><summary>Read more</summary>
+<p><strong>On Android.</strong> <code>dovy run --watch --target android-x64</code> installs the application on the running emulator and starts it there, and puts each change into it in the same way; a phone connected with USB debugging takes <code>--target android-arm64</code>.</p>
+<p>What the application prints is shown, and Ctrl-C ends it. It needs the Android SDK, its NDK and a JDK. The application is named <code>cc.dovy.&lt;name of the package&gt;</code>, or what <code>DOVY_ANDROID_APP</code> says, and <code>ANDROID_SERIAL</code> chooses among several devices.</p>
+<p>Without <code>--watch</code>, the application is installed and started once.</p>
 <p>Linux, macOS and Windows load changes this way, except a program Microsoft's linker links on Windows, which starts again after each change.</p>
+</details>
 <h2 id="previews">Previews</h2>
 <p>A function marked <code>@Preview</code> shows a component at a size, in a theme, under touch, at a text size or right to left: <code>@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)</code>.</p>
 <details class="more"><summary>Read more</summary>

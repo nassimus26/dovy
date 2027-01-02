@@ -50,6 +50,7 @@ mod mirmutant;
 mod mirtext;
 mod openapi;
 mod pgclient;
+mod phone;
 mod probes;
 mod project;
 mod proto;
@@ -2229,7 +2230,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
         // On a microcontroller, an emulator or a probe starts it, which is
         // known once the chip is.
-        if for_run && targets::cross() && !runs_here && !targets::board(targets::current()) {
+        if for_run && targets::cross() && !runs_here && !targets::board(targets::current()) && !phone::chosen() {
             return Err(format!(
                 "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
                  then run the program there",
@@ -2268,6 +2269,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     board::select(targets::current(), args.chip.as_deref(), &unit.board)?;
     if for_run && targets::board(targets::current()) {
         let _ = STARTED_BY.set(test::runner_program(&unit.runners)?);
+    }
+    if for_run && phone::chosen() {
+        phone::prepare(&unit)?;
     }
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
@@ -2322,18 +2326,23 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         if matches!(extra.profile, dovy_codegen::Profile::Record(_)) {
             return Err("`--pgo record` records a program's runs; a C library has none of its own".to_string().into());
         }
-        if for_run {
+        if for_run && !phone::chosen() {
             return Err(format!(
                 "`{}` is a C library, which has nothing to run; build it with `dovy build`, or test it with `dovy test`",
                 unit.name
             )
             .into());
         }
+        let out = args.output.clone().unwrap_or(unit.out_dir.clone());
+        // A change the application on a phone can take is built alone (30.8).
+        let hot = for_run && !args.release && hot::applies(&unit);
+        if hot && timings::time("patch", || hot::take(&unit, &program)) {
+            return Ok(vec![out.join(format!("lib{}.so", unit.name))]);
+        }
         let (object, runtime, _held) = timings::time("codegen", || emit_object(&unit, &program, args.release, &extra))?;
         if let Some(path) = &extra.explain {
             eprintln!("explain: {}", path.display());
         }
-        let out = args.output.clone().unwrap_or(unit.out_dir.clone());
         let libs = link_libs(&unit)?;
         if let Some(ext) = &unit.python_module {
             return Ok(python::build_extension(
@@ -2347,8 +2356,12 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
         }
-        let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
+        let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs, hot)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+        if for_run {
+            // The shared library, the second file written.
+            return Ok(written.into_iter().skip(1).take(1).collect());
+        }
         if let Some(lib) = &unit.java_lib {
             // The jar holds the shared library, the second file written.
             let native = written
@@ -2904,6 +2917,14 @@ static STARTED_BY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new()
 pub(crate) static BUILD_IDENTITY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
+    if phone::chosen() {
+        if !args.is_empty() {
+            return Err("an application on a phone takes no arguments".to_string().into());
+        }
+        let mut child = phone::start(exe, 1)?;
+        child.wait().map_err(|e| format!("cannot wait for adb: {e}"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     run_with(exe, args, &[])
 }
 

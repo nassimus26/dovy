@@ -109,6 +109,10 @@ fn supported() -> bool {
     if windows() {
         return crate::targets::cross() || !crate::targets::msvc(crate::targets::current());
     }
+    // An Android application, which `dovy run` starts on a phone (phone.rs).
+    if crate::phone::chosen() {
+        return true;
+    }
     cfg!(any(target_os = "linux", target_os = "macos")) && !crate::targets::cross()
 }
 
@@ -302,6 +306,8 @@ fn build_patch(
     std::fs::write(&obj, object).map_err(|e| format!("cannot write {}: {e}", obj.display()))?;
     if windows() {
         link_windows_patch(&obj, &lib, exe, loaded)?;
+    } else if crate::phone::chosen() {
+        link_phone_patch(&obj, &lib, exe, loaded)?;
     } else {
         link_patch(&obj, &lib)?;
     }
@@ -318,6 +324,22 @@ fn link_patch(obj: &Path, lib: &Path) -> Result<(), String> {
         cmd.arg("-undefined").arg("dynamic_lookup");
     }
     let out = cmd.arg("-o").arg(lib).arg(obj).output().map_err(|e| format!("cannot link the patch: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("linking the patch failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+/// Links the patch `obj` for an Android application, whose library is not
+/// one every other sees: the patch names it, and the patches before it, as
+/// the libraries it needs, which are loaded already.
+fn link_phone_patch(obj: &Path, lib: &Path, exe: Option<&Path>, loaded: &[PathBuf]) -> Result<(), String> {
+    let tc = crate::toolchain::current()?;
+    let name = lib.file_name().and_then(|n| n.to_str()).ok_or("the patch's name is not text")?;
+    let mut cmd = tc.linker();
+    cmd.arg("-shared").arg(format!("-Wl,-soname,{name}")).arg("-Wl,-z,defs").arg("-o").arg(lib).arg(obj);
+    cmd.arg(exe.ok_or("the application that runs is not known")?).args(loaded).args(tc.system_libs());
+    let out = cmd.output().map_err(|e| format!("cannot link the patch: {e}"))?;
     if !out.status.success() {
         return Err(format!("linking the patch failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }

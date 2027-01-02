@@ -198,14 +198,7 @@ pub fn android_ndk() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let mut sdks: Vec<PathBuf> =
-        ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
-    if let Some(h) = &home {
-        sdks.push(h.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
-    }
-    sdks.push(self::home().join("android-sdk"));
-    for sdk in sdks {
+    for sdk in android_sdks() {
         let mut found: Vec<(Vec<u64>, PathBuf)> = std::fs::read_dir(sdk.join("ndk"))
             .into_iter()
             .flatten()
@@ -223,6 +216,18 @@ pub fn android_ndk() -> Option<PathBuf> {
         }
     }
     Some(self::home().join("android-ndk")).filter(|p| usable(p))
+}
+
+/// Where an Android SDK may be, in the order they are looked at.
+pub fn android_sdks() -> Vec<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let mut sdks: Vec<PathBuf> =
+        ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    if let Some(h) = &home {
+        sdks.push(h.join(if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" }));
+    }
+    sdks.push(self::home().join("android-sdk"));
+    sdks
 }
 
 /// The numbers of an NDK folder's name (`27.2.12479018`), to find the newest.

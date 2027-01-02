@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// What a C library build writes, archive first.
+/// What a C library build writes, archive first. A `hot` one exports all
+/// its symbols, for the patches it loads (30.8).
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     object: &Path,
     runtime: &Path,
@@ -17,6 +19,7 @@ pub fn build(
     files: &[crate::project::File],
     out: &Path,
     libs: &[String],
+    hot: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let triple = crate::targets::current();
     let tc = crate::toolchain::current()?;
@@ -32,7 +35,7 @@ pub fn build(
         }
         msvc(object, runtime, name, &symbols, out, libs)?
     } else {
-        unix(object, runtime, name, &symbols, out, libs, &tc)?
+        unix(object, runtime, name, &symbols, out, libs, &tc, hot)?
     };
     let header = out.join("include").join(format!("{name}.h"));
     std::fs::create_dir_all(header.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
@@ -44,6 +47,7 @@ pub fn build(
 /// The archive and shared library with the C compiler driver and `ar`,
 /// or LLVM's for another target: `.a` with `.so`, `.dylib`, or for
 /// MinGW `.dll` with its import library `lib<name>.dll.a`.
+#[allow(clippy::too_many_arguments)]
 fn unix(
     object: &Path,
     runtime: &Path,
@@ -52,6 +56,7 @@ fn unix(
     out: &Path,
     libs: &[String],
     tc: &crate::toolchain::Toolchain,
+    hot: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let triple = tc.triple.as_str();
     // The static archive: the runtime's members, then the program's object.
@@ -92,6 +97,8 @@ fn unix(
         let implib = out.join(format!("lib{name}.dll.a"));
         cmd.arg("-shared").arg(&def).arg(format!("-Wl,--out-implib,{}", implib.display()));
         extra.push(implib);
+    } else if hot {
+        cmd.arg("-shared").arg(format!("-Wl,-soname,lib{name}.so"));
     } else {
         let list = out.join(format!("{name}.exports"));
         let globals: String = symbols.iter().map(|s| format!(" {s};")).collect();

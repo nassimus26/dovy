@@ -72,6 +72,8 @@ What Dovy-UI takes from Flutter's test APIs (`WidgetTester`, finders, matchers, 
 
 The program starts again when a change cannot be put into it: a type it already uses got other fields, or `main` itself changed, which has run already. The watch says why, and the window takes back each state that holds a number, a `Bool` or a `String`. `window.saveState()` and `window.restoreState(text)` do the same by hand, in tests for instance. A build with errors shows them and leaves the running program as it is.
 
+**On Android.** `dovy run --watch --target android-x64` installs the application on the running emulator and starts it there, and puts each change into it in the same way; a phone connected with USB debugging takes `--target android-arm64`. What the application prints is shown, and Ctrl-C ends it. It needs the Android SDK, its NDK and a JDK. The application is named `cc.dovy.<name of the package>`, or what `DOVY_ANDROID_APP` says, and `ANDROID_SERIAL` chooses among several devices. Without `--watch`, the application is installed and started once.
+
 Linux, macOS and Windows load changes this way, except a program Microsoft's linker links on Windows, which starts again after each change.
 
 ## Previews

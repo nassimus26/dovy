@@ -16,7 +16,11 @@
 # (default the store's). aab-check.py checks a bundle's layout. Android
 # Studio projects use the Gradle plugin instead (editors/gradle-android).
 #
-#   products/ui/shell-android/apk.sh [-p cc.dovy.hello] [-a x86_64] [-a arm64-v8a] [-r] [-b] [-k upload.jks] [-o app.apk] [package-dir]
+# -L takes the application's library, built already, for the one ABI -a
+# names, and -d makes an APK that may be debugged: `dovy run --target
+# android-x64` uses both (30.8).
+#
+#   products/ui/shell-android/apk.sh [-d] [-L lib.so] [-p cc.dovy.hello] [-a x86_64] [-a arm64-v8a] [-r] [-b] [-k upload.jks] [-o app.apk] [package-dir]
 #
 # Needs an Android SDK (ANDROID_HOME or ANDROID_SDK_ROOT, with a platform
 # and build-tools), an NDK (DOVY_ANDROID_NDK, ANDROID_NDK_HOME or the SDK's
@@ -31,7 +35,9 @@ release=
 out=
 bundle=
 keystore=
-while getopts p:a:rbk:o: opt; do
+library=
+debuggable=
+while getopts p:a:rbk:o:L:d opt; do
     case $opt in
         p) app=$OPTARG ;;
         a) abis="$abis $OPTARG" ;;
@@ -39,7 +45,9 @@ while getopts p:a:rbk:o: opt; do
         b) bundle=1 ;;
         k) keystore=$OPTARG ;;
         o) out=$OPTARG ;;
-        *) sed -n '3,28p' "$0"; exit 2 ;;
+        L) library=$(cd "$(dirname "$OPTARG")" && pwd)/$(basename "$OPTARG") ;;
+        d) debuggable=--debug-mode ;;
+        *) sed -n '5,27p' "$0"; exit 2 ;;
     esac
 done
 shift $((OPTIND - 1))
@@ -85,9 +93,13 @@ for abi in $abis; do
         x86_64) target=android-x64; triple=x86_64-linux-android26 ;;
         *) echo "apk.sh: no Dovy target for the ABI $abi" >&2; exit 1 ;;
     esac
-    (cd "$pkg" && DOVY_ANDROID_NDK="$ndk" "$dovy" build --target "$target" $release)
     mkdir -p "$work/apk/lib/$abi"
-    cp "$pkg/target/$target/$profile/lib$name.so" "$work/apk/lib/$abi/"
+    if [ -n "$library" ]; then
+        cp "$library" "$work/apk/lib/$abi/lib$name.so"
+    else
+        (cd "$pkg" && DOVY_ANDROID_NDK="$ndk" "$dovy" build --target "$target" $release)
+        cp "$pkg/target/$target/$profile/lib$name.so" "$work/apk/lib/$abi/"
+    fi
     "$clang" --target="$triple" -shared -fPIC -O2 -Wl,-z,max-page-size=16384 \
         -o "$work/apk/lib/$abi/libdovyjni.so" "$here/jni/dovyjni.c" -landroid -ldl -llog
 done
@@ -98,7 +110,7 @@ cp "$work/dex/classes.dex" "$work/apk/"
 
 sed -e "s|<manifest |<manifest package=\"$app\" |" -e "s|android:targetPackage=\"[^\"]*\"|android:targetPackage=\"$app\"|" -e "s|android:value=\"main\"|android:value=\"$name\"|" \
     "$here/AndroidManifest.xml" > "$work/AndroidManifest.xml"
-manifest_flags="--manifest $work/AndroidManifest.xml -I $platform/android.jar --min-sdk-version 26 --target-sdk-version $api --version-code 1 --version-name 0.1.0"
+manifest_flags="--manifest $work/AndroidManifest.xml -I $platform/android.jar --min-sdk-version 26 --target-sdk-version $api --version-code 1 --version-name 0.1.0 $debuggable"
 mkdir -p "$(dirname "$out")"
 if [ -n "$bundle" ]; then
     # The base module: the manifest and resources in proto format, the dex and

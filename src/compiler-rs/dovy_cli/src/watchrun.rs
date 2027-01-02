@@ -28,6 +28,8 @@
 //!   built, and not the program, and the program, told by the file
 //!   `DOVY_UI_HOT` names, loads it and answers. A program that does not
 //!   answer within `PATCHED` is restarted as above.
+//! - An Android application is installed and started on a phone or an
+//!   emulator instead, and takes its patches there ([`crate::phone`]).
 //! - Ctrl-C reaches the program and `dovy` alike, through the terminal.
 //!   A `SIGTERM` or `SIGINT` sent to `dovy` alone ends the program first.
 
@@ -63,6 +65,10 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
     }
     asked::listen();
     crate::hot::begin();
+    // The files are read for the target the builds are for, from the first.
+    if let Some(name) = &one.target {
+        crate::select_target(&targets::resolve(name)?.0)?;
+    }
     let mut last: Option<Seen> = None;
     let mut name = String::from("dovy");
     let mut running: Option<(Child, PathBuf)> = None;
@@ -244,7 +250,7 @@ impl Dates {
 
 /// The unit's name and what it is made of, as it is on disk now.
 pub(crate) fn seen(path: Option<&Path>, deps: &project::DepOptions) -> Seen {
-    let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), deps)?;
+    let unit = project::load(path, targets::current(), &std::env::temp_dir(), deps)?;
     let mut files: Vec<(PathBuf, Vec<u8>)> =
         unit.files.iter().map(|f| (f.path.clone(), f.text.clone().into_bytes())).collect();
     if let Some(root) = &unit.root {
@@ -277,6 +283,16 @@ fn read_under(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
 /// Start the program built at `exe` from a copy of its own, so that the
 /// next build does not write the file that runs.
 fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), String> {
+    if crate::phone::chosen() {
+        if !args.is_empty() {
+            return Err("an application on a phone takes no arguments".into());
+        }
+        let child = crate::phone::start(exe, round)?;
+        // The patches are linked with the library, which a build writes
+        // again only to start the application again.
+        crate::hot::started(exe);
+        return Ok((child, exe.with_extension("apk")));
+    }
     let mut name = exe.file_stem().unwrap_or_default().to_os_string();
     name.push(format!(".run{round}"));
     // `hot.run1.exe` beside `hot.exe` (`set_extension` would replace
@@ -331,6 +347,9 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
 /// Ask the program built at `exe` to load patch `n`, the library `lib`
 /// replacing each of `pairs`, and wait for its answer.
 fn patch(exe: &Path, lib: &Path, n: u32, pairs: &[(String, String)]) -> Result<(), String> {
+    if crate::phone::chosen() {
+        return crate::phone::patch(lib, n, pairs);
+    }
     let file = ui_hot(exe);
     let done = file.with_extension("ui-hot-done");
     // A window whose shell asks for patches says so when it first looks
@@ -389,6 +408,9 @@ pub(crate) fn ui_state(exe: &Path) -> PathBuf {
 /// Ask the program to end, and end it by force when it has not left
 /// after `GRACE`. Windows has no such request: the program is ended.
 fn stop(child: &mut Child) {
+    if crate::phone::chosen() {
+        return crate::phone::stop(child);
+    }
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
