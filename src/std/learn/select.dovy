@@ -369,7 +369,7 @@ internal fun scoresOf(m: any Estimator, x: Tensor<f64>): Tensor<f64> {
 pub fun crossValScore(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: any Splitter = KFold(), scoring: Scorer? = null): List<f64> {
     let (_, n, _) = matrix(x, "crossValScore")
     var out: List<f64> = []
-    for (train, test) in folds.splits(y) {
+    for (train, test) in splitsFor(make, folds, y) {
         let model = make()
         model.fit(rows(x, train), rowsOf(y, n, train))
         out.add(scored(model, rows(x, test), rowsOf(y, n, test), scoring))
@@ -395,7 +395,7 @@ internal fun heldOut(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, 
     var width = 1
     var flat = true
     var seen = 0
-    for (train, test) in folds.splits(y) {
+    for (train, test) in splitsFor(make, folds, y) {
         let model = make()
         model.fit(rows(x, train), rowsOf(y, n, train))
         let p = of(model, rows(x, test))
@@ -428,7 +428,7 @@ pub value LearningCurve(pub sizes: List<Int>, pub trainScores: List<List<f64>>, 
 // fitted on the first `sizes` shares of the training part.
 pub fun learningCurve(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, sizes: List<f64> = [0.1, 0.325, 0.55, 0.775, 1.0], folds: any Splitter = KFold(), scoring: Scorer? = null): LearningCurve {
     let (_, n, _) = matrix(x, "learningCurve")
-    let all = folds.splits(y)
+    let all = splitsFor(make, folds, y)
     let most = all[0].0.count
     let counts = sizes.map { Int((it * f64(most)).floor()) }
     var trains: List<List<f64>> = []
@@ -472,9 +472,7 @@ pub class GridSearch<P>(pub candidates: List<P>, pub make: (P) -> any Estimator,
         if candidates.count == 0 {
             fail("GridSearch has no candidate")
         }
-        let way = folds
-        let plain = way as? StratifiedOrPlain
-        let fixed = Fixed(if plain != null { plain.forModel(make(candidates[0]), y) } else { way.splits(y) })
+        let fixed = Fixed(splitsFor({ make(candidates[0]) }, folds, y))
         var all: List<Trial<P>> = []
         for p in candidates {
             let scores = crossValScore({ make(p) }, x, y, fixed, scoring)
@@ -521,6 +519,12 @@ internal fun meanAndDeviation(values: List<f64>): (f64, f64) {
 // Splits made beforehand, so that every candidate sees the same ones.
 internal class Fixed(let made: List<(List<Int>, List<Int>)>) : Splitter {
     pub fun splits(y: Tensor<f64>): List<(List<Int>, List<Int>)> = made
+}
+
+// The splits of `folds`, which may depend on what kind of model it is.
+internal fun splitsFor(make: () -> any Estimator, folds: any Splitter, y: Tensor<f64>): List<(List<Int>, List<Int>)> {
+    let plain = folds as? StratifiedOrPlain
+    return if plain != null { plain.forModel(make(), y) } else { folds.splits(y) }
 }
 
 // scikit-learn's default: `StratifiedKFold` for a classifier, `KFold` for

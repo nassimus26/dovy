@@ -1,0 +1,508 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Linear models for targets that least squares does not suit, as
+// scikit-learn's `HuberRegressor`, `PoissonRegressor`, `GammaRegressor`,
+// `TweedieRegressor`, `BayesianRidge` and `RANSACRegressor`, and
+// `KernelRidge`, `IsotonicRegression` and the baselines `DummyClassifier`
+// and `DummyRegressor`.
+
+import tensor.{Tensor, tensor}
+
+// Least squares for the samples near the line, absolute errors past
+// `epsilon` times the scale of the others: samples far off move it less.
+pub class HuberRegressor(pub epsilon: f64 = 1.35, pub alpha: Penalty = 1e-4, pub maxIter: Int = 100, pub tolerance: f64 = 1e-5) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    // The size of an ordinary error.
+    pub var scale: f64 = 0.0
+    // The samples past `epsilon` times `scale`.
+    pub var outliers: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "HuberRegressor")
+        let t = targets(y, n, "HuberRegressor")
+        // The scale is kept above 0 by solving for its logarithm.
+        let f = { p: List<f64> -> {
+            let s = p[d + 1].exp()
+            var g = repeatedF(0.0, d + 2)
+            var loss = f64(n) * s
+            var slope = f64(n)
+            for i in 0..<n {
+                var e = t[i] - p[d]
+                for j in 0..<d {
+                    e -= v[i * d + j] * p[j]
+                }
+                var push = 0.0
+                if e.abs() > epsilon * s {
+                    loss += 2.0 * epsilon * e.abs() - s * epsilon * epsilon
+                    slope -= epsilon * epsilon
+                    push = -2.0 * epsilon * (if e > 0.0 { 1.0 } else { -1.0 })
+                } else {
+                    loss += e * e / s
+                    slope -= e * e / (s * s)
+                    push = -2.0 * e / s
+                }
+                for j in 0..<d {
+                    g[j] = g[j] + push * v[i * d + j]
+                }
+                g[d] = g[d] + push
+            }
+            for j in 0..<d {
+                loss += alpha * p[j] * p[j]
+                g[j] = g[j] + 2.0 * alpha * p[j]
+            }
+            g[d + 1] = slope * s
+            (loss, g)
+        } }
+        let (p, _) = minimize(repeatedF(0.0, d + 2), f, maxIter, tolerance)
+        coef = tensor(p.slice(0, d), [d])
+        intercept = p[d]
+        scale = p[d + 1].exp()
+        let said = predict(x).toList()
+        outliers = allRows(n).filter { (t[it] - said[it]).abs() > epsilon * scale }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef.reshaped([1, coef.count]), tensor([intercept], [1]), "HuberRegressor")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// A linear model of the logarithm of a target that is never negative, for
+// the family `power`: 1 for counts (Poisson), 2 for amounts above 0
+// (gamma), between for amounts that may be 0, 0 for least squares without
+// a logarithm.
+pub class TweedieRegressor(pub power: f64 = 0.0, pub alpha: Penalty = 1.0, pub fitIntercept: Bool = true, pub maxIter: Int = 100, pub tolerance: f64 = 1e-4) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+
+    fun logarithmic(): Bool = power > 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "TweedieRegressor")
+        let t = targets(y, n, "TweedieRegressor")
+        if power > 0.0 and power < 1.0 {
+            fail("TweedieRegressor: no distribution has a power between 0 and 1")
+        }
+        if (power >= 2.0 and (t.any { it <= 0.0 })) or (power >= 1.0 and (t.any { it < 0.0 })) {
+            fail("TweedieRegressor: targets below 0, or at 0 for a power of 2, are out of the power ${power}")
+        }
+        let logs = logarithmic()
+        let f = { p: List<f64> -> {
+            var loss = 0.0
+            var g = repeatedF(0.0, d + 1)
+            for i in 0..<n {
+                var z = p[d]
+                for j in 0..<d {
+                    z += v[i * d + j] * p[j]
+                }
+                // Half the deviance, without what does not depend on `z`.
+                let (l, e) = if not logs { (0.5 * (z - t[i]) * (z - t[i]), z - t[i]) } else if power == 1.0 { (z.exp() - t[i] * z, z.exp() - t[i]) } else if power == 2.0 { (z + t[i] * (-z).exp(), 1.0 - t[i] * (-z).exp()) } else {
+                    let a = ((1.0 - power) * z).exp()
+                    let b = ((2.0 - power) * z).exp()
+                    (b / (2.0 - power) - t[i] * a / (1.0 - power), b - t[i] * a)
+                }
+                loss += l / f64(n)
+                for j in 0..<d {
+                    g[j] = g[j] + e * v[i * d + j] / f64(n)
+                }
+                g[d] = g[d] + (if fitIntercept { e / f64(n) } else { 0.0 })
+            }
+            for j in 0..<d {
+                loss += 0.5 * alpha * p[j] * p[j]
+                g[j] = g[j] + alpha * p[j]
+            }
+            (loss, g)
+        } }
+        var start = repeatedF(0.0, d + 1)
+        if fitIntercept {
+            let mean = meanAndDeviation(t).0
+            start[d] = if logs { larger(mean, 1e-300).log() } else { mean }
+        }
+        let (p, _) = minimize(start, f, maxIter, tolerance)
+        coef = tensor(p.slice(0, d), [d])
+        intercept = p[d]
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let z = linearScores(x, coef.reshaped([1, coef.count]), tensor([intercept], [1]), "TweedieRegressor")
+        return if logarithmic() { z.map { it.exp() } } else { z }
+    }
+
+    // The share of the deviance explained: R² for the power 0.
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 {
+        let (t, said) = (y.toList(), predict(x).toList())
+        let mean = meanAndDeviation(t).0
+        var off = 0.0
+        var all = 0.0
+        for i in 0..<t.count {
+            off += unitDeviance(t[i], said[i])
+            all += unitDeviance(t[i], mean)
+        }
+        return 1.0 - off / all
+    }
+
+    fun unitDeviance(t: f64, m: f64): f64 = if power == 0.0 { (t - m) * (t - m) } else if power == 1.0 { 2.0 * ((if t > 0.0 { t * (t / m).log() } else { 0.0 }) - t + m) } else if power == 2.0 { 2.0 * ((m / t).log() + t / m - 1.0) } else { 2.0 * ((if t > 0.0 { t.pow(2.0 - power) } else { 0.0 }) / ((1.0 - power) * (2.0 - power)) - t * m.pow(1.0 - power) / (1.0 - power) + m.pow(2.0 - power) / (2.0 - power)) }
+}
+
+// Counts: how many events each sample had.
+pub class PoissonRegressor(pub alpha: Penalty = 1.0, pub maxIter: Int = 100, pub tolerance: f64 = 1e-4) : Estimator {
+    let model = TweedieRegressor(1.0, alpha, maxIter = maxIter, tolerance = tolerance)
+    pub get coef: Tensor<f64> = model.coef
+    pub get intercept: f64 = model.intercept
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+
+    // The share of the deviance explained.
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+}
+
+// Amounts above 0 whose spread grows with them: prices, durations.
+pub class GammaRegressor(pub alpha: Penalty = 1.0, pub maxIter: Int = 100, pub tolerance: f64 = 1e-4) : Estimator {
+    let model = TweedieRegressor(2.0, alpha, maxIter = maxIter, tolerance = tolerance)
+    pub get coef: Tensor<f64> = model.coef
+    pub get intercept: f64 = model.intercept
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+
+    // The share of the deviance explained.
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+}
+
+// `Ridge` whose penalty is learned from the samples, and which tells how
+// sure it is of each prediction.
+pub class BayesianRidge(pub maxIter: AtLeastOne = 300, pub tolerance: f64 = 1e-3) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    // One over the variance of the noise, and of the weights.
+    pub var noisePrecision: f64 = 0.0
+    pub var weightPrecision: f64 = 0.0
+    // The covariance of the weights.
+    pub var sigma: Tensor<f64> = tensor([], [0, 0])
+    var means: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (raw, n, d) = matrix(x, "BayesianRidge")
+        let t = targets(y, n, "BayesianRidge")
+        let (my, sy) = meanAndDeviation(t)
+        means = columnMeans(raw, n, d)
+        let v = centered(raw, n, d, means)
+        let r = t.map { it - my }
+        let (e0, axes) = symmetricEigen(gram(v, n, d), d)
+        let e = e0.map { if it > e0[0] * 1e-14 { it } else { 0.0 } }
+        // The targets seen along each axis.
+        let along = product(axes, d, d, crossProduct(v, n, d, r, 1), 1)
+        var a = 1.0 / (sy * sy + 2.220446049250313e-16)
+        var l = 1.0
+        var w: List<f64> = []
+        let solve = { noise: f64, weight: f64 -> product(allRows(d).map { along[it] / (e[it] + weight / noise) }, 1, d, axes, d) }
+        for round in 0..<maxIter {
+            let next = solve(a, l)
+            var off = 0.0
+            for (i, s) in product(v, n, d, next, 1).indexed() {
+                off += (r[i] - s) * (r[i] - s)
+            }
+            var g = 0.0
+            for s in e {
+                g += a * s / (l + a * s)
+            }
+            l = (g + 2e-6) / (dot(next, next) + 2e-6)
+            a = (f64(n) - g + 2e-6) / (off + 2e-6)
+            var moved = 0.0
+            if round > 0 {
+                for j in 0..<d {
+                    moved += (next[j] - w[j]).abs()
+                }
+            }
+            w = next
+            if round > 0 and moved < tolerance {
+                break
+            }
+        }
+        w = solve(a, l)
+        noisePrecision = a
+        weightPrecision = l
+        coef = tensor(w, [d])
+        intercept = my - dot(means, w)
+        var s: List<f64> = []
+        for i in 0..<d {
+            for j in 0..<d {
+                s.add(axes[i * d + j] / (a * e[i] + l))
+            }
+        }
+        sigma = tensor(product(transposedList(axes, d, d), d, d, s, d), [d, d])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef.reshaped([1, coef.count]), tensor([intercept], [1]), "BayesianRidge")
+
+    // The standard deviation of each prediction.
+    pub fun deviations(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "BayesianRidge")
+        checkFitted(means.count, d, "BayesianRidge")
+        let c = centered(v, n, d, means)
+        let s = product(c, n, d, sigma.toList(), d)
+        return tensor(allRows(n).map { i -> (dot(s.slice(i * d, i * d + d), c.slice(i * d, i * d + d)) + 1.0 / noisePrecision).sqrt() }, [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// Fits `make`'s model on few samples drawn at random, many times, and
+// keeps the fit that most samples agree with: a third of them may be
+// wild. `threshold` is the largest error of a sample that agrees, by
+// default the median distance of the targets to their median.
+pub class RANSACRegressor(pub make: () -> any Estimator = { LinearRegression() }, pub minSamples: Int? = null, pub threshold: f64? = null, pub maxTrials: AtLeastOne = 100, pub seed: Int = 0) : Estimator {
+    // The samples that agree.
+    pub var inliers: List<Int> = []
+    var model: (any Estimator)? = null
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (_, n, d) = matrix(x, "RANSACRegressor")
+        let t = targets(y, n, "RANSACRegressor")
+        let few = minSamples ?? (d + 1)
+        if few > n {
+            fail("RANSACRegressor: ${few} samples a trial, and there are ${n}")
+        }
+        let middle = percentile(t, 50.0)
+        let limit = threshold ?? percentile(t.map { (it - middle).abs() }, 50.0)
+        var random = Random(seed = seed)
+        var best: List<Int> = []
+        var bestScore = -1.0 / 0.0
+        for _ in 0..<maxTrials {
+            let picked = random.permutation(n).slice(0, few)
+            let m = make()
+            m.fit(rows(x, picked), rowsOf(y, n, picked))
+            let said = m.predict(x).toList()
+            let agree = allRows(n).filter { (said[it] - t[it]).abs() <= limit }
+            if agree.count < best.count or agree.count == 0 {
+                continue
+            }
+            let score = m.score(rows(x, agree), rowsOf(y, n, agree))
+            if agree.count > best.count or score > bestScore {
+                best = agree
+                bestScore = score
+            }
+        }
+        if best.count == 0 {
+            fail("RANSACRegressor: no trial found samples that agree; raise the threshold")
+        }
+        inliers = best
+        let m = make()
+        m.fit(rows(x, best), rowsOf(y, n, best))
+        model = m
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let m = model ?? fail("RANSACRegressor is used before fit")
+        return m.predict(x)
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// `Ridge` after a kernel: as `SVR`, with squared errors.
+pub class KernelRidge(pub alpha: Penalty = 1.0, pub kernel: Kernel = Kernel.Linear, pub gamma: f64? = null, pub degree: Int = 3, pub coef0: f64 = 1.0) : Estimator {
+    pub var dualCoef: List<f64> = []
+    var kept: Tensor<f64> = tensor([], [0, 0])
+
+    fun kernels(x: Tensor<f64>): Tensor<f64> = pairwiseKernels(x, kept, kernel, gamma, degree, coef0)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let n = x.shape[0]
+        kept = x
+        var k = kernels(x).toList()
+        for i in 0..<n {
+            k[i * n + i] += alpha
+        }
+        let t = targets(y, n, "KernelRidge")
+        dualCoef = choleskySolve(k, n, t, 1) ?? shortestSolution(k, n, t)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        return tensor(product(kernels(x).toList(), n, dualCoef.count, dualCoef, 1), [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// The steps nearest to the targets that never go down (or never up, when
+// `increasing` is false), straight lines between them. Takes one feature.
+// Past the ends, a prediction is NaN, or the end's when `clip`.
+pub class IsotonicRegression(pub increasing: Bool = true, pub low: f64? = null, pub high: f64? = null, pub clip: Bool = false) {
+    // The corners of the line.
+    pub var xs: List<f64> = []
+    pub var ys: List<f64> = []
+
+    pub fun fit(x: List<f64>, y: List<f64>) {
+        if x.count != y.count or x.count == 0 {
+            fail("IsotonicRegression: ${y.count} targets for ${x.count} values")
+        }
+        let sign = if increasing { 1.0 } else { -1.0 }
+        // Equal values share the mean of their targets.
+        var at: List<f64> = []
+        var sums: List<f64> = []
+        var counts: List<f64> = []
+        for i in allRows(x.count).sortedBy({ x[it] }) {
+            if at.count > 0 and at[at.count - 1] == x[i] {
+                sums[at.count - 1] += sign * y[i]
+                counts[at.count - 1] += 1.0
+            } else {
+                at.add(x[i])
+                sums.add(sign * y[i])
+                counts.add(1.0)
+            }
+        }
+        // Blocks out of order are merged into their mean.
+        var total: List<f64> = []
+        var weight: List<f64> = []
+        var width: List<Int> = []
+        for i in 0..<at.count {
+            total.add(sums[i])
+            weight.add(counts[i])
+            width.add(1)
+            while total.count > 1 {
+                let z = total.count - 1
+                if total[z - 1] / weight[z - 1] < total[z] / weight[z] {
+                    break
+                }
+                total[z - 1] += total[z]
+                weight[z - 1] += weight[z]
+                width[z - 1] += width[z]
+                total.removeLast()
+                weight.removeLast()
+                width.removeLast()
+            }
+        }
+        var level: List<f64> = []
+        for z in 0..<total.count {
+            let e = within(sign * total[z] / weight[z], low ?? (-1.0 / 0.0), high ?? (1.0 / 0.0))
+            for _ in 0..<width[z] {
+                level.add(e)
+            }
+        }
+        xs = []
+        ys = []
+        for i in 0..<at.count {
+            // Within a flat part, only the ends matter.
+            if i == 0 or i == at.count - 1 or level[i] != level[i - 1] or level[i] != level[i + 1] {
+                xs.add(at[i])
+                ys.add(level[i])
+            }
+        }
+    }
+
+    pub fun predict(x: List<f64>): List<f64> {
+        if xs.count == 0 {
+            fail("IsotonicRegression is used before fit")
+        }
+        let last = xs.count - 1
+        return x.map { e -> {
+            if e < xs[0] {
+                if clip { ys[0] } else { 0.0 / 0.0 }
+            } else if e > xs[last] {
+                if clip { ys[last] } else { 0.0 / 0.0 }
+            } else {
+                var high = 0
+                while xs[high] < e {
+                    high += 1
+                }
+                if high == 0 { ys[0] } else { ys[high - 1] + (ys[high] - ys[high - 1]) * (e - xs[high - 1]) / (xs[high] - xs[high - 1]) }
+            }
+        } }
+    }
+}
+
+// What `DummyClassifier` always answers.
+pub enum Guess {
+    // The most common class.
+    MostFrequent
+    // A class at random, as often as `fit` saw it.
+    Stratified
+    // Any class, as often as the others.
+    Uniform
+    // The class given.
+    Always(label: Int)
+}
+
+// A classifier that does not look at the samples: what any other must
+// beat.
+pub class DummyClassifier(pub guess: Guess = Guess.MostFrequent, pub seed: Int = 0) : Probabilistic {
+    pub var classes: List<Int> = []
+    // The share of each class.
+    pub var classPrior: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (codes, cl) = encoded(labelsOf(y, x.shape[0], "DummyClassifier"))
+        classes = cl
+        var counts = repeatedF(0.0, cl.count)
+        for c in codes {
+            counts[Int(c)] += 1.0
+        }
+        classPrior = asShares(counts)
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        let k = classes.count
+        if guess == Guess.Uniform {
+            return tensor(repeatedF(1.0 / f64(k), n * k), [n, k])
+        }
+        return votes(predict(x), classes).values
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let n = x.shape[0]
+        var random = Random(seed = seed)
+        var common = 0
+        for c in 1..<classes.count {
+            if classPrior[c] > classPrior[common] {
+                common = c
+            }
+        }
+        var out: List<f64> = []
+        for _ in 0..<n {
+            out.add(match guess {
+                Guess.MostFrequent -> f64(classes[common])
+                Guess.Always(label) -> f64(label)
+                Guess.Uniform -> f64(classes[random.below(classes.count)])
+                Guess.Stratified -> {
+                    var u = random.unit()
+                    var c = 0
+                    while c < classes.count - 1 and u >= classPrior[c] {
+                        u -= classPrior[c]
+                        c += 1
+                    }
+                    f64(classes[c])
+                }
+            })
+        }
+        return tensor(out, [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+// A regressor that always answers the mean of the targets, or the value
+// below which a share `quantile` of them lie.
+pub class DummyRegressor(pub quantile: f64? = null) : Estimator {
+    pub var constant: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let share = quantile
+        let t = targets(y, x.shape[0], "DummyRegressor")
+        constant = if share != null { percentile(t, 100.0 * share) } else { meanAndDeviation(t).0 }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = tensor(repeatedF(constant, x.shape[0]), [x.shape[0]])
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}

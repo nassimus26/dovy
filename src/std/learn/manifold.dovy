@@ -1,0 +1,292 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Samples of many features drawn in two or three, near ones kept near, as
+// scikit-learn's `sklearn.manifold`. Each works on all pairs of samples:
+// for up to a few thousand.
+
+import tensor.{Tensor, tensor}
+
+// Keeps each sample's neighbours next to it, for a picture: the distances
+// between groups mean little. `perplexity` is how many neighbours count.
+pub class TSNE(pub count: AtLeastOne = 2, pub perplexity: f64 = 30.0, pub earlyExaggeration: f64 = 12.0, pub learningRate: f64? = null, pub maxIter: AtLeastOne = 1000) {
+    // [samples, count]
+    pub var embedding: Tensor<f64> = tensor([], [0, 0])
+    // How far the picture is from the samples.
+    pub var divergence: f64 = 0.0
+    pub var iterations: Int = 0
+
+    pub fun fitTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "TSNE")
+        if perplexity >= f64(n) {
+            fail("TSNE: a perplexity of ${perplexity} needs more than ${n} samples")
+        }
+        let p = neighbourly(v, n, d, perplexity)
+        // From the first directions of the samples, very small.
+        var at = PCA(count).fitTransform(x).toList()
+        let wide = meanAndDeviation(allRows(n).map { at[it * count] }).1
+        at = at.map { it / wide * 1e-4 }
+        let rate = learningRate ?? larger(f64(n) / earlyExaggeration / 4.0, 50.0)
+        var speed = repeatedF(0.0, at.count)
+        var gains = repeatedF(1.0, at.count)
+        let early = 250
+        var best = 1.0 / 0.0
+        var bestAt = 0
+        for round in 0..<maxIter {
+            if round == early {
+                speed = repeatedF(0.0, at.count)
+                gains = repeatedF(1.0, at.count)
+                best = 1.0 / 0.0
+                bestAt = round
+            }
+            let (loss, g) = pull(p, at, n, if round < early { earlyExaggeration } else { 1.0 })
+            var size = 0.0
+            for i in 0..<at.count {
+                gains[i] = if speed[i] * g[i] < 0.0 { gains[i] + 0.2 } else { larger(gains[i] * 0.8, 0.01) }
+                let step = g[i] * gains[i]
+                speed[i] = (if round < early { 0.5 } else { 0.8 }) * speed[i] - rate * step
+                at[i] = at[i] + speed[i]
+                size += step * step
+            }
+            divergence = loss
+            iterations = round + 1
+            if (round + 1) % 50 == 0 and round >= early {
+                if loss < best {
+                    best = loss
+                    bestAt = round
+                } else if round - bestAt > 300 {
+                    break
+                }
+                if size.sqrt() <= 1e-7 {
+                    break
+                }
+            }
+        }
+        divergence = pull(p, at, n, 1.0).0
+        embedding = tensor(at, [n, count])
+        return embedding
+    }
+
+    // How far the points `at` are from the chances `p`, each made `times`
+    // as large, and the gradient.
+    fun pull(p: List<f64>, at: List<f64>, n: Int, times: f64): (f64, List<f64>) {
+        let w = count
+        // Student's t with `w - 1` degrees of freedom, at least 1.
+        let free = f64(if w > 2 { w - 1 } else { 1 })
+        let near = eachRow(n, { i -> allRows(n).map { j -> if i == j { 0.0 } else { (1.0 + squaredDistance(at, i, at, j, w) / free).pow((free + 1.0) / -2.0) } } })
+        var total = 0.0
+        for row in near {
+            for e in row {
+                total += e
+            }
+        }
+        let sum = total
+        let parts = eachRow(n, { i -> {
+            var loss = 0.0
+            var g = repeatedF(0.0, w)
+            for j in 0..<n {
+                if i == j {
+                    continue
+                }
+                let here = p[i * n + j] * times
+                let q = larger(near[i][j] / sum, 2.220446049250313e-16)
+                loss += here * (here / q).log()
+                let force = 2.0 * (free + 1.0) / free * (here - q) * (if free == 1.0 { near[i][j] } else { near[i][j].pow(2.0 / (free + 1.0)) })
+                for c in 0..<w {
+                    g[c] += force * (at[i * w + c] - at[j * w + c])
+                }
+            }
+            (loss, g)
+        } })
+        var loss = 0.0
+        var g: List<f64> = []
+        for (l, own) in parts {
+            loss += l
+            g.addAll(own)
+        }
+        return (loss, g)
+    }
+}
+
+// The chance that one sample of a pair picks the other as a neighbour,
+// when each has `perplexity` of them.
+internal fun neighbourly(v: List<f64>, n: Int, d: Int, perplexity: f64): List<f64> {
+    let goal = perplexity.log()
+    let each = eachRow(n, { i -> {
+        let far = allRows(n).map { squaredDistance(v, i, v, it, d) }
+        var beta = 1.0
+        var low = -1.0 / 0.0
+        var high = 1.0 / 0.0
+        var row: List<f64> = []
+        for _ in 0..<100 {
+            row = allRows(n).map { if it == i { 0.0 } else { (-far[it] * beta).exp() } }
+            var sum = 0.0
+            var moment = 0.0
+            for j in 0..<n {
+                sum += row[j]
+                moment += far[j] * row[j]
+            }
+            sum = larger(sum, 1e-300)
+            let total = sum
+            row = row.map { it / total }
+            let off = sum.log() + beta * moment / sum - goal
+            if off.abs() <= 1e-5 {
+                break
+            }
+            if off > 0.0 {
+                low = beta
+                beta = if high == 1.0 / 0.0 { beta * 2.0 } else { (beta + high) / 2.0 }
+            } else {
+                high = beta
+                beta = if low == -1.0 / 0.0 { beta / 2.0 } else { (beta + low) / 2.0 }
+            }
+        }
+        row
+    } })
+    var out: List<f64> = []
+    for i in 0..<n {
+        for j in 0..<n {
+            out.add(if i == j { 0.0 } else { larger((each[i][j] + each[j][i]) / (2.0 * f64(n)), 2.220446049250313e-16) })
+        }
+    }
+    return out
+}
+
+// The smoothest functions on the graph that links near samples: what
+// `SpectralClustering` groups. Links each sample to its `neighbors`
+// nearest by default, a tenth of the samples.
+pub class SpectralEmbedding(pub count: AtLeastOne = 2, pub affinity: Affinity? = null) {
+    pub var embedding: Tensor<f64> = tensor([], [0, 0])
+
+    pub fun fitTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "SpectralEmbedding")
+        if count >= n {
+            fail("SpectralEmbedding: ${count} directions for ${n} samples")
+        }
+        let links = affinity ?? Affinity.NearestNeighbors(if n >= 20 { n / 10 } else { 1 })
+        // The first is the same everywhere.
+        let all = spectralMaps(affinities(v, n, d, links), n, count + 1).0
+        embedding = tensor(transposedList(all.slice(n), count, n), [n, count])
+        return embedding
+    }
+}
+
+// Keeps the distances measured along the samples, from neighbour to
+// neighbour: unrolls a sheet.
+pub class Isomap(pub neighbors: AtLeastOne = 5, pub count: AtLeastOne = 2) {
+    pub var embedding: Tensor<f64> = tensor([], [0, 0])
+    // The distance between each two samples, along the others.
+    pub var distances: Tensor<f64> = tensor([], [0, 0])
+
+    pub fun fitTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "Isomap")
+        if neighbors >= n {
+            fail("Isomap: ${neighbors} neighbours among ${n} samples")
+        }
+        let k = neighbors
+        var links: List<List<(Int, f64)>> = []
+        for _ in 0..<n {
+            links.add([])
+        }
+        for (i, near) in eachRow(n, { i -> nearestTo(v, n, d, v, i, k, Metric.Euclidean, i) }).indexed() {
+            for (q, j) in near.at.indexed() {
+                links[i].add((j, near.distances[q]))
+                links[j].add((i, near.distances[q]))
+            }
+        }
+        let graph = links
+        var far: List<f64> = []
+        for row in eachRow(n, { i -> shortestFrom(graph, i) }) {
+            far.addAll(row)
+        }
+        if (far.any { it == 1.0 / 0.0 }) {
+            fail("Isomap: the samples are in groups that no neighbour links; raise neighbors")
+        }
+        distances = tensor(far, [n, n])
+        embedding = ClassicalMDS(count).fitTransform(distances)
+        return embedding
+    }
+}
+
+// The shortest way from `start` to each point, along `links`.
+internal fun shortestFrom(links: List<List<(Int, f64)>>, start: Int): List<f64> {
+    let n = links.count
+    var far = repeatedF(1.0 / 0.0, n)
+    var done = allRows(n).map { false }
+    far[start] = 0.0
+    for _ in 0..<n {
+        var at = -1
+        for i in 0..<n {
+            if not done[i] and far[i] < 1.0 / 0.0 and (at < 0 or far[i] < far[at]) {
+                at = i
+            }
+        }
+        if at < 0 {
+            break
+        }
+        done[at] = true
+        for (j, w) in links[at] {
+            far[j] = smaller(far[j], far[at] + w)
+        }
+    }
+    return far
+}
+
+// Points whose distances are as near as can be to those given, a square
+// of `[samples, samples]`.
+pub class ClassicalMDS(pub count: AtLeastOne = 2) {
+    pub var embedding: Tensor<f64> = tensor([], [0, 0])
+    pub var eigenvalues: List<f64> = []
+
+    pub fun fitTransform(distances: Tensor<f64>): Tensor<f64> {
+        let (far, n, m) = matrix(distances, "ClassicalMDS")
+        if n != m or count > n {
+            fail("ClassicalMDS takes the distances between samples as a square, and at most as many directions: ${distances.shape} for ${count}")
+        }
+        var b = far.map { -0.5 * it * it }
+        let means = columnMeans(b, n, n)
+        let all = meanAndDeviation(means).0
+        for i in 0..<n {
+            for j in 0..<n {
+                b[i * n + j] += all - means[i] - means[j]
+            }
+        }
+        let (e, axes) = symmetricEigen(b, n)
+        eigenvalues = e.slice(0, count).map { larger(it, 0.0) }
+        var out: List<f64> = []
+        for c in 0..<count {
+            let size = eigenvalues[c].sqrt()
+            out.addAll(upright(axes.slice(c * n, c * n + n)).map { it * size })
+        }
+        embedding = tensor(transposedList(out, count, n), [n, count])
+        return embedding
+    }
+}
+
+// How far the neighbours in `embedded` were neighbours in `x`: 1 when all
+// were.
+pub fun trustworthiness(x: Tensor<f64>, embedded: Tensor<f64>, neighbors: AtLeastOne = 5): f64 {
+    let (v, n, d) = matrix(x, "trustworthiness")
+    let (e, m, w) = matrix(embedded, "trustworthiness")
+    if m != n or 2 * neighbors >= n {
+        fail("trustworthiness: ${neighbors} neighbours among ${n} samples and ${m} points; give under half the samples")
+    }
+    let off = eachRow(n, { i -> {
+        let far = allRows(n).map { if it == i { 1.0 / 0.0 } else { squaredDistance(v, i, v, it, d) } }
+        var rank = allRows(n)
+        for (r, j) in allRows(n).sortedBy({ far[it] }).indexed() {
+            rank[j] = r + 1
+        }
+        var s = 0.0
+        for j in nearestTo(e, n, w, e, i, neighbors, Metric.Euclidean, i).at {
+            s += larger(0.0, f64(rank[j] - neighbors))
+        }
+        s
+    } })
+    var sum = 0.0
+    for s in off {
+        sum += s
+    }
+    let (a, k) = (f64(n), f64(neighbors))
+    return 1.0 - sum * 2.0 / (a * k * (2.0 * a - 3.0 * k - 1.0))
+}

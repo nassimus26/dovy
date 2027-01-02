@@ -1,0 +1,26 @@
+cross_val_score ok
+cross_val_score, scoring ok
+GridSearchCV ok
+cross_val_predict ok
+Pipeline ok
+ColumnTransformer ok
+metrics ok
+roc_curve ok
+GradientBoostingRegressor ok
+SGDRegressor ok
+PCA ok
+classifiers: 25, below 0.55: []
+regressors: 26, below 0.7: []
+true
+true
+counts: 5, below 0.3: []
+[3, 3, 3, 3, 10, 3, 3, 3, 3, 3, 2, 2, 1, 2, 2, 2, 2, 4]
+[60, 2] 60
+[60, 60, 60, 60, 60, 60, 60, 60, 60, 60]
+[60, 2] [60, 2] [60, 2]
+[60] [60]
+[2, 5] [cat, cat sat, dog, dog cat, sat]
+[1, 0, 1] [a, b]
+[48, 3] [12, 3] [48] [12]
+[150, 4] [setosa, versicolor, virginica]
+[20, 20, 20]
