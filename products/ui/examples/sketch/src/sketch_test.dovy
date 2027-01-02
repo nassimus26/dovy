@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovy.ui.*
+import fs
+
+test "a script draws, and its controls draw again" {
+    let source = fs.readText("flower.dovy").ok() ?? fail("no flower.dovy")
+    let p = draw(source, [:])
+    assert p.problem == ""
+    assert p.title == "My flower"
+    assert p.marks.count == 10
+    let heart = match p.marks[8] {
+        Box(_, _, _, _, _, ink) -> ink
+        else                    -> fail("the heart is a circle")
+    }
+    assert heart == Ink(250, 200, 40)
+    assert draw(source, ["Petals": 20]).marks.count == 22
+    let screen = render(width = 540, height = 440) { Sketch(source) }
+    let before = screen.image().png()
+    screen.find(byText("Grow")).click()
+    let grown = screen.image().png()
+    assert(grown != before)
+    screen.find(byLabel("Petals")).click()
+    screen.press(Key.Right)
+    assert(screen.image().png() != grown)
+}
+
+test "a mistake is shown, and a script that does not end is stopped" {
+    assert draw(
+        "import window\nwindow.circel(1, 2, 3, Color(1, 2, 3))",
+        [:],
+    ).problem.contains("circel")
+    assert draw("import os\nprint(1)", [:]).problem.contains("os")
+    assert draw(
+        "import window\nvar n = 0\nwhile true {\n    n += 1\n}",
+        [:],
+    ).problem.contains("time")
+    assert draw(
+        "import window\nwhile true {\n    window.rect(0, 0, 1, 1, Color(0, 0, 0))\n}",
+        [:],
+    ).problem.contains("5000")
+    assert draw(
+        "import window\nwindow.circle(1, 2, 3, Color(1.5, 2, 3))",
+        [:],
+    ).problem.contains("red")
+    assert draw("import window\nwindow.slider(\"a\", 5, 5, 5)", [:]).problem.contains("min")
+}

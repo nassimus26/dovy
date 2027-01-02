@@ -1,0 +1,252 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A window that shows what a script draws. The script is Dovy, run by the
+// `script` package's compact interpreter with an API of its own, `window`.
+// It runs from its first line again each time a control changes, and
+// `window.slider` and `window.button` give what the person chose so far.
+
+import dovy.script.{Allow, Engine, HostCall, Limits, ScriptApi, ScriptHost, ScriptValue}
+import dovy.ui.*
+
+// The size of the drawing, in the script's own units.
+internal const WIDE: f64 = 480
+internal const HIGH: f64 = 270
+
+const MOST_MARKS: Int = 5000
+const MOST_CONTROLS: Int = 6
+
+internal value Ink(red: Int, green: Int, blue: Int)
+
+internal enum Mark {
+    Box(x: f64, y: f64, w: f64, h: f64, radius: f64, ink: Ink)
+    Shape(points: List<f64>, ink: Ink)
+    Words(x: f64, y: f64, text: String, size: f64, ink: Ink)
+}
+
+// A slider, or a button that counts its clicks.
+internal value Control(label: String, slider: Bool, low: Int, high: Int, value: Int)
+
+// What one run of the script asked for.
+internal value Picture(title: String, controls: List<Control>, marks: List<Mark>, problem: String)
+
+// Collects what the functions of `window` are called with.
+internal shared class Sheet(chosen: Map<String, Int>) {
+    var title: String = "My window"
+    var controls: List<Control> = []
+    var marks: List<Mark> = []
+
+    pub fun named(text: String) {
+        title = text
+    }
+
+    // The control's value: what was chosen, or what the script starts with.
+    pub fun control(c: Control): Result<ScriptValue, String> {
+        if controls.any({ it.label == c.label }) {
+            return Err("two controls are called \"${c.label}\"")
+        }
+        if controls.count >= MOST_CONTROLS {
+            return Err("a window here has $MOST_CONTROLS controls at most")
+        }
+        let now = clamp(chosen[c.label] ?? c.value, c.low, c.high)
+        controls.add(c.copy(value = now))
+        return Ok(ScriptValue.int(now))
+    }
+
+    pub fun mark(m: Mark): Result<ScriptValue, String> {
+        if marks.count >= MOST_MARKS {
+            return Err("a drawing here has $MOST_MARKS shapes at most")
+        }
+        marks.add(m)
+        return Ok(ScriptValue.Null)
+    }
+
+    pub fun picture(problem: String): Picture = Picture(title, controls, marks, problem)
+}
+
+// The argument at `i` as a number JavaScript's canvas could take.
+fun number(call: HostCall, i: Int): Result<f64, String> {
+    let n = call.args[i].asFloat() ?? return Err("argument ${i + 1} must be a number")
+    return if n.abs() <= 100000 then Ok(n) else Err("argument ${i + 1} is too large to draw")
+}
+
+// A part of the `Color` at argument `i`.
+fun part(call: HostCall, i: Int, name: String): Result<Int, String> {
+    let n =
+        call.args[i].field(name)?.asInt() ?? return Err("a color's `$name` is an Int from 0 to 255")
+    return Ok(clamp(n, 0, 255))
+}
+
+fun ink(call: HostCall, i: Int): Result<Ink, String> =
+    Ok(Ink(part(call, i, "red")?, part(call, i, "green")?, part(call, i, "blue")?))
+
+// The API scripts import as `window`.
+fun api(sheet: Sheet): ScriptApi =
+    ScriptApi("window")
+        .record("Color", ["red", "green", "blue"])
+        .function("title", ["text: String"]) { call ->
+            sheet.named(call.string(0)?)
+            Ok(ScriptValue.Null)
+        }
+    .function("width", [], result = "f64") { _ -> Ok(ScriptValue.float(WIDE)) }
+    .function("height", [], result = "f64") { _ -> Ok(ScriptValue.float(HIGH)) }
+    .function(
+        "slider",
+        ["label: String", "min: Int", "max: Int", "value: Int"],
+        result = "Int",
+    ) { call ->
+        let (low, high) = (call.int(1)?, call.int(2)?)
+        if low >= high {
+            return Err("a slider's `min` is below its `max`")
+        }
+        sheet.control(Control(call.string(0)?, true, low, high, call.int(3)?))
+    }
+    .function("button", ["label: String"], result = "Int") { call ->
+        sheet.control(Control(call.string(0)?, false, 0, 1000000, 0))
+    }
+    .function("rect", ["x: f64", "y: f64", "width: f64", "height: f64", "color: Color"]) { call ->
+        sheet.mark(
+            Mark.Box(
+                number(call, 0)?,
+                number(call, 1)?,
+                number(call, 2)?,
+                number(call, 3)?,
+                0,
+                ink(call, 4)?,
+            ),
+        )
+    }
+    .function("circle", ["x: f64", "y: f64", "radius: f64", "color: Color"]) { call ->
+        let r = number(call, 2)?
+        sheet.mark(
+            Mark.Box(number(call, 0)? - r, number(call, 1)? - r, 2 * r, 2 * r, r, ink(call, 3)?),
+        )
+    }
+    .function("polygon", ["points: List<f64>", "color: Color"]) { call ->
+        let points = (call.args[0].asList() ?? []).map { it.asFloat() ?? 0.0 }
+        sheet.mark(Mark.Shape(points, ink(call, 1)?))
+    }
+    .function("text", ["x: f64", "y: f64", "text: String", "size: f64", "color: Color"]) { call ->
+        sheet.mark(
+            Mark.Words(
+                number(call, 0)?,
+                number(call, 1)?,
+                call.string(2)?,
+                clamp(number(call, 3)?, 1, 200),
+                ink(call, 4)?,
+            ),
+        )
+    }
+
+// Runs `source` with the controls at what was chosen.
+internal fun draw(source: String, chosen: Map<String, Int>): Picture {
+    let sheet = Sheet(chosen)
+    let host = ScriptHost(
+        api = api(sheet),
+        allow = Allow(packages = ["math"]),
+        limits = Limits(time = 1s, memory = 32 * 1024 * 1024, depth = 100),
+        engine = Engine.Compact,
+    )
+    let script = match host.compile("main.dovy", source) {
+        Ok(s)  -> s
+        Err(e) -> return sheet.picture(e.message)
+    }
+    return match script.run() {
+        Ok(_)  -> sheet.picture("")
+        Err(e) -> sheet.picture(e.message)
+    }
+}
+
+fun paint(i: Ink): Color = Color(u8(i.red), u8(i.green), u8(i.blue))
+
+// The marks in `area`, as large as fits with the drawing's proportions.
+fun shapes(area: Rect, marks: List<Mark>): List<Op> {
+    let scale = min(f64(area.w) / WIDE, f64(area.h) / HIGH)
+    let left = f64(area.x) + (f64(area.w) - WIDE * scale) / 2
+    let top = f64(area.y) + (f64(area.h) - HIGH * scale) / 2
+    let x = { v: f64 -> f32(left + v * scale) }
+    let y = { v: f64 -> f32(top + v * scale) }
+    var ops: List<Op> = [Op.Clip(area)]
+    for m in marks {
+        match m {
+            Box(bx, by, w, h, r, c)      -> {
+                ops.add(
+                    Op.Round(
+                        Rect(x(bx), y(by), f32(w * scale), f32(h * scale)),
+                        f32(r * scale),
+                        paint(c),
+                    ),
+                )
+            }
+            Shape(points, c)             -> {
+                var at: List<f32> = []
+                for i in 0..<points.count / 2 {
+                    at.add(x(points[2 * i]))
+                    at.add(y(points[2 * i + 1]))
+                }
+                ops.add(Op.Polygon(at, paint(c)))
+            }
+            Words(tx, ty, text, size, c) -> ops.add(
+                Op.Glyphs(x(tx), y(ty), text, f32(size * scale), paint(c)),
+            )
+        }
+    }
+    ops.add(Op.Unclip)
+    return ops
+}
+
+@View
+fun Knob(c: Control, chosen: State<Map<String, Int>>) {
+    let place = state(f64(c.value))
+    Slider(
+        place,
+        label = c.label,
+        min = f64(c.low),
+        max = f64(c.high),
+        step = 1,
+        modifier = Modifier.width(150.dp),
+    )
+    onChange(of = place.value) {
+        var next = chosen.peek()
+        next[c.label] = Int(place.peek())
+        chosen.value = next
+    }
+}
+
+// The window of the script `source`.
+@View
+internal fun Sketch(source: String) {
+    let chosen: State<Map<String, Int>> = state([:])
+    let picture = draw(source, chosen.value)
+    Column(gap = 12.dp, modifier = Modifier.padding(18.dp) + Modifier.fill()) {
+        Text(picture.title, style = Type.Title)
+        if not picture.controls.isEmpty {
+            Flow(gap = 14.dp) {
+                for c in picture.controls {
+                    key(c.label) {
+                        if c.slider {
+                            Row(gap = 8.dp, align = Align.Center) {
+                                Text("${c.label}: ${c.value}")
+                                Knob(c, chosen)
+                            }
+                        } else {
+                            Button(c.label) {
+                                var next = chosen.peek()
+                                next[c.label] = c.value + 1
+                                chosen.value = next
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if picture.problem != "" {
+            Text(picture.problem, modifier = Modifier.ink(Color(200, 40, 40)))
+        }
+        Canvas(
+            "What the program draws",
+            { area -> shapes(area.bounds, picture.marks) },
+            modifier = Modifier.fillWidth() + Modifier.weight(1),
+        )
+    }
+}
