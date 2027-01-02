@@ -1590,7 +1590,10 @@ fn kernels_through_mlir_compute_the_same() {
 fn the_kernel_dialect_refuses_what_does_not_fit() {
     let Some(opt) = mlir_opt() else { return };
     let dir = tempfile::tempdir().unwrap();
-    let dialect = root().join("src/compiler-rs/dovy_codegen_gpu/dialect/dovy_kernel.mlir");
+    let said = Command::new(&opt).arg("--version").output().unwrap();
+    let version = dovy_codegen_gpu::mlir::version(&text(&said.stdout)).expect("a version");
+    let dialect = dir.path().join("dialect.mlir");
+    std::fs::write(&dialect, dovy_codegen_gpu::mlir::dialect(version)).unwrap();
     let check = |op: &str| {
         let file = dir.path().join("kernel.mlir");
         let module = format!(
@@ -1601,21 +1604,21 @@ fn the_kernel_dialect_refuses_what_does_not_fit() {
         (o.status.success(), text(&o.stderr))
     };
     for good in [
-        r#"%0 = "dovy.kernel.arith"(%i, %i) {op = "add", type = "i64"} : (i64, i64) -> i64"#,
-        r#"%0 = "dovy.kernel.load"(%p) : (!dovy.ref) -> f32"#,
-        r#""dovy.kernel.sync"() : () -> ()"#,
+        r#"%0 = "dovy.kernel_arith"(%i, %i) {op = "add", type = "i64"} : (i64, i64) -> i64"#,
+        r#"%0 = "dovy.kernel_load"(%p) : (!dovy.ref) -> f32"#,
+        r#""dovy.kernel_sync"() : () -> ()"#,
     ] {
         let (ok, said) = check(good);
         assert!(ok, "{good}\n{said}");
     }
     for (bad, why) in [
         (
-            r#"%0 = "dovy.kernel.arith"(%i, %f) {op = "add", type = "i64"} : (i64, f32) -> i64"#,
+            r#"%0 = "dovy.kernel_arith"(%i, %f) {op = "add", type = "i64"} : (i64, f32) -> i64"#,
             "expected 'i64' but got 'f32'",
         ),
-        (r#"%0 = "dovy.kernel.load"(%i) : (i64) -> f32"#, "expected base type 'dovy.ref'"),
-        (r#"%0 = "dovy.kernel.arith"(%i, %i) {type = "i64"} : (i64, i64) -> i64"#, "op"),
-        (r#""dovy.kernel.launch"() : () -> ()"#, "unregistered operation"),
+        (r#"%0 = "dovy.kernel_load"(%i) : (i64) -> f32"#, "expected base type 'dovy.ref'"),
+        (r#"%0 = "dovy.kernel_arith"(%i, %i) {type = "i64"} : (i64, i64) -> i64"#, "op"),
+        (r#""dovy.kernel_launch"() : () -> ()"#, "unregistered operation"),
     ] {
         let (ok, said) = check(bad);
         assert!(!ok && said.contains(why), "{bad}\n{said}");

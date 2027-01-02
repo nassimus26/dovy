@@ -22,6 +22,42 @@ use crate::{EntryParam, FStmt, FTerm, Kernel, reachable};
 /// The `dovy.kernel` dialect, for `mlir-opt --irdl-file`.
 pub const DIALECT: &str = include_str!("../dialect/dovy_kernel.mlir");
 
+/// The oldest LLVM whose `mlir-opt` takes what is written here: the one of
+/// the toolchain component.
+pub const OLDEST: u32 = 18;
+
+/// [`DIALECT`] as the `mlir-opt` of LLVM `version` reads it: before LLVM 20
+/// the values an operation takes and gives have no names, and before LLVM 19
+/// a type of the dialect is not written with the dialect's name.
+pub fn dialect(version: u32) -> String {
+    if version >= 20 {
+        return DIALECT.to_string();
+    }
+    let mut out = String::new();
+    for line in DIALECT.lines() {
+        let listed = line.trim_start().starts_with("irdl.operands(") || line.trim_start().starts_with("irdl.results(");
+        match line.split_once('(') {
+            Some((head, values)) if listed => {
+                let values: Vec<&str> =
+                    values.split(", ").map(|v| v.split_once(": ").map_or(v, |(_, value)| value)).collect();
+                out.push_str(&format!("{head}({}\n", values.join(", ")));
+            }
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    if version < 19 { out.replace("@dovy::@ref", "@ref") } else { out }
+}
+
+/// The LLVM version in what `mlir-opt --version` says, as 21 of
+/// `LLVM version 21.1.8`.
+pub fn version(said: &str) -> Option<u32> {
+    let after = said.split("LLVM version ").nth(1)?;
+    after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
 /// Which form of a kernel is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -123,7 +159,7 @@ impl Writer<'_, '_> {
     fn op_text(&self, name: &str, args: &[&str], attrs: &str, from: &[&str], to: &str) -> String {
         let from: Vec<String> = from.iter().map(|t| self.t(t)).collect();
         let attrs = if attrs.is_empty() { String::new() } else { format!(" {{{attrs}}}") };
-        format!("\"dovy.kernel.{name}\"({}){attrs} : ({}) -> {to}", args.join(", "), from.join(", "))
+        format!("\"dovy.kernel_{name}\"({}){attrs} : ({}) -> {to}", args.join(", "), from.join(", "))
     }
 
     /// A constant, by its text in MLIR.
@@ -836,7 +872,10 @@ fn called(k: &Kernel) -> Vec<&'static str> {
 /// with the target named, whose layout says how values are aligned.
 pub fn inner(text: &str, form: Form) -> Option<String> {
     let at = text.find("gpu.module @")?;
-    let open = at + text[at..].find('{')?;
+    // Newer versions write attributes of their own on the module, a data
+    // layout among them: its body opens after those.
+    let first = text[at..].lines().next()?;
+    let open = at + first.find("} {").map(|i| i + 2).or_else(|| first.find('{'))?;
     let close = text.rfind('}')?;
     // The module's end closes what `mlir-opt` wraps everything in.
     let end = if text[..at].contains("module") { text[..close].rfind('}')? } else { close };
@@ -916,4 +955,40 @@ fn declared(ir: &str, line: &str) -> bool {
     };
     let wanted = name(line);
     ir.lines().any(|l| l.starts_with("declare") && name(l) == wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dialect_is_written_as_each_llvm_reads_it() {
+        assert_eq!(dialect(20), DIALECT);
+        let (last, first) = (dialect(19), dialect(18));
+        assert!(DIALECT.contains("irdl.operands(a: %value, b: %ref)") && last.contains("irdl.operands(%value, %ref)"));
+        assert!(last.contains("irdl.operands(variadic %t)") && last.contains("irdl.base @dovy::@ref"));
+        assert!(first.contains("irdl.base @ref") && !first.contains("@dovy::"));
+        // Nothing but the names goes.
+        assert_eq!(last.lines().count(), DIALECT.lines().count());
+        assert!(!last.lines().any(|l| l.trim_start().starts_with("irdl.") && l.contains(": %")));
+    }
+
+    #[test]
+    fn the_module_is_taken_out_with_or_without_attributes_of_its_own() {
+        let (layout, triple) = Form::Rocm.target();
+        let want = format!(
+            "module attributes {{llvm.data_layout = \"{layout}\", llvm.target_triple = \"{triple}\"}} {{\n    llvm.func @k()\n  }}\n"
+        );
+        for given in ["", "attributes {llvm.data_layout = \"e-p:64:64\"} "] {
+            let text = format!("module {{\n  gpu.module @dovy {given}{{\n    llvm.func @k()\n  }}\n}}\n");
+            assert_eq!(inner(&text, Form::Rocm).as_deref(), Some(want.as_str()), "{given}");
+        }
+    }
+
+    #[test]
+    fn the_version_is_read_from_what_the_tool_says() {
+        assert_eq!(version("Ubuntu LLVM version 18.1.3\n  Optimized build."), Some(18));
+        assert_eq!(version("LLVM (http://llvm.org/):\n  LLVM version 23.0.0git"), Some(23));
+        assert_eq!(version("something else"), None);
+    }
 }

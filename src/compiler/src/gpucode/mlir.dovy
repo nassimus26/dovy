@@ -93,7 +93,7 @@ class MlirWriter(let k: Kernel, let form: MlirForm) {
     internal fun opText(name: String, args: List<String>, attrs: String, from: List<String>, to: String): String {
         let types = from.map { x -> t(x) }.join(", ")
         let given = if attrs.isEmpty then "" else " {$attrs}"
-        return "\"dovy.kernel.$name\"(${args.join(", ")})$given : ($types) -> $to"
+        return "\"dovy.kernel_$name\"(${args.join(", ")})$given : ($types) -> $to"
     }
 
     // An operation of `dovy.kernel` with a result.
@@ -721,7 +721,11 @@ fun mlirInner(text: String, form: MlirForm): String? {
     if at < 0 {
         return null
     }
-    let open = text.__find("{", at)
+    // Newer versions write attributes of their own on the module, a data
+    // layout among them: its body opens after those.
+    let lineEnd = text.__find("\n", at)
+    let given = text.__find("} {", at)
+    let open = if given >= 0 and given < lineEnd then given + 2 else text.__find("{", at)
     var end = lastBrace(text, text.byteCount)
     // The module's end closes what `mlir-opt` wraps everything in.
     if text.__slice(0, at).contains("module") {
@@ -815,6 +819,39 @@ fun mlirRun(tool: String, args: List<String>, what: String, name: String): Resul
     return if done.success then Ok(done.stdout) else Err("$what refused kernel `$name`:\n${done.stderr.trimEnd()}")
 }
 
+// The oldest LLVM whose `mlir-opt` takes what is written here.
+const OLDEST_MLIR: Int = 18
+
+// The dialect's declaration as the `mlir-opt` of LLVM `version` reads it:
+// before LLVM 20 the values an operation takes and gives have no names, and
+// before LLVM 19 a type of the dialect is not written with the dialect's name.
+fun mlirDialect(text: String, version: Int): String {
+    if version >= 20 {
+        return text
+    }
+    let unnamed = text.split("\n").map { line ->
+        let start = line.trimStart()
+        if not start.startsWith("irdl.operands(") and not start.startsWith("irdl.results(") {
+            line
+        } else {
+            let open = line.__find("(", 0)
+            let values = line.__slice(open + 1, line.byteCount).split(", ").map { v ->
+                let colon = v.__find(": ", 0)
+                if colon < 0 then v else v.__slice(colon + 2, v.byteCount)
+            }
+            "${line.__slice(0, open)}(${values.join(", ")}"
+        }
+    }.join("\n")
+    return if version < 19 then unnamed.replace("@dovy::@ref", "@ref") else unnamed
+}
+
+// The LLVM version in what `mlir-opt --version` says, as 21 of
+// `LLVM version 21.1.8`; 0 when it says none.
+fun mlirVersion(said: String): Int {
+    let parts = said.split("LLVM version ")
+    return if parts.count < 2 then 0 else parts[1].split(".")[0].toInt() ?? 0
+}
+
 // The kernel's LLVM IR through MLIR: written in the `dovy.kernel` dialect
 // (declared to MLIR by the file `dialect`), which `mlir-opt` checks, and
 // lowered from it.
@@ -841,8 +878,18 @@ fun mlirIn(dir: String, k: Kernel, form: MlirForm, opt: String, translate: Strin
         return Ok(path)
     }
     if form == MlirForm.Cuda {
+        let version = mlirVersion(mlirRun(opt, ["--version"], "mlir-opt", name)?)
+        if version < OLDEST_MLIR {
+            let has = if version == 0 then "an unknown version" else "LLVM $version"
+            return Err("`DOVY_KERNELS=mlir` needs the `mlir-opt` of LLVM $OLDEST_MLIR or later, and $opt is of $has")
+        }
+        let written = fs.readText(dialect).ok() ?? return Err("cannot read $dialect")
+        let declared = fs.join(dir, "dialect.mlir")
+        if fs.writeText(declared, mlirDialect(written, version)).ok() == null {
+            return Err("cannot write $declared")
+        }
         let kernel = write("kernel.mlir", mlirWrite(k, MlirForm.Dialect))?
-        let _ = mlirRun(opt, ["--irdl-file=$dialect", kernel], "mlir-opt", name)?
+        let _ = mlirRun(opt, ["--irdl-file=$declared", kernel], "mlir-opt", name)?
     }
     let lowered = write(if form == MlirForm.Rocm then "rocm.mlir" else "cuda.mlir", mlirWrite(k, form))?
     let llvm = mlirRun(opt, [lowered, mlirPasses(form)], "mlir-opt", name)?
