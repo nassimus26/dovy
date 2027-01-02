@@ -70,8 +70,9 @@ impl Against {
         if let Ok(text) = at.as_ref().map_err(|_| ()).and_then(|at| std::fs::read_to_string(at).map_err(|_| ())) {
             return Ok(Some(text));
         }
-        let commit = self.compare.as_ref().and_then(|_| git(root, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]));
-        if let Some(commit) = commit.filter(|_| !name.starts_with('-')) {
+        let compared = self.compare.is_some() && !name.starts_with('-');
+        let commit = format!("{name}^{{commit}}");
+        if compared && let Some(commit) = git(root, &["rev-parse", "--verify", "--quiet", &commit]) {
             return measured_at(root, name, &commit, run).map(Some);
         }
         at?;
@@ -115,7 +116,8 @@ fn measured_at(root: &Path, name: &str, commit: &str, run: &[String]) -> Result<
     eprintln!("Measuring `{name}` ({short})");
     let tree = root.join("target").join("bench").join(format!("tree-{short}-{}", std::process::id()));
     let inside = git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    std::fs::create_dir_all(tree.parent().unwrap_or(root)).map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
+    std::fs::create_dir_all(tree.parent().unwrap_or(root))
+        .map_err(|e| format!("cannot write {}: {e}", tree.display()))?;
     let at = tree.to_string_lossy();
     // No hook of the repository runs for a tree of a moment.
     let hooks = "core.hooksPath=/dev/null";
@@ -183,7 +185,14 @@ fn rows(text: &str) -> Vec<Row> {
 /// mean's change is above zero, or one more allocation.
 fn compared(name: &str, before: &str, after: &str, percent: f64) -> (String, usize) {
     let old: HashMap<String, Row> = rows(before).into_iter().map(|r| (r.key.clone(), r)).collect();
-    let mut table = vec![[String::new(), "before".into(), "after".into(), "change".into(), "95% of the mean".into(), String::new()]];
+    let mut table = vec![[
+        String::new(),
+        "before".into(),
+        "after".into(),
+        "change".into(),
+        "95% of the mean".into(),
+        String::new(),
+    ]];
     let mut worse = 0;
     for r in rows(after) {
         let now = duration_text(r.median);

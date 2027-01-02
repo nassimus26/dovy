@@ -1541,7 +1541,13 @@ fn benchmarks_take_parameters_and_tests_are_profiled() {
     let report = plain(&want.stderr, &sides.rust);
     assert_eq!(report, plain(&got.stderr, &sides.dovy));
     assert!(!want.status.success() && !got.status.success());
-    for expected in ["`size`", "`other`", "`\"two\"`", "`@Profile` says what to record"] {
+    for expected in [
+        "`size`",
+        "`other`",
+        "this value is of type `String`",
+        "`@Param` is for `bench`",
+        "`@Profile` says what to record",
+    ] {
         assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
     }
 }

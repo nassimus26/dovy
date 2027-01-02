@@ -89,7 +89,8 @@ impl TestDecl {
         }
         all.into_iter()
             .map(|(args, names)| {
-                let name = if names.is_empty() { self.of.clone() } else { format!("{}[{}]", self.of, names.join(", ")) };
+                let name =
+                    if names.is_empty() { self.of.clone() } else { format!("{}[{}]", self.of, names.join(", ")) };
                 TestDecl { name, args: args.join(", "), ..self.clone() }
             })
             .collect()
@@ -310,7 +311,9 @@ fn read_values(t: &mut TestDecl, types: &[String], range: TextRange, args: &[Syn
         if t.problems.is_empty() {
             t.problems.push((
                 range,
-                format!("this benchmark has no parameter `{name}`: its block starts with them, `{{ {name}: Int -> ... }}`"),
+                format!(
+                    "this benchmark has no parameter `{name}`: its block starts with them, `{{ {name}: Int -> ... }}`"
+                ),
             ));
         }
         return;

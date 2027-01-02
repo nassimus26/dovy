@@ -1257,6 +1257,7 @@ fn quoted(text: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn runner(
     tests: &[TestDecl],
     to_run: &[usize],
@@ -1387,7 +1388,8 @@ fun __scheduled(seeds: List<Int>, body: () -> String): String {
         for k in wave {
             let limit = tests[*k].timeout_nanos.unwrap_or(timeout);
             if bench {
-                writeln!(s, "    if not __done.contains(\"{k}\") {{\n        print(\"\\u{{1}}bench {k}\")\n    }}").unwrap();
+                writeln!(s, "    if not __done.contains(\"{k}\") {{\n        print(\"\\u{{1}}bench {k}\")\n    }}")
+                    .unwrap();
             }
             if seeds.is_empty() {
                 writeln!(s, "    let t{k} = async {{ __run({k}, {limit}, {{ __outcome_{k}() }}) }}").unwrap();
