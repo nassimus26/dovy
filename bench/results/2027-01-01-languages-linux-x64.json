@@ -6,11 +6,11 @@
  "commit": "2c691d099",
  "versions": {
   "Dovy": {
-   "version": "0.5.7",
+   "version": "0.5.8",
    "build": "dovy build --release --cpu x86-64-v3"
   },
   "Dovy, plain": {
-   "version": "0.5.7",
+   "version": "0.5.8",
    "build": "the plain programs, dovy build --release --cpu x86-64-v3"
   },
   "C": {
