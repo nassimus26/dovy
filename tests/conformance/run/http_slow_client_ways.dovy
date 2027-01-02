@@ -21,15 +21,22 @@ const LEAF_KEY = "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b
 // Much more than the systems keep on the way.
 const SIZE: Int = 32_000_000
 
+// How long the server waits for a client, enough to set up TLS on a machine
+// that runs much else, and how long the client does not read.
+const PATIENCE = 1500ms
+const WAIT = 6s
+
 // How much of `path`'s answer arrives for a client that asks for it, waits
-// several times the server's patience, then reads.
+// several times the server's patience from the answer's first bytes on,
+// then reads.
 fun unread(port: Int, path: String, trusted: TlsConfig?): Int {
     let conn = TcpStream.connect("127.0.0.1", port).ok() ?? return -1
     let ask = "GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
     var n = 0
     if trusted == null {
         _ = conn.writeText(ask)
-        sleep(2500ms)
+        n += (conn.read(1).ok() ?? return -1).count
+        sleep(WAIT)
         while true {
             let piece = conn.read(262144).ok() ?? break
             if piece.isEmpty {
@@ -40,7 +47,8 @@ fun unread(port: Int, path: String, trusted: TlsConfig?): Int {
     } else {
         let secure = TlsStream.over(conn, "localhost", trusted).ok() ?? return -1
         _ = secure.writeText(ask)
-        sleep(2500ms)
+        n += (secure.read().ok() ?? return -1).count
+        sleep(WAIT)
         while true {
             let piece = secure.read().ok() ?? break
             if piece.isEmpty {
@@ -71,8 +79,8 @@ fun main(): Result<Unit, HttpError> {
                 x.send(piece)
             }
         }
-    let plain = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = 300ms).bind()?
-    let secure = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = 300ms, tls = config).bind()?
+    let plain = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = PATIENCE).bind()?
+    let secure = Server(host = "127.0.0.1", port = 0, workers = 4, requestTimeout = PATIENCE, tls = config).bind()?
     let first = async { plain.serve(router, connections = 3) }
     let second = async { secure.serve(router, connections = 3) }
     var clients: List<(String, Task<Int>)> = []
