@@ -320,6 +320,39 @@ pub fun profile<T>(cpu: Bool = true, memory: Bool = false, locks: Bool = false, 
     return p.recording()
 }
 
+// A recording that the program started and has not ended yet.
+pub class Profiling(internal let profiler: Profiler) : Closeable {
+    // Ends it and gives what was recorded.
+    pub fun stop(): Recording = profiler.recording()
+
+    pub fun close() {
+        profiler.close()
+    }
+}
+
+// Starts a recording of the whole program that `stop` ends, for what is not
+// one block: a slow request, or a minute of a service. Refused as `profile`
+// is, and while another recording of the same runs.
+pub fun startProfile(cpu: Bool = true, memory: Bool = false, locks: Bool = false): Result<Profiling, String> {
+    let p = Profiler(cpu, memory, locks)
+    p.start()
+    if p.refused != "" {
+        p.close()
+        return Err("this program cannot be profiled: ${p.refused}")
+    }
+    return Ok(Profiling(p))
+}
+
+// Writes what the flight recorder kept of the program's last moments, for
+// `dovy profile show`: for a program that noticed something odd.
+pub fun dumpFlightRecorder(path: String): Result<Unit, fs.IoError> {
+    let text = ask("flight")
+    if text.startsWith("!") or text == "?" {
+        return Err(fs.IoError(fs.IoErrorKind.Unsupported, path))
+    }
+    return fs.writeText(path, text)
+}
+
 // Runs a test of `dovy test --cpu-profile` or `@Profile`, and writes what was
 // recorded of it at `path`, also when it fails.
 pub fun __profiled<T>(path: String, cpu: Bool, memory: Bool, locks: Bool, body: () -> T): T {

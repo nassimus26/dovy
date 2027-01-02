@@ -2251,6 +2251,12 @@ csv/decode	pub fun decode < T > ( text : String , separator : Char = ',' ) : Res
 csv/encode	pub fun encode < T > ( rows : List < T > , separator : Char = ',' ) : String
 csv/parse	pub fun parse ( text : String , separator : Char = ',' ) : Result < List < List < String > > , DecodeError >
 csv/write	pub fun write ( rows : List < List < String > > , separator : Char = ',' ) : String
+diagnostics/Endpoint	pub shared class Endpoint ( listening : Listening , router : Router , recordings : Recordings , ) : Closeable
+diagnostics/Endpoint.close	pub fun close ( )
+diagnostics/Endpoint.port	pub get port : Int
+diagnostics/Endpoint.serve	pub fun serve ( ) : Result < Unit , HttpError >
+diagnostics/bind	pub fun bind ( port : Int = 9370 , host : String = " 0.0.0.0 " , token : String ? = null , tls : TlsServerConfig ? = null , ) : Result < Endpoint , HttpError >
+diagnostics/serve	pub fun serve ( port : Int = 9370 , host : String = " 0.0.0.0 " , token : String ? = null , tls : TlsServerConfig ? = null ) : Result < Unit , HttpError >
 encoding/BIT_STRING	pub const BIT_STRING : Int = 0x03
 encoding/BMP_STRING	pub const BMP_STRING : Int = 0x1E
 encoding/BOOLEAN	pub const BOOLEAN : Int = 0x01
@@ -2938,6 +2944,7 @@ http/send	pub fun send ( method : String , url : String , body : Bytes = Bytes .
 http/sendHttp2	pub fun sendHttp2 ( method : String , url : String , body : Bytes = Bytes . empty ( ) , headers : Headers = Headers ( ) , maxBody : Int = 268435456 , tls : TlsConfig = TlsConfig ( ) , timeout : Duration ? = null ) : Result < Response , HttpError >
 http/sendHttp3	pub fun sendHttp3 ( method : String , url : String , body : Bytes = Bytes . empty ( ) , headers : Headers = Headers ( ) , tls : TlsConfig = TlsConfig ( ) ) : Result < Response , HttpError >
 http/serveHttp3	pub fun serveHttp3 ( router : Router , tls : TlsServerConfig , host : String = " 0.0.0.0 " , port : Int = 443 , ready : Channel < Int > ? = null , connections : Int ? = null , maxBody : Int = 16777216 ) : Result < Unit , HttpError >
+http/serveMetrics	pub fun serveMetrics ( port : Int = 9464 , host : String = " 0.0.0.0 " , tls : TlsServerConfig ? = null ) : Result < Unit , HttpError >
 http/tunnel	pub fun tunnel ( exchange : Exchange , url : String , headers : Headers , tls : TlsConfig = TlsConfig ( ) , within : Duration = 30s ) : Result < Tunnel , HttpError >
 i18n/Locale	pub value Locale ( pub tag : String )
 i18n/Locale.dayName	pub fun dayName ( day : Int , short : Bool = false ) : String
@@ -3233,6 +3240,7 @@ metrics/MetricKind.Gauge	Gauge
 metrics/MetricKind.Histogram	Histogram
 metrics/MetricKind.Info	Info
 metrics/MetricKind.Native	Native
+metrics/MetricKind.State	State
 metrics/MetricKind.Summary	Summary
 metrics/MetricSnapshot	pub value MetricSnapshot ( pub kind : MetricKind , pub name : String , pub help : String , pub labels : List < ( String , String ) > , pub count : Int = 0 , pub value : f64 = 0.0 , pub bounds : List < f64 > = [ ] , pub cumulative : List < Int > = [ ] , pub quantiles : List < ( f64 , f64 ) > = [ ] , pub native : NativeBuckets ? = null , pub exemplars : List < Exemplar ? > = [ ] , )
 metrics/NativeBuckets	pub value NativeBuckets ( pub schema : Int , pub zeros : Int , pub positive : List < ( Int , Int ) > , pub negative : List < ( Int , Int ) > )
@@ -3256,6 +3264,7 @@ metrics/Registry.render	@ ParksLocked pub fun render ( ) : String
 metrics/Registry.renderOpenMetrics	@ ParksLocked pub fun renderOpenMetrics ( ) : String
 metrics/Registry.renderProtobuf	@ ParksLocked pub fun renderProtobuf ( ) : Bytes
 metrics/Registry.snapshot	@ ParksLocked pub fun snapshot ( ) : List < MetricSnapshot >
+metrics/Registry.stateSet	pub fun stateSet ( name : String , states : List < String > , current : String , labels : List < ( String , String ) > = [ ] , help : String = " " )
 metrics/Registry.summary	pub fun summary ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , quantiles : List < f64 > = defaultQuantiles ( ) , maxAge : Duration = 10min ) : Summary
 metrics/Summary	pub shared class Summary ( pub name : String , pub help : String = " " , pub labels : List < ( String , String ) > = [ ] , pub quantiles : List < f64 > = defaultQuantiles ( ) , pub maxAge : Duration = 10min , )
 metrics/Summary.count	pub get count : Int
@@ -3284,6 +3293,7 @@ metrics/renderPoints	pub fun renderPoints ( points : List < MetricSnapshot > ) :
 metrics/runtime	pub fun runtime ( )
 metrics/runtimePoints	pub fun runtimePoints ( stats : RuntimeStats ) : List < MetricSnapshot >
 metrics/scrape	pub fun scrape ( accept : String , registry : Registry = global ( ) ) : ( String , Bytes )
+metrics/stateSet	pub fun stateSet ( name : String , states : List < String > , current : String , labels : List < ( String , String ) > = [ ] , help : String = " " )
 metrics/summary	pub fun summary ( name : String , help : String = " " , labels : List < ( String , String ) > = [ ] , quantiles : List < f64 > = defaultQuantiles ( ) , maxAge : Duration = 10min ) : Summary
 metrics/timed	pub fun timed < T > ( name : String , body : ( ) -> T ) : T
 net/Answer	pub value Answer ( pub records : List < Record > , pub authority : List < Record > , pub additional : List < Record > , pub rcode : Int , pub authenticated : Bool , pub upstreamAuthenticated : Bool , pub insecure : Bool = false )
@@ -3724,6 +3734,9 @@ perf/Measurement.percentile	pub fun percentile ( p : f64 ) : Duration
 perf/Measurement.spread	pub get spread : Duration
 perf/Measurement.summary	pub fun summary ( ) : String
 perf/MemoryDelta	pub value MemoryDelta ( pub liveBlocks : Int , pub liveBytes : Int , pub fibers : Int , pub allocatedBlocks : Int , pub allocatedBytes : Int , )
+perf/Profiling	pub class Profiling ( internal let profiler : Profiler ) : Closeable
+perf/Profiling.close	pub fun close ( )
+perf/Profiling.stop	pub fun stop ( ) : Recording
 perf/Recording	pub value Recording ( let cpu : String = " " , let memory : String = " " , let locks : String = " " , )
 perf/Recording.allocations	pub fun allocations ( n : Int = 10 ) : List < AllocationSite >
 perf/Recording.hottest	pub fun hottest ( n : Int = 10 ) : List < HotFunction >
@@ -3740,6 +3753,7 @@ perf/assertNoAllocation	pub fun assertNoAllocation < T > ( body : ( ) -> T ) : T
 perf/assertWithin	pub fun assertWithin ( limit : Duration , m : Measurement )
 perf/consume	@ NoInline pub fun consume < T > ( value : T )
 perf/costOf	pub fun costOf < T > ( body : ( ) -> T ) : Costs
+perf/dumpFlightRecorder	pub fun dumpFlightRecorder ( path : String ) : Result < Unit , fs . IoError >
 perf/isRelease	pub fun isRelease ( ) : Bool
 perf/measure	pub fun measure < T > ( label : String = " " , runs : Int = 100 , warmup : Int = 10 , body : ( ) -> T ) : Measurement
 perf/measureEach	pub fun measureEach < S , T > ( setup : ( ) -> S , label : String = " " , runs : Int = 100 , warmup : Int = 10 , cleanup : ( S ) -> Unit = { _ -> Unit } , body : ( S ) -> T , ) : Measurement
@@ -3748,6 +3762,7 @@ perf/measureFor	pub fun measureFor < T > ( time : Duration , label : String = " 
 perf/memoryDelta	pub fun memoryDelta < T > ( body : ( ) -> T ) : MemoryDelta
 perf/profile	pub fun profile < T > ( cpu : Bool = true , memory : Bool = false , locks : Bool = false , body : ( ) -> T ) : Recording
 perf/reportTo	pub fun reportTo ( on : Bool )
+perf/startProfile	pub fun startProfile ( cpu : Bool = true , memory : Bool = false , locks : Bool = false ) : Result < Profiling , String >
 proto/decode	pub fun decode < T > ( data : Bytes ) : Result < T , ProtoError >
 proto/encode	pub fun encode < T > ( x : T ) : Bytes
 proto/schemaOf	pub fun schemaOf < T > ( name : String = " " ) : String

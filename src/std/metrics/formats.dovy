@@ -65,6 +65,7 @@ pub fun renderPoints(points: List<MetricSnapshot>): String {
             MetricKind.Summary   -> "summary"
             MetricKind.Native    -> "histogram"
             MetricKind.Info      -> "gauge"
+            MetricKind.State     -> "gauge"
         }
         out.append("# TYPE ${f.name} $kind\n")
         for p in f.points {
@@ -76,6 +77,7 @@ pub fun renderPoints(points: List<MetricSnapshot>): String {
                     "${p.name}${labelText(p.labels, "")} ${sample(p.value)}\n",
                 )
                 MetricKind.Info    -> out.append("${p.name}${labelText(p.labels, "")} 1\n")
+                MetricKind.State   -> out.append("${p.name}${labelText(p.labels, "")} ${sample(p.value)}\n")
                 _                  -> distribution(p, out, open = false)
             }
         }
@@ -137,6 +139,7 @@ pub fun openMetrics(points: List<MetricSnapshot>): String {
             MetricKind.Summary   -> (f.name, "summary")
             MetricKind.Native    -> (f.name, "histogram")
             MetricKind.Info      -> (f.name.dropSuffix("_info"), "info")
+            MetricKind.State     -> (f.name, "stateset")
         }
         out.append("# TYPE $name $kind\n")
         if not f.help.isEmpty {
@@ -148,6 +151,7 @@ pub fun openMetrics(points: List<MetricSnapshot>): String {
                 MetricKind.Counter -> out.append("${name}_total$labels ${countText(p)}${exemplarText(p, 0)}\n")
                 MetricKind.Gauge   -> out.append("$name$labels ${sample(p.value)}\n")
                 MetricKind.Info    -> out.append("${name}_info$labels 1\n")
+                MetricKind.State   -> out.append("$name$labels ${sample(p.value)}\n")
                 _                  -> distribution(p, out, open = true)
             }
         }
@@ -175,6 +179,7 @@ pub fun protobuf(points: List<MetricSnapshot>): Bytes {
             MetricKind.Histogram -> 4
             MetricKind.Native    -> 4
             MetricKind.Info      -> 1
+            MetricKind.State     -> 1
         })
         for p in f.points {
             bytesField(family, 4, metricMessage(p))

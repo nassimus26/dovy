@@ -64,6 +64,7 @@ const NEVER: &[&str] = &[
     "term",
     "cli",
     "otel",
+    "diagnostics",
     "trace",
     "metrics",
     "log",

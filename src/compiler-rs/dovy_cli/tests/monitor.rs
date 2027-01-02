@@ -243,6 +243,41 @@ fn certificate(dir: &Path, name: &str, extensions: &str) {
     openssl(dir, &format!("x509 -req -in {name}.csr {signer} -days 30 -sha256 -extfile ext.cnf -out {name}.pem"));
 }
 
+/// A program that records itself, with no tool (20.9).
+const RECORDS: &str = r#"import perf
+
+fun spin(n: Int): Int {
+    var x = n
+    for i in 0..<50000000 {
+        x = (x * 31 + i) % 1000003
+    }
+    return x
+}
+
+fun main(args: List<String>) {
+    let p = perf.startProfile().ok() ?? fail("cannot record")
+    print("${perf.startProfile().err() ?? "twice"}")
+    _ = spin(3)
+    print("${p.stop().share("spin") > 50.0}")
+    print("${perf.startProfile().err() == null}")
+    print("${perf.dumpFlightRecorder(args[0])}")
+}
+"#;
+
+#[test]
+fn a_program_starts_and_stops_its_own_recording() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("records");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("records.dovy"), RECORDS).unwrap();
+    let kept = tmp.join("kept.dovyrec");
+    let out = Command::new(build(&tmp.join("records.dovy"), "records-itself")).arg(&kept).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(lines[1..], ["true", "true", "Ok(())"], "{text}");
+    assert!(std::fs::read_to_string(kept).unwrap().starts_with("flight "));
+}
+
 #[test]
 fn a_program_of_another_machine_is_read_with_a_token_or_a_certificate() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("remote");

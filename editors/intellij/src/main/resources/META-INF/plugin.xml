@@ -27,7 +27,7 @@
           records it from its start until it ends or is stopped (processor time, wall time, memory, or locks and
           waits), then shows the call tree with the time of each call, a flame graph, and the functions and lines,
           each showing its source at a click. <code>.dovyrec</code> files open in the same view, and two can be compared.
-          On macOS and Linux, not on Windows yet, with Dovy 0.5.8 or later.</li>
+          On macOS and Linux with Dovy 0.5.8 or later, and on Windows with a version after 0.5.8.</li>
       <li>Test results as a tree, from <code>dovy test --format teamcity</code>, with each test linked to its source.</li>
       <li>Dovy in File &gt; New &gt; Project, through <code>dovy new</code>.</li>
       <li>The dependencies in <code>dovy.lock</code> under External Libraries, so their sources open and navigate.</li>

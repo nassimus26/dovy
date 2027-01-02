@@ -275,11 +275,18 @@ fun main() {
 <tr><td><code>dovy test --changed</code></td><td>Only the tests that uncommitted changes can affect</td></tr>
 <tr><td><code>dovy test --doc</code></td><td>Only the examples in <code>///</code> comments, which every <code>dovy test</code> also runs</td></tr>
 <tr><td><code>dovy test --coverage</code></td><td>Also writes <code>target/test/lcov.info</code>; <code>--coverage-min 80</code> fails below 80%</td></tr>
+</table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>dovy bench</code></td><td>Runs the <code>bench</code> blocks in release mode; <code>--save</code>, <code>--compare NAME</code> (saved results, or a branch), <code>--check</code>, <code>--forks N</code> (<a href="14-testing.html#performance-tests-and-benchmarks">guide</a>)</td></tr>
+<tr><td><code>dovy test --cpu-profile</code></td><td>Records where each test spends its time, in <code>target/test/profiles/</code>; <code>dovy bench</code> takes it too</td></tr>
 <tr><td><code>dovy test --format teamcity</code></td><td>Output that editors read to build their test tree</td></tr>
 <tr><td><code>dovy test --target linux-arm64</code></td><td>The tests built for another target, run through qemu, wine or the target's <code>runner</code> in <code>dovy.toml</code>; <code>--no-run</code> only builds them</td></tr>
 <tr><td><code>dovy fmt</code></td><td>Formats every file in the one style; <code>--check</code> only reports</td></tr>
 <tr><td><code>dovy doc</code></td><td>Writes the documentation of the project; <code>--openapi</code> writes its HTTP API</td></tr>
 </table></div>
+</details>
 <h2 id="dependencies">Dependencies</h2>
 <p>Dependencies are packages of the registry, Git repositories with semver tags, or local paths. <code>dovy.toml</code> says what you want and <code>dovy.lock</code> pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.</p>
 <div class="table"><table>
@@ -333,12 +340,22 @@ fun main() {
 <h2 id="a-running-program">A running program</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>dovy monitor</code></td><td>The Dovy programs that run on this machine (macOS and Linux)</td></tr>
-<tr><td><code>dovy monitor PID</code></td><td>What one of them does, live: processor, memory, fibers, scheduler, waits; <code>--once</code>, <code>--stacks</code> for the stack of every fiber, <code>--web</code> for a page</td></tr>
-<tr><td><code>dovy profile cpu PID</code></td><td>Where its time goes, with a flame graph; <code>wall</code> for where every fiber is, waiting ones too, <code>locks</code> for what fibers wait for and who held the locks, <code>memory</code> for what allocates and stays live (two such recordings compare with <code>dovy profile diff</code>)</td></tr>
-<tr><td><code>dovy profile dump PID</code></td><td>What the flight recorder kept of its last moments: where it ran, waited and allocated, its memory and its fibers (<code>dovy profile memory</code> measures exactly how much each place allocates)</td></tr>
-<tr><td><code>dovy profile show</code>, <code>diff</code>, <code>export</code></td><td>Read a recording, compare two, write pprof or folded stacks</td></tr>
+<tr><td><code>dovy monitor</code></td><td>The Dovy programs that run on this machine</td></tr>
+<tr><td><code>dovy monitor PID</code></td><td>A live console for one of them: processor, memory, fibers, scheduler and waits, the live memory by type, the tree of tasks and the profilers, chosen with a letter and Enter; <code>--web</code> for the same as a page</td></tr>
+<tr><td><code>dovy monitor PID --once</code>, <code>--stacks</code>, <code>--tasks</code>, <code>--memory</code></td><td>One look: the figures, the stack of every fiber, each fiber under the one that started it, the live memory by type</td></tr>
+<tr><td><code>dovy profile cpu PID</code></td><td>Where its time goes, with a flame graph; <code>wall</code> for where every fiber is, waiting ones too, <code>locks</code> for what fibers wait for and who held the locks, <code>memory</code> for what allocates and stays live (two such recordings compare with <code>dovy profile diff</code>)<details class="more"><summary>Read more</summary><ul><li><code>cpu --wall</code> for the processor's time and the waits together</li></ul></details></td></tr>
 </table></div>
+<details class="deep"><summary>Read more</summary>
+<div class="table"><table>
+<tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>dovy profile heap PID</code></td><td>A snapshot of everything that lives, and what holds it, while the program stops for an instant only; two snapshots compare with <code>dovy profile diff</code></td></tr>
+<tr><td><code>dovy profile KIND -- PROGRAM</code></td><td>Starts a built program and records it from its start to its end</td></tr>
+<tr><td><code>dovy profile dump PID</code></td><td>What the flight recorder kept of its last moments: where it ran, waited and allocated, its memory and its fibers (<code>dovy profile memory</code> measures exactly how much each place allocates)</td></tr>
+<tr><td><code>dovy profile show</code>, <code>diff</code>, <code>export</code></td><td>Read a recording, compare two, write pprof or folded stacks; <code>show FILE --source DIR</code> prints the source with what each line weighs</td></tr>
+<tr><td><code>--remote URL</code> in place of <code>PID</code></td><td>A program on another machine, which must serve its diagnostics (<a href="11-application-services.html">guide</a>)</td></tr>
+</table></div>
+<p>These work on macOS, Linux and Windows.</p>
+</details>
 <h2 id="the-manifest-dovytoml">The manifest: dovy.toml</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[package]
 name = "shop"

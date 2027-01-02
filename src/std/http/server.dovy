@@ -1409,6 +1409,12 @@ pub fun metricsRoute(router: Router): Router {
     return router.ruledRoute("GET", "/metrics", if router.isProtected { "public: `Server(metrics = true)`" } else { "" }) { r -> metricsResponse(r.headers.get("Accept") ?? "") }
 }
 
+// Serves the program's metrics alone, at `/metrics` of a port of their own,
+// until the program ends: for a program that serves nothing else, or whose
+// metrics are not for those who reach its other port. Run it in a task.
+pub fun serveMetrics(port: Int = 9464, host: String = "0.0.0.0", tls: TlsServerConfig? = null): Result<Unit, HttpError> =
+    Server(host = host, port = port, workers = 4, tls = tls, metrics = true).serve(Router())
+
 // The program's metrics as Prometheus scrapes them, in the format the
 // `Accept` header asks for: protobuf, OpenMetrics or its text format.
 pub fun metricsResponse(accept: String = ""): Response {

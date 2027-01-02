@@ -786,6 +786,7 @@ const GROUPED: &[(&str, &str)] = &[
     ("trace", "observe.trace"),
     ("otel", "observe.otel"),
     ("perf", "observe.perf"),
+    ("diagnostics", "observe.diagnostics"),
     ("ml", "ai.ml"),
     ("learn", "ai.learn"),
     ("tensor", "ai.tensor"),

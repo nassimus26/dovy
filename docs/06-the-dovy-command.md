@@ -239,11 +239,17 @@ The VS Code and IntelliJ extensions start both for you.
 
 | Command | What it does |
 |---|---|
-| `dovy monitor` | The Dovy programs that run on this machine (macOS and Linux) |
-| `dovy monitor PID` | What one of them does, live: processor, memory, fibers, scheduler, waits; `--once`, `--stacks` for the stack of every fiber, `--web` for a page |
-| `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`) |
+| `dovy monitor` | The Dovy programs that run on this machine |
+| `dovy monitor PID` | A live console for one of them: processor, memory, fibers, scheduler and waits, the live memory by type, the tree of tasks and the profilers, chosen with a letter and Enter; `--web` for the same as a page |
+| `dovy monitor PID --once`, `--stacks`, `--tasks`, `--memory` | One look: the figures, the stack of every fiber, each fiber under the one that started it, the live memory by type |
+| `dovy profile cpu PID` | Where its time goes, with a flame graph; `wall` for where every fiber is, waiting ones too, `locks` for what fibers wait for and who held the locks, `memory` for what allocates and stays live (two such recordings compare with `dovy profile diff`); `cpu --wall` for the processor's time and the waits together |
+| `dovy profile heap PID` | A snapshot of everything that lives, and what holds it, while the program stops for an instant only; two snapshots compare with `dovy profile diff` |
+| `dovy profile KIND -- PROGRAM` | Starts a built program and records it from its start to its end |
 | `dovy profile dump PID` | What the flight recorder kept of its last moments: where it ran, waited and allocated, its memory and its fibers (`dovy profile memory` measures exactly how much each place allocates) |
-| `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks |
+| `dovy profile show`, `diff`, `export` | Read a recording, compare two, write pprof or folded stacks; `show FILE --source DIR` prints the source with what each line weighs |
+| `--remote URL` in place of `PID` | A program on another machine, which must serve its diagnostics ([guide](11-application-services.md)) |
+
+These work on macOS, Linux and Windows.
 
 ## The manifest: dovy.toml
 

@@ -1,0 +1,20 @@
+# HELP job_state What the job does.
+# TYPE job_state gauge
+job_state{job="a",job_state="idle"} 0
+job_state{job="a",job_state="running"} 1
+job_state{job="a",job_state="done"} 0
+job_state{job="b",job_state="idle"} 0
+job_state{job="b",job_state="running"} 0
+job_state{job="b",job_state="done"} 1
+
+# TYPE job_state stateset
+# HELP job_state What the job does.
+job_state{job="a",job_state="idle"} 0
+job_state{job="a",job_state="running"} 1
+job_state{job="a",job_state="done"} 0
+job_state{job="b",job_state="idle"} 0
+job_state{job="b",job_state="running"} 0
+job_state{job="b",job_state="done"} 1
+# EOF
+
+true

@@ -30,7 +30,7 @@ The debugger shows tasks, not OS threads: what each fiber does, what it waits fo
 
 ## 20.6
 
-A running program can answer questions about itself: its tasks, its memory, and what each fiber waits for. This is off by default.
+A running program can answer questions about itself: its tasks, its memory, and what each fiber waits for. Ask with `dovy monitor PID` on the same machine. From another machine, the program must allow it, with a token or a certificate.
 
 ## 20.7
 
@@ -45,6 +45,7 @@ After a crash, open the core file with `dovy debug core FILE`, and look at the f
 | `dovy profile cpu` | The functions that take the most time |
 | `dovy profile memory` | Who allocates, and what stays in memory |
 | `dovy profile locks` | Which locks make fibers wait |
+| `dovy profile heap` | All that is in memory, and what keeps it there |
 
 ## Flight recorder
 
@@ -56,7 +57,7 @@ Every program keeps a short history of what it just did, at a very low cost. Whe
 
 ## Allocation and heap profiler
 
-`dovy profile memory` shows which lines allocate the most, what is still in memory, and what keeps it there. It also names the cycles you can break with a `weak` field.
+`dovy profile memory` shows which lines allocate the most, and what of it is still in memory. `dovy profile heap` shows everything in memory and what keeps it there.
 
 ## Lock and contention profiler
 
@@ -105,4 +106,4 @@ Dovy uses the common formats, so no plugin is needed:
 
 ## `dovy monitor`: the live console
 
-`dovy monitor PID` shows a running program live: its processor and memory use, its tasks, and the longest waits. Start a profile from there when you need one.
+`dovy monitor PID` shows a running program live: its processor and memory use, what fills the memory, and the tree of its tasks. Start a profile from there when you need one. `--web` shows the same as a page.

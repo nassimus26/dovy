@@ -1378,12 +1378,34 @@ let router = Router().get("/hello") { _ -&gt; Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)</code></pre></div>
 <ul>
-<li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine and <code>dovy monitor &lt;pid&gt;</code> shows one live: processor time, memory, allocations, fibers, the scheduler, waits.<details class="more"><summary>Read more</summary>
-<p><code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself, and <code>--web</code> opens the same as a page.</p>
-<p><code>dovy profile cpu</code>, <code>locks</code> and <code>memory &lt;pid&gt;</code> record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; <code>dovy profile diff</code> compares two recordings and <code>dovy profile export</code> writes pprof or folded stacks.</p>
+<li><strong>Watching a running program</strong>: <code>dovy monitor</code> lists the Dovy programs of this machine, and <code>dovy monitor &lt;pid&gt;</code> is a live console for one: its processor time, memory, allocations, fibers, scheduler and waits, the live memory by type, the tree of its tasks, and the profilers.<details class="more"><summary>Read more</summary>
+<p><code>--web</code> opens the same as a page, and <code>--stacks</code> prints the stack of every fiber, as <code>kill -QUIT &lt;pid&gt;</code> makes the program do itself on macOS and Linux.</p>
+<p><code>dovy profile cpu</code>, <code>locks</code>, <code>memory</code> and <code>heap &lt;pid&gt;</code> record where the time goes, what fibers wait for, what allocates, and what holds the live memory, with a flame graph (<a href="18-performance.html#profiling-a-program">performance guide</a>).</p>
 <p>A flight recorder keeps the last stretch of every program: <code>dovy profile dump &lt;pid&gt;</code> reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure.</p>
-<p>No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
+<p>No flag, restart or agent is needed, in dev and release builds, on macOS, Linux and Windows; <code>DOVY_DIAGNOSTICS=off</code> closes all of it, <code>DOVY_FLIGHT_RECORDER=off</code> the recorder (<a href="../spec/20-debugging.html#209-profiling">spec 20.9</a>).</p>
 </details></li>
+<li><strong>Watching a program on another machine</strong>: the program must ask for it, with the <code>diagnostics</code> package, and say who may look: those who know a token, those with a certificate you signed (<code>tls.copy(clients = ...)</code>), or both. Without TLS it answers its own machine only.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import diagnostics
+import fs
+import net.tls.{TlsServerConfig}
+import os
+
+fun main(): Result&lt;Unit, any Error&gt; {
+    let tls = match TlsServerConfig.fromPem(fs.readText("server.pem")?, fs.readText("server-key.pem")?) {
+        Ok(c) -&gt; c
+        Err(e) -&gt; fail(e)
+    }
+    async { _ = diagnostics.serve(port = 9370, token = os.env("DIAGNOSTICS_TOKEN"), tls = tls) }
+    work()
+    return Ok(Unit)
+}
+
+fun work() {
+    sleep(1h)
+}</code></pre></div>
+<p>Then <code>DOVY_MONITOR_TOKEN=... dovy monitor --remote https://host:9370</code> shows it, and <code>dovy profile cpu --remote https://host:9370</code> records it. <code>--ca</code> names the certificate authority when it is your own, and <code>--cert</code> with <code>--key</code> your certificate.</p>
+<ul>
 <li><strong>Traces</strong>: <code>trace.span("checkout") { s -&gt; s.span("charge") { … } }</code> nests spans into one trace, continues a trace from its <code>traceparent</code> header, and the <code>otel</code> package exports to OpenTelemetry.</li>
 <li><strong>Continuous profiling</strong>: <code>otel.install("http://collector:4318", serviceName = "orders", profiles = true)</code> also sends what the flight recorder saw since the last send: where the program ran, what it waited for and where it allocated, as OpenTelemetry profiles.<details class="more"><summary>Read more</summary>
 <p>These are not stable in OpenTelemetry yet, so the collector must accept <code>/v1development/profiles</code>.</p>

@@ -22,6 +22,28 @@ For one function rather than a whole program, write a `bench` block and run `dov
 
 Run it a few times and take the best: the first run pays for a cold disk cache. Compare against `DOVY_THREADS=1` to see how much parallelism helps, and measure with the input sizes production sees, since a quadratic algorithm hides behind small inputs.
 
+## Profiling a program
+
+`dovy profile` records a running program, dev or release, with no flag or restart, on macOS, Linux and Windows:
+
+```text
+dovy monitor                       # the Dovy programs that run, with their process ids
+dovy profile cpu 4711 --for 30s    # where the processor's time goes
+dovy profile cpu -- ./app input    # starts the program and records all of it
+```
+
+It prints the functions and lines that cost the most, and writes the recording (`profile-4711.dovyrec`) and a page with a flame graph beside it. Ask the question you have:
+
+| Question | Command |
+|---|---|
+| What keeps the processor busy? | `dovy profile cpu` |
+| The program is slow and the processor is idle: what does it wait for? | `dovy profile cpu --wall`, then `dovy profile locks` for who held a lock |
+| What allocates so much? | `dovy profile memory` |
+| What is all this memory, and what keeps it alive? | `dovy profile heap`, twice, then `dovy profile diff` on the two recordings |
+| Which line of this function? | `dovy profile show profile-4711.dovyrec --source .` prints the source with the weight of each line |
+
+`dovy monitor 4711` shows the same live, in the terminal or with `--web` as a page.
+
 ## What the optimizer did: `--explain`
 
 `--explain` writes, by source line, what the optimizer did and what it left: calls inlined, loops vectorized, and the checks, reference-count operations and allocations left inside loops, each with the reason.

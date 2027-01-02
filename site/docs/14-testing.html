@@ -752,23 +752,53 @@ bench "making lists" {
   1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120</code></pre></div>
 <details class="deep"><summary>Read more</summary>
 <ul>
+<li><code>@Param</code> runs a benchmark once for each value, or for each combination of several:</li>
+</ul>
+<p><code></code><code>kotlin @Param("size", [100, 10_000]) bench "sorting" { size: Int -&gt; let xs = randomList(size) measure { consume(xs.sorted()) } } </code><code></code></p>
+<p>The runs are named <code>sorting[size=100]</code> and <code>sorting[size=10_000]</code>, and either name is a filter for that one. Values are integers, floats, strings, booleans or durations.</p>
+<ul>
 <li><code>dovy bench making</code> runs the benchmarks whose name contains <code>making</code>; <code>--dev</code> builds without optimizing, to check them quickly.</li>
 <li><code>consume(x)</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
 <li>Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (<code>dovy test --release</code>).</li>
 <li><code>measureFor(1s) { ... }</code> runs a block for a time instead of a count, and times short ones in batches; <code>measureFibers(64, runs = 10_000) { cache.get(key) }</code> runs it from 64 fibers at once and shows what its locks cost.</li>
+<li>What a benchmark needs is plain code before its <code>measure</code>. When each run changes what it works on, <code>measureEach({ randomList(1000) }) { xs -&gt; xs.sort() }</code> makes a new value for each, outside what is timed and counted; <code>cleanup = { xs -&gt; ... }</code> gives it back.</li>
+<li><code>dovy bench --forks 5</code> runs each benchmark in 5 new processes and joins their results, which shows what differs from one start to the next. With <code>measure(runs = 1, warmup = 0)</code> it gives the time of a cold start.</li>
+<li>The table also shows lock waits and the time of the cycle collector when there are some.</li>
 <li><code>assertWithin(200us, m)</code> puts a limit on a measurement's median, and <code>assertFasterThan(old, new, by = 10.0)</code> compares two. Both check in release builds, and say in a dev build that they did not.</li>
 </ul>
 <p>Save the results of a run and compare later ones with them:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy bench --save baseline      # writes target/bench/baseline.tsv
 dovy bench --compare baseline   # shows what changed
+dovy bench --compare main       # builds and runs the benchmarks of a branch first
 dovy bench --check              # fails when something got worse</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">against `baseline`
-                              before    after   change
-  making lists: 100 squares   585 ns   702 ns   +20.0%  slower
-  making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%  same</code></pre></div>
-<p>A measurement is slower when its median rose by more than 5% (<code>--regress 10</code> for another limit) and the two means are further apart than noise explains (twice their standard error).</p>
+                               before    after  change   95% of the mean
+  making lists: 100 squares    585 ns   702 ns  +20.0%  +18.9% to +21.3%  slower
+  making lists: 1000 squares  1.34 µs  1.33 µs   -0.7%    -1.4% to +0.3%  same</code></pre></div>
+<p>A measurement is slower when its median rose by more than 5% and the 95% confidence interval of the mean's change is above zero. <code>--regress 10</code> sets another limit for a run, and <code>dovy.toml</code> for the project:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[bench]
+regress = "5%"
+forks = 3</code></pre></div>
 <p><code>--check</code> also fails when a run allocates more than before, which is exact on every machine. Times only compare on one machine: in CI, save the baseline on the machine that checks.</p>
 </details>
+<h3 id="see-where-the-time-goes">See where the time goes</h3>
+<p>A failing allocation check names the places that allocated. For time, record a profile: of a block, to assert on it, or of a whole test, to look at it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.observe.perf.{profile}
+
+test "parsing time goes to the lexer" {
+    let rec = profile { for _ in 0..&lt;500 { parse(text) } }
+    assert(rec.share("Lexer") &gt; 50.0)        // percent of the samples
+    print(rec.hottest(3))
+}
+
+@Profile(cpu = true, memory = true)
+test "checkout under load" { load(1000) }</code></pre></div>
+<ul>
+<li><code>profile(memory = true, locks = true) { ... }</code> also records <code>rec.allocations()</code> and <code>rec.waits()</code>; <code>rec.save("parse.dovyrec")</code> keeps the recording for <code>dovy profile show</code>.</li>
+<li><code>@Profile</code> writes <code>target/test/profiles/checkout_under_load.dovyrec</code>, and a page for a browser beside it. The report names both.</li>
+<li><code>dovy test --cpu-profile</code> and <code>dovy bench --cpu-profile</code> do it for every test and benchmark.</li>
+<li>Recorded tests run one at a time.</li>
+</ul>
 <h2 id="habits-that-keep-a-suite-fast-and-trustworthy">Habits that keep a suite fast and trustworthy</h2>
 <ol>
 <li><strong>One behaviour per test, named as a sentence.</strong> "reserving more than the level fails and changes nothing" says what broke when it fails.</li>

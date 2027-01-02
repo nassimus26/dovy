@@ -1414,7 +1414,31 @@ let router = Router().get("/hello") { _ -> Response.text("hello") }
 let server = Server(port = 8080, metrics = true).bind()?
 server.serve(router)
 ```
-- **Watching a running program**: `dovy monitor` lists the Dovy programs of this machine and `dovy monitor <pid>` shows one live: processor time, memory, allocations, fibers, the scheduler, waits. `--stacks` prints the stack of every fiber, as `kill -QUIT <pid>` makes the program do itself, and `--web` opens the same as a page. `dovy profile cpu`, `locks` and `memory <pid>` record where the time goes, what fibers wait for, and what allocates and stays live, with a flame graph; `dovy profile diff` compares two recordings and `dovy profile export` writes pprof or folded stacks. A flight recorder keeps the last stretch of every program: `dovy profile dump <pid>` reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure. No flag, restart or agent is needed, in dev and release builds, on macOS and Linux; `DOVY_DIAGNOSTICS=off` closes all of it, `DOVY_FLIGHT_RECORDER=off` the recorder ([spec 20.9](../spec/20-debugging.md#209-profiling)).
+- **Watching a running program**: `dovy monitor` lists the Dovy programs of this machine, and `dovy monitor <pid>` is a live console for one: its processor time, memory, allocations, fibers, scheduler and waits, the live memory by type, the tree of its tasks, and the profilers. `--web` opens the same as a page, and `--stacks` prints the stack of every fiber, as `kill -QUIT <pid>` makes the program do itself on macOS and Linux. `dovy profile cpu`, `locks`, `memory` and `heap <pid>` record where the time goes, what fibers wait for, what allocates, and what holds the live memory, with a flame graph ([performance guide](18-performance.md#profiling-a-program)). A flight recorder keeps the last stretch of every program: `dovy profile dump <pid>` reads it, and a program that ran ten seconds or more and then fails leaves it in a file, named after the failure. No flag, restart or agent is needed, in dev and release builds, on macOS, Linux and Windows; `DOVY_DIAGNOSTICS=off` closes all of it, `DOVY_FLIGHT_RECORDER=off` the recorder ([spec 20.9](../spec/20-debugging.md#209-profiling)).
+- **Watching a program on another machine**: the program must ask for it, with the `diagnostics` package, and say who may look: those who know a token, those with a certificate you signed (`tls.copy(clients = ...)`), or both. Without TLS it answers its own machine only.
+
+```dovy
+import diagnostics
+import fs
+import net.tls.{TlsServerConfig}
+import os
+
+fun main(): Result<Unit, any Error> {
+    let tls = match TlsServerConfig.fromPem(fs.readText("server.pem")?, fs.readText("server-key.pem")?) {
+        Ok(c) -> c
+        Err(e) -> fail(e)
+    }
+    async { _ = diagnostics.serve(port = 9370, token = os.env("DIAGNOSTICS_TOKEN"), tls = tls) }
+    work()
+    return Ok(Unit)
+}
+
+fun work() {
+    sleep(1h)
+}
+```
+
+  Then `DOVY_MONITOR_TOKEN=... dovy monitor --remote https://host:9370` shows it, and `dovy profile cpu --remote https://host:9370` records it. `--ca` names the certificate authority when it is your own, and `--cert` with `--key` your certificate.
 - **Traces**: `trace.span("checkout") { s -> s.span("charge") { … } }` nests spans into one trace, continues a trace from its `traceparent` header, and the `otel` package exports to OpenTelemetry.
 - **Continuous profiling**: `otel.install("http://collector:4318", serviceName = "orders", profiles = true)` also sends what the flight recorder saw since the last send: where the program ran, what it waited for and where it allocated, as OpenTelemetry profiles. These are not stable in OpenTelemetry yet, so the collector must accept `/v1development/profiles`.
 

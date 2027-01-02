@@ -144,7 +144,23 @@
 <p>A dev build can be ten times slower than a release build, so never time one. Build once, then time the binary, so the compile time is not counted:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release app.dovy -o app
 time ./app &lt; typical-input.txt</code></pre></div>
+<p>For one function rather than a whole program, write a <code>bench</code> block and run <code>dovy bench</code>; <code>dovy bench --compare main</code> shows what your branch changed, and <code>dovy bench --cpu-profile</code> where the time goes (<a href="14-testing.html#performance-tests-and-benchmarks">testing guide</a>).</p>
 <p>Run it a few times and take the best: the first run pays for a cold disk cache. Compare against <code>DOVY_THREADS=1</code> to see how much parallelism helps, and measure with the input sizes production sees, since a quadratic algorithm hides behind small inputs.</p>
+<h2 id="profiling-a-program">Profiling a program</h2>
+<p><code>dovy profile</code> records a running program, dev or release, with no flag or restart, on macOS, Linux and Windows:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy monitor                       # the Dovy programs that run, with their process ids
+dovy profile cpu 4711 --for 30s    # where the processor's time goes
+dovy profile cpu -- ./app input    # starts the program and records all of it</code></pre></div>
+<p>It prints the functions and lines that cost the most, and writes the recording (<code>profile-4711.dovyrec</code>) and a page with a flame graph beside it. Ask the question you have:</p>
+<div class="table"><table>
+<tr><th>Question</th><th>Command</th></tr>
+<tr><td>What keeps the processor busy?</td><td><code>dovy profile cpu</code></td></tr>
+<tr><td>The program is slow and the processor is idle: what does it wait for?</td><td><code>dovy profile cpu --wall</code>, then <code>dovy profile locks</code> for who held a lock</td></tr>
+<tr><td>What allocates so much?</td><td><code>dovy profile memory</code></td></tr>
+<tr><td>What is all this memory, and what keeps it alive?</td><td><code>dovy profile heap</code>, twice, then <code>dovy profile diff</code> on the two recordings</td></tr>
+<tr><td>Which line of this function?</td><td><code>dovy profile show profile-4711.dovyrec --source .</code> prints the source with the weight of each line</td></tr>
+</table></div>
+<p><code>dovy monitor 4711</code> shows the same live, in the terminal or with <code>--web</code> as a page.</p>
 <h2 id="what-the-optimizer-did-explain">What the optimizer did: <code>--explain</code></h2>
 <p><code>--explain</code> writes, by source line, what the optimizer did and what it left: calls inlined, loops vectorized, and the checks, reference-count operations and allocations left inside loops, each with the reason.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun saxpy(a: f32, x: List&lt;f32&gt;, y: List&lt;f32&gt;): List&lt;f32&gt; {
@@ -447,6 +463,7 @@ refusals 1</div></div>
 <p>On this page</p>
 <ul>
 <li><a href="#measure-first-and-measure-release-builds">Measure first, and measure release builds</a></li>
+<li><a href="#profiling-a-program">Profiling a program</a></li>
 <li><a href="#what-the-optimizer-did-explain">What the optimizer did: --explain</a></li>
 <li><a href="#what-a-function-costs">What a function costs</a></li>
 <li><a href="#which-tensor-operations-dovytensorprofile">Which tensor operations: DOVY_TENSOR_PROFILE</a></li>

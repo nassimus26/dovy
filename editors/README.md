@@ -35,7 +35,7 @@ Install: Settings > Plugins > the gear > Install Plugin from Disk, and choose th
 
 What it does: highlighting from the shared grammar, `dovy lsp` through the platform's LSP client, run configurations for `dovy run`, `build`, `test` and `check` (from the gutter icons on `main` and on each `test`, or from the context menu of a file or project), links from errors to their lines, and the Debug button on a `run` configuration through `dovy dap`.
 
-Run with Profiling stands beside Run and Debug, in the toolbar's menu (⋮), on the gutter icons and in the run configuration's menu, for `run` and `test` configurations. It works on macOS and Linux, not on Windows yet, where it says so before building anything. It records the processor's time, the wall time, the memory, or the locks and waits:
+Run with Profiling stands beside Run and Debug, in the toolbar's menu (⋮), on the gutter icons and in the run configuration's menu, for `run` and `test` configurations. It works on macOS and Linux with Dovy 0.5.8 or later, and on Windows with a version after 0.5.8; with an older one it says so before building anything. It records the processor's time, the wall time, the memory, or the locks and waits:
 
 1. It builds the program as `dovy build --release` does. Only when LLVM's tools are missing does it measure the dev build, and it says so; the result always names the build.
 2. It starts the program with `dovy profile KIND -- PROGRAM`, which records it until it ends or Stop is pressed. The recording goes to `target/profile/` of the project, which version control leaves out, or to the IDE's system folder for a file of no project.

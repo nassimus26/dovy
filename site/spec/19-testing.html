@@ -538,6 +538,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --target linux-arm64</code></td><td>The tests built for another target and run through its runner program, such as qemu</td></tr>
 <tr><td><code>dovy test --device cuda,metal,cpu</code></td><td>The tests once on each device named, the one <code>gpu.Device.best()</code> then opens; a kernel's variants are compared there with the portable kernel; a device the machine lacks is told as skipped, never as passed, and a run on none fails (<a href="27-performance.html">27.7</a>)</td></tr>
 <tr><td><code>dovy test --no-run</code></td><td>Build the test runner and print its path, without running it</td></tr>
+<tr><td><code>dovy test --cpu-profile</code></td><td>Record where each test spends the processor's time, in <code>target/test/profiles/</code>, each test alone (<a href="#1914-performance-and-profiling-tests">19.14</a>)</td></tr>
 <tr><td><code>dovy test --update-snapshots</code></td><td>Write the files that <code>assertSnapshot</code> and <code>assertExpands</code> compare with, instead of comparing (19.10)</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Write the golden images that <code>toMatchGolden</code> compares with, instead of comparing (<a href="30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12</a>)</td></tr>
 </table></div>
@@ -609,7 +610,7 @@ test "inserting a user" {
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">@Param("size", [100, 10_000, 1_000_000])
 bench "sorting" { size: Int -&gt;
     let items = randomList(size, seed = 1)
-    measure(warmup = 1s, time = 3s) { consume(items.sorted()) }
+    measureFor(3s, warmup = 1s) { consume(items.sorted()) }
 }
 
 bench "map lookups" {
@@ -617,16 +618,27 @@ bench "map lookups" {
     measure("hit") { consume(m["key-500"]) }
     measure("miss") { consume(m["key-501"]) }
 }</code></pre></div>
-<p><code>dovy bench</code> measures a piece of code until the result is stable. <code>--compare</code> shows the change since a saved result, and <code>--check</code> fails when it became slower.</p>
+<p><code>dovy bench</code> measures a piece of code until the result is stable. <code>@Param</code> runs it once for each of several values. <code>--compare</code> shows the change since a saved result or a branch, and <code>--check</code> fails when it became slower.</p>
 <details class="deep"><summary>Read more</summary>
 <p><code>bench</code> blocks (<a href="#1911-benchmarks">19.11</a>) have what JMH has:</p>
 <ul>
-<li>Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in <code>dovy.toml</code>; <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does; <code>setup</code> and <code>cleanup</code> per trial or per iteration.</li>
-<li>Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.</li>
-<li><code>@Param</code> runs a benchmark once per value; several <code>measure</code> blocks in one benchmark are compared in one table.</li>
-<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.</li>
-<li><code>dovy bench</code> saves a baseline per machine in <code>target/bench/</code>; <code>--compare &lt;baseline or branch&gt;</code> shows the change with its confidence interval, and <code>[bench] regress = "5%"</code> fails <code>dovy bench --check</code> in CI when a benchmark regresses by more than that, beyond noise.</li>
+<li><code>measure(runs = 200, warmup = 10)</code> runs the block a number of times, and <code>measureFor(3s, warmup = 1s)</code> for a time, in batches when it is short. <code>consume</code> keeps a result from being optimized away, as JMH's <code>Blackhole</code> does.</li>
+<li><strong>Setup and cleanup.</strong> What a whole benchmark needs is plain code before its <code>measure</code>, with <code>use</code> for what must be closed after.<details class="more"><summary>Read more</summary>
+<p><code>measureEach(setup, cleanup = ...) { value -&gt; ... }</code> gives each run a value of its own, made and given back outside what is timed and counted: for a block that changes what it works on.</p>
+</details></li>
+<li><strong>Modes.</strong> Each <code>measure</code> gives the mean and median time of a run and its percentiles, and <code>measureFor</code> the throughput (<code>perSecond</code>). The time of a cold start is <code>measure(runs = 1, warmup = 0)</code> in new processes, <code>dovy bench --forks 10</code>.</li>
+<li><strong><code>@Param("size", [...])</code></strong> gives a parameter of the block its values, of the type <code>Int</code>, <code>Float</code>, <code>String</code>, <code>Bool</code> or <code>Duration</code>.<details class="more"><summary>Read more</summary>
+<p>The benchmark runs once for each value, and with several parameters for each combination, as <code>sorting[size=100]</code>. A filter picks one run by that name, or all of them by the benchmark's. Several <code>measure</code> blocks in one benchmark are compared in one table.</p>
+</details></li>
+<li><strong>Forks.</strong> <code>dovy bench --forks N</code>, or <code>[bench] forks = N</code> in <code>dovy.toml</code>, runs each benchmark in N new processes, one after the other, and joins their rows: the median of the medians, the mean of the means, the largest p99. Without it one process runs every benchmark.</li>
+<li>Each result reports time per operation with its spread, and per operation: bytes and objects allocated, and peak live bytes. Lock waits, their time and the cycle collector's are totals of the row, shown when there are some.</li>
+<li><code>dovy bench --save NAME</code> saves the results in <code>target/bench/NAME.tsv</code>. <code>--compare NAME</code> shows what changed since, with the 95% confidence interval of the mean's change.</li>
+<li><strong>A branch as the baseline.</strong> When no results are saved as <code>NAME</code>, <code>--compare NAME</code> takes it as a branch or a commit: its benchmarks are built and run in a Git working tree under <code>target/bench/</code>, removed after, and then those of the working files.</li>
+<li><strong><code>--check</code></strong> fails when a median rose by more than <code>--regress</code> percent, or <code>[bench] regress</code> of <code>dovy.toml</code>, or 5, and the interval is above zero; and when a run allocates more, which is exact. Without <code>--compare</code> it checks against the results saved as <code>baseline</code>.</li>
 </ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="conf">[bench]
+regress = "5%"       # what `dovy bench --check` lets a median rise by
+forks = 3            # each benchmark in three new processes</code></pre></div>
 </details>
 <h3 id="performance-assertions-in-tests">Performance assertions in tests</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.observe.perf.{measure, measureFibers, assertNoAllocation, memoryDelta}
@@ -661,8 +673,11 @@ test "no lock waits under load" {
 <ul>
 <li><code>measure</code> returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; <code>measureFibers(n)</code> runs the block from that many fibers at once.</li>
 <li><code>assertNoAllocation</code>, <code>assertMaxAllocations(n)</code>, <code>memoryDelta</code> and <code>@NoAlloc</code> (<a href="23-targets-and-execution.html">23.8</a>) check allocation; <code>assertFasterThan(other, m, by = 10.0)</code> compares two measurements of one run rather than a time with a fixed figure, which holds across machines; saved results are compared by <code>dovy bench --check</code>.</li>
-<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.</li>
+<li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran:</li>
 </ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">FAIL test "the hot path does not allocate" (src/main_test.dovy, 4 ms)
+  failure: expected none, but the block allocated 10 heap blocks (3856 bytes)
+    squares (src/main.dovy:12): 10 (3856 bytes)</code></pre></div>
 </details>
 <h3 id="profiling-in-tests">Profiling in tests</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Profile(cpu = true, memory = true)
@@ -670,20 +685,24 @@ test "checkout under load" { load(1000) { app.checkout(cart) } }
 
 test "parsing time goes to the lexer, not to allocation" {
     let rec = profile(cpu = true) { repeat(500) { Json.parse(text) } }
-    assert(rec.share("json.Lexer") &gt; 50.pct)
-    assert(rec.share("memory.alloc") &lt; 10.pct)
+    assert(rec.share("Lexer") &gt; 50.0)        // percent of the samples
+    assert(rec.hottest(3).any({ f -&gt; f.name.startsWith("Lexer.next") }))
 }</code></pre></div>
 <p><code>@Profile</code> records where the time goes during a test, and adds the picture to the report.</p>
 <details class="deep"><summary>Read more</summary>
 <ul>
-<li><code>@Profile</code> records a test with the profilers of <a href="20-debugging.html#209-profiling">20.9</a>; the recording and its flame graph are written to <code>target/test/profiles/&lt;test&gt;.dovyrec</code> and <code>.html</code>, and the test report links them.</li>
-<li><code>profile { }</code> records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.</li>
-<li><code>dovy test --profile</code> records every test, and a failing test's report always links the profile of the run that failed.</li>
+<li><code>@Profile</code> records a test or a benchmark with the profilers of <a href="20-debugging.html#209-profiling">20.9</a>: the processor's time, or what its arguments <code>cpu</code>, <code>memory</code> and <code>locks</code> name.<details class="more"><summary>Read more</summary>
+<p>Each kind is a file, <code>target/test/profiles/&lt;test&gt;.dovyrec</code>, <code>&lt;test&gt;-memory.dovyrec</code> and <code>&lt;test&gt;-locks.dovyrec</code>, with a page for a browser (<code>.html</code>) that <code>dovy-monitor</code> draws, and the report names them.</p>
+</details></li>
+<li><code>profile(cpu = true, memory = false, locks = false) { }</code> records a block and returns a <code>Recording</code>, whose <code>share(name)</code>, <code>hottest(n)</code>, <code>allocations(n)</code> and <code>waits(n)</code> a test can assert on, and which <code>save(path)</code> writes.</li>
+<li><code>dovy test --cpu-profile</code> and <code>dovy bench --cpu-profile</code> record the processor's time of every test without a <code>@Profile</code> of its own, and a failing test's report names its profile. (<code>--profile</code> chooses the configuration profile, <a href="24-conveniences.html#244-dependency-injection">24.4</a>.)</li>
+<li>A recording is of the whole program, so a recorded test runs alone, as a <code>@Serial</code> one does. A <code>profile { }</code> inside one counts only its own block. Tests under <code>--race</code> and <code>--schedule</code> are not recorded.</li>
+<li>A program that cannot be profiled says so: <code>profile { }</code> fails, and a test of <code>@Profile</code> runs without a recording.</li>
 </ul>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> in progress, roadmap step 7.3, item 11.</p>
-<p>Done, in both compilers: <code>bench</code> blocks, compiled like tests and left out by <code>dovy test</code>; <code>dovy bench [filter] [--dev] [--no-run]</code>, which finds them in source files, <code>*_test.dovy</code> files and every file under <code>tests/</code> and <code>benches/</code>, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per <code>measure</code> (runs, median, mean and spread, p99, allocations and bytes per run).</p>
+<p><strong>Status:</strong> done in both compilers (roadmap step 7.3, item 11) except for what "Not yet" lists.</p>
+<p>In detail: <code>bench</code> blocks, compiled like tests and left out by <code>dovy test</code>; <code>dovy bench [filter] [--dev] [--no-run]</code>, which finds them in source files, <code>*_test.dovy</code> files and every file under <code>tests/</code> and <code>benches/</code>, builds them in release mode, runs them one after the other and prints a table per benchmark with a row per <code>measure</code> (runs, median, mean and spread, p99, allocations and bytes per run).</p>
 <p><code>measure</code>, <code>consume</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code> and <code>costOf</code> are the <code>perf</code> package's (<code>import dovy.observe.perf.{measure, ...}</code>), read from the runtime's counters with the cost of reading them taken off, so counts are exact in every build.</p>
 <p><code>measure(label, runs, warmup)</code> gives a <code>Measurement</code> with <code>median</code>, <code>mean</code>, <code>spread</code>, <code>min</code>, <code>max</code>, <code>p90</code>, <code>p99</code>, <code>percentile(p)</code>, <code>allocationsPerRun</code>, <code>allocatedBytesPerRun</code>, <code>lockWaits</code>, <code>lockWaitTime</code>, <code>cycleTime</code> and <code>summary()</code>.</p>
 <ul>
@@ -691,8 +710,9 @@ test "parsing time goes to the lexer, not to allocation" {
 <li><code>measureFibers(n)</code> runs from n fibers at once, whose own costs are taken off (a function of its own, since what several fibers run must be shareable);</li>
 <li><code>assertWithin(limit, m)</code> and <code>assertFasterThan(other, m, by)</code> check times in release builds only.</li>
 </ul>
-<p><code>dovy bench --save NAME</code> writes <code>target/bench/NAME.tsv</code>, <code>--compare NAME</code> shows what changed, and <code>--check</code> fails when a median rose by more than <code>--regress</code> percent (5) with means further apart than twice their standard error, or when a run allocates more.</p>
-<p>Not yet: <code>@Param</code>, forks, <code>setup</code> and <code>cleanup</code>, peak live bytes per run, a branch as the baseline, <code>[bench] regress</code> in <code>dovy.toml</code>, a test against a saved baseline, the allocation sites of a failing assertion, and profiling in tests.</p>
+<p>The interval of a mean is twice its standard error, and with forks at least what the distance between the processes gives (Student's t).</p>
+<p><code>@Param</code>, <code>--forks</code>, <code>[bench]</code>, a branch as the baseline, <code>@Profile</code>, <code>--cpu-profile</code> and <code>profile { }</code> are tested by <code>benchmarks_take_parameters_and_tests_are_profiled</code> (<code>selfhost_test.rs</code>), and the pages by <code>monitor.rs</code>.</p>
+<p>Not yet: peak live bytes per run, the hottest functions of a failing time limit, <code>@Release</code>, and profiles in the interpreter and on WebAssembly, where the program answers that it has no profiler.</p>
 <p>The compiler's own benchmark gates (<code>dovy bench-gate</code>, <a href="27-performance.html#279-benchmark-gates">27.9</a>) are separate.</p>
 </details>
 <aside class="licence" aria-label="Licence">

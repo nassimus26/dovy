@@ -38,6 +38,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
 | `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
+| `diagnostics` | `serve` and `bind`: lets `dovy monitor --remote` and `dovy profile --remote` read the program from another machine, with a token or certificates; [20.6](20-debugging.md#206-runtime-inspection) |
 | `perf` | What a block costs, for tests and benchmarks: `measure`, `measureEach`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`, `profile`, and the checks `allocatesNothing` and `allocatesAtMost` of `assertThat { }`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
@@ -95,7 +96,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 |---|---|---|
 | `format` | `json`, `yaml`, `toml`, `xml`, `csv`, `avro` (and `avro.registry`), `proto`, `parquet` | `format.json`, `format.yaml`, ... |
 | `interop` | `golang`, `python` (and its packages, `python.numpy` to `python.opencv`), `rustbridge`, `cppbridge`, `javalib` | `interop.go`, `interop.python`, `interop.python.numpy`, `interop.rust`, `interop.cpp`, `interop.java` |
-| `observe` | `log`, `metrics` (and `metrics.push`), `trace`, `otel`, `perf` | `observe.log`, `observe.metrics`, ... |
+| `observe` | `log`, `metrics` (and `metrics.push`), `trace`, `otel`, `perf`, `diagnostics` | `observe.log`, `observe.metrics`, ... |
 | `ai` | `ml` (and `ml.cluster`, `ml.device`), `learn`, `tensor`, `gpu` (and `gpu.tensor`) | `ai.ml`, `ai.learn`, `ai.tensor`, `ai.gpu`, ... |
 | `media` | `image`, `audio`, `video` | `media.image`, `media.audio`, `media.video` |
 

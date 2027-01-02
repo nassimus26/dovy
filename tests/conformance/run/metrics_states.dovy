@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A state set says which of a few states something is in (chapter 20.10).
+
+import metrics
+
+fun main() {
+    let r = metrics.Registry()
+    let states = ["idle", "running", "done"]
+    r.stateSet("job_state", states, "idle", labels = [("job", "a")], help = "What the job does.")
+    r.stateSet("job_state", states, "done", labels = [("job", "b")])
+    r.stateSet("job_state", states, "running", labels = [("job", "a")], help = "What the job does.")
+    print(r.render())
+    print(r.renderOpenMetrics())
+    print("${r.renderProtobuf().count > 100}")
+}

@@ -789,7 +789,7 @@ test "checkout under load" { load(1000) }
 - `profile(memory = true, locks = true) { ... }` also records `rec.allocations()` and `rec.waits()`; `rec.save("parse.dovyrec")` keeps the recording for `dovy profile show`.
 - `@Profile` writes `target/test/profiles/checkout_under_load.dovyrec`, and a page for a browser beside it. The report names both.
 - `dovy test --cpu-profile` and `dovy bench --cpu-profile` do it for every test and benchmark.
-- Recorded tests run one at a time. Windows programs cannot be recorded this way yet.
+- Recorded tests run one at a time.
 
 ## Habits that keep a suite fast and trustworthy
 

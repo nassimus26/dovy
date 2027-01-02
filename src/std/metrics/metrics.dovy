@@ -348,8 +348,9 @@ fun inOrder(buckets: Map<Int, Int>): List<(Int, Int)> {
 }
 
 // The kind of a metric. An `Info` is a gauge that is always 1 and says
-// something by its labels, such as a version.
-pub enum MetricKind { Counter, Gauge, Histogram, Summary, Native, Info }
+// something by its labels, such as a version; a `State` is one state of a
+// `stateSet`, 1 when it holds and else 0.
+pub enum MetricKind { Counter, Gauge, Histogram, Summary, Native, Info, State }
 
 // One metric at one moment: a counter's `count` (its `value` when that
 // has a fraction), a gauge's `value`, a histogram's `count`, sum
@@ -378,6 +379,9 @@ pub shared class Registry() {
     var histograms: Map<String, Histogram> = Map()
     var summaries: Map<String, Summary> = Map()
     var natives: Map<String, NativeHistogram> = Map()
+    // The help, the labels, the states and the one that holds of each
+    // `stateSet`.
+    var stateSets: Map<String, (String, List<(String, String)>, List<String>, String)> = Map()
     // The help and labels of each `info`.
     var infos: Map<String, (String, List<(String, String)>)> = Map()
     // The names in the order they were first registered, with their kind.
@@ -472,6 +476,18 @@ pub shared class Registry() {
         infos[key] = (help, labels)
     }
 
+    // Says which of `states` something is in: each is a sample labelled with
+    // the metric's name, 1 for `current` and 0 for the others.
+    pub fun stateSet(name: String, states: List<String>, current: String, labels: List<(String, String)> = [], help: String = "") {
+        require(states.contains(current), "`$current` is no state of the metric `$name`")
+        let key = keyOf(name, labels)
+        if not stateSets.containsKey(key) {
+            claim(name, "state set")
+            order.add((key, "state set"))
+        }
+        stateSets[key] = (help, labels, states, current)
+    }
+
     // Fails when `name` is already a metric of another kind.
     fun claim(name: String, kind: String) {
         for (key, k) in order {
@@ -525,6 +541,14 @@ pub shared class Registry() {
                     let (help, labels) = infos.get(key) ?? continue
                     out.add(MetricSnapshot(MetricKind.Info, nameOf(key), help, labels, value = 1.0))
                 }
+                "state set" -> {
+                    let (help, labels, states, current) = stateSets.get(key) ?? continue
+                    for state in states {
+                        var all = labels
+                        all.add((nameOf(key), state))
+                        out.add(MetricSnapshot(MetricKind.State, nameOf(key), help, all, value = if state == current { 1.0 } else { 0.0 }))
+                    }
+                }
                 _ -> {
                     let h = histograms.get(key) ?? continue
                     out.add(
@@ -557,6 +581,7 @@ pub shared class Registry() {
         summaries = Map()
         natives = Map()
         infos = Map()
+        stateSets = Map()
         order = []
         withRuntime = false
     }
@@ -622,6 +647,12 @@ pub fun nativeHistogram(name: String, help: String = "", labels: List<(String, S
 
 pub fun info(name: String, labels: List<(String, String)>, help: String = "") {
     registry.info(name, labels, help)
+}
+
+// Says which of `states` something is in, in the program's registry:
+// `metrics.stateSet("job_state", ["idle", "running"], "running")`.
+pub fun stateSet(name: String, states: List<String>, current: String, labels: List<(String, String)> = [], help: String = "") {
+    registry.stateSet(name, states, current, labels, help)
 }
 
 // Runs `body` and records how long it took, in seconds, in the histogram
