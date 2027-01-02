@@ -605,6 +605,11 @@ pub class Device(pub backend: Backend, driver: Cuda?) {
         return Err(GpuError("no GPU here has the identifier $id"))
     }
 
+    /// `devices` joined by their vendor's library of collective operations, NCCL
+    /// or RCCL, each GPU once; `Err` where it is not installed, or where the
+    /// devices are not GPUs of one of the two vendors.
+    pub static fun joined(devices: List<Device>): Result<DeviceGroup, GpuError> = DeviceGroup.open(devices)
+
     /// Whether `other` is this device, or its `queued` view: one queue and one
     /// memory. Two devices opened on one GPU are two.
     pub fun same(other: Device): Bool = work === other.work
@@ -1664,6 +1669,9 @@ type CuUuidFn = @Convention(C) (Ptr<u8>, c.Int) -> c.Int
 type CuCountFn = @Convention(C) (Ptr<u8>) -> c.Int
 type CuPeerFn = @Convention(C) (u64, Ptr<Unit>?, u64, Ptr<Unit>?, c.Size) -> c.Int
 type HipPeerFn = @Convention(C) (u64, u64, c.Size) -> c.Int
+type CuPrimaryFn = @Convention(C) (Ptr<u8>, c.Int) -> c.Int
+type CuStreamFn = @Convention(C) (Ptr<u8>, u32) -> c.Int
+type CuStreamWaitFn = @Convention(C) (Ptr<Unit>?) -> c.Int
 
 // The slot of the table after the functions: 1 for HIP, 0 for CUDA. Then the
 // functions a driver may be without, null where it is: how many GPUs there
@@ -1672,6 +1680,12 @@ const HIP_SLOT: Int = 16
 const COUNT_SLOT: Int = 17
 const UUID_SLOT: Int = 18
 const PEER_SLOT: Int = 19
+// A GPU's primary context, which CUDA's own libraries (NCCL, cuBLAS) use as
+// well, and a stream of its own with the wait for it.
+const PRIMARY_SLOT: Int = 20
+const STREAM_SLOT: Int = 21
+const STREAM_WAIT_SLOT: Int = 22
+const SLOTS: Int = 23
 
 // The driver's functions, CUDA's or HIP's, the driver initialized.
 // `DOVY_CUDA_LIBRARY` and `DOVY_HIP_LIBRARY` name another library, as a
@@ -1680,7 +1694,11 @@ fun driverTable(hip: Bool): Result<Ptr<u8>, GpuError> {
     let named = os.env(if hip then "DOVY_HIP_LIBRARY" else "DOVY_CUDA_LIBRARY") ?? ""
     let files = if named != "" then [named] else if hip then ["libamdhip64.so.6", "libamdhip64.so"] else ["libcuda.so.1", "libcuda.so"]
     let names = if hip then hipNames else cuNames
-    let more = if hip then ["hipGetDeviceCount", "hipDeviceGetUuid", "hipMemcpyDtoD"] else ["cuDeviceGetCount", "cuDeviceGetUuid", "cuMemcpyPeer"]
+    let more = if hip then [
+        "hipGetDeviceCount", "hipDeviceGetUuid", "hipMemcpyDtoD", "hipDevicePrimaryCtxRetain", "hipStreamCreateWithFlags", "hipStreamSynchronize",
+    ] else [
+        "cuDeviceGetCount", "cuDeviceGetUuid", "cuMemcpyPeer", "cuDevicePrimaryCtxRetain", "cuStreamCreate", "cuStreamSynchronize",
+    ]
     unsafe {
         var lib: Ptr<Unit>? = null
         for file in files {
@@ -1693,7 +1711,7 @@ fun driverTable(hip: Bool): Result<Ptr<u8>, GpuError> {
         if lib == null {
             return Err(GpuError(if hip then "no ROCm: libamdhip64 is not installed" else "no CUDA driver: libcuda is not installed"))
         }
-        let table = malloc(u64(8 * (PEER_SLOT + 1))) ?? fail("out of memory")
+        let table = malloc(u64(8 * SLOTS)) ?? fail("out of memory")
         for i in 0..<names.count {
             let f = dlsym(lib, cString(names[i]))
             if f == null {
@@ -1806,7 +1824,7 @@ internal fun hexGroups(bytes: List<Int>): String {
 
 /// The CUDA driver, or HIP for ROCm, whose module API has the same
 /// shapes: a context on one GPU, and the modules loaded.
-class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int, pub minor: Int) {
+class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int, pub minor: Int, internal index: Int) {
     var modules: Map<String, Ptr<Unit>?> = [:]
     var functions: Map<String, Ptr<Unit>?> = [:]
 
@@ -1816,7 +1834,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
     internal static fun openHip(index: Int): Result<Cuda, GpuError> {
         let table = driverTable(true)?
         let (device, name) = handleOf(table, index)?
-        return Ok(Cuda(table, contextOn(table, device)?, name, 0, 0))
+        return Ok(Cuda(table, contextOn(table, device)?, name, 0, 0, index))
     }
 
     /// GPU `index` of CUDA.
@@ -1826,7 +1844,7 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         // The compute capability: attributes 75 and 76.
         let major = attributeOf(table, device, 75)?
         let minor = attributeOf(table, device, 76)?
-        return Ok(Cuda(table, contextOn(table, device)?, name, major, minor))
+        return Ok(Cuda(table, contextOn(table, device)?, name, major, minor, index))
     }
 
     // Copies `bytes` from `start` in the memory of `other`, a GPU of the same
@@ -1862,6 +1880,31 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
         unsafe {
             let sync = table.cast<CuSyncFn>().offset(5).read()
             return check(table, sync(), "cuCtxSynchronize")
+        }
+    }
+
+    // A stream beside the one launches are queued on, for a library that
+    // is given one.
+    internal fun newStream(): Result<Ptr<Unit>?, GpuError> {
+        current()?
+        unsafe {
+            if table.cast<Ptr<Unit>?>().offset(STREAM_SLOT).read() == null or table.cast<Ptr<Unit>?>().offset(STREAM_WAIT_SLOT).read() == null {
+                return Err(GpuError("the driver of $name has no streams"))
+            }
+            let cell = malloc(u64(8)) ?? fail("out of memory")
+            let create = table.cast<CuStreamFn>().offset(STREAM_SLOT).read()
+            let told = said(table, create(cell, u32(0)), "cuStreamCreate")
+            let stream = cell.cast<Ptr<Unit>?>().read()
+            free(cell)
+            return if told == "" { Ok(stream) } else { Err(GpuError(told)) }
+        }
+    }
+
+    internal fun waitStream(stream: Ptr<Unit>?): Result<Unit, GpuError> {
+        current()?
+        unsafe {
+            let wait = table.cast<CuStreamWaitFn>().offset(STREAM_WAIT_SLOT).read()
+            return check(table, wait(stream), "cuStreamSynchronize")
         }
     }
 
@@ -2068,9 +2111,18 @@ class Cuda(table: Ptr<u8>, context: Ptr<Unit>?, pub name: String, pub major: Int
     }
 }
 
+// The context a device works in: the GPU's primary one, in which CUDA's own
+// libraries work too, or one of its own where the driver has none.
 fun contextOn(table: Ptr<u8>, device: c.Int): Result<Ptr<Unit>?, GpuError> {
     unsafe {
         let cell = malloc(u64(8)) ?? fail("out of memory")
+        if table.cast<Ptr<Unit>?>().offset(PRIMARY_SLOT).read() != null {
+            let retain = table.cast<CuPrimaryFn>().offset(PRIMARY_SLOT).read()
+            let told = said(table, retain(cell, device), "cuDevicePrimaryCtxRetain")
+            let context = cell.cast<Ptr<Unit>?>().read()
+            free(cell)
+            return if told == "" { Ok(context) } else { Err(GpuError(told)) }
+        }
         let create = table.cast<CuCtxCreateFn>().offset(3).read()
         let told = said(table, create(cell, u32(0), device), "cuCtxCreate")
         let context = cell.cast<Ptr<Unit>?>().read()

@@ -1079,12 +1079,16 @@ fn on_cuda_with(
     assert!(o.status.success(), "the stand-in CUDA does not build:\n{}", text(&o.stderr));
     // The library of products is the stand-in too, or nothing.
     let library = if blas { dir.join("libcuda.so.1") } else { dir.join("none.so") };
+    let collective = set.iter().any(|(k, _)| *k == "DOVY_STANDIN_SUMS");
     let run = Command::new(exe)
         .env("DOVY_TEST_DEVICE", device)
         .env("DOVY_CUDA_LIBRARY", dir.join("libcuda.so.1"))
         .env("DOVY_HIP_LIBRARY", dir.join("libcuda.so.1"))
         .env("DOVY_CUBLAS_LIBRARY", &library)
         .env("DOVY_ROCBLAS_LIBRARY", &library)
+        // So is the one of sums over several GPUs, when `set` asks for it.
+        .env("DOVY_NCCL_LIBRARY", dir.join(if collective { "libcuda.so.1" } else { "none.so" }))
+        .env("DOVY_RCCL_LIBRARY", dir.join(if collective { "libcuda.so.1" } else { "none.so" }))
         .env("DOVY_CUDA_LOG", "1")
         .envs(set.iter().copied())
         .output()
@@ -1427,7 +1431,11 @@ fn replicas_on_several_devices_train_as_one() {
     for (device, there) in
         [("cuda", has(format!("{}.ptx", kernels[0]))), ("rocm", has(format!("{}.gfx90a.hsaco", kernels[0])))]
     {
-        for set in [&[("DOVY_STANDIN_GPUS", "2")][..], &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_NO_PEER", "1")]] {
+        for set in [
+            &[("DOVY_STANDIN_GPUS", "2")][..],
+            &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_NO_PEER", "1")],
+            &[("DOVY_STANDIN_GPUS", "3"), ("DOVY_STANDIN_SUMS", "1")],
+        ] {
             if !there {
                 skip(if device == "cuda" { "ptx" } else { "amdgpu" }, "no LLVM target for the stand-in");
                 continue;
@@ -1435,7 +1443,12 @@ fn replicas_on_several_devices_train_as_one() {
             let Some((got, log)) = on_cuda_with(dir.path(), &exe, &emit, &kernels, device, false, set) else { return };
             assert_eq!(got, want, "on {device} with {set:?}");
             assert!(!log.contains("with memory of GPU"), "{device}, {set:?}:\n{log}");
-            assert_eq!(log.contains("bytes from GPU 1 to GPU 0"), set.len() == 1, "{device}, {set:?}:\n{log}");
+            // Three GPUs joined by NCCL or RCCL: the program copies no gradients itself. The ones
+            // of fewer replicas than GPUs, and the copies the program asks for, go as they did.
+            let sums = set.iter().any(|(k, _)| *k == "DOVY_STANDIN_SUMS");
+            assert_eq!(log.contains("over 3 GPUs"), sums, "{device}, {set:?}:\n{log}");
+            let apart = set.iter().any(|(k, _)| *k == "DOVY_STANDIN_NO_PEER");
+            assert_eq!(log.contains("bytes from GPU 1 to GPU 0"), !apart && !sums, "{device}, {set:?}:\n{log}");
         }
     }
 }

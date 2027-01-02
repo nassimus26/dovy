@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sums across the GPUs of a machine through the vendors' own libraries
+// (chapters 27.7 and 27.8): NCCL for NVIDIA's GPUs and RCCL for AMD's, which
+// has NCCL's functions. They know how the GPUs are joined (NVLink, xGMI, the
+// bus) and send over all the links at once. One is loaded when it is asked
+// for, from where the system finds it or from `DOVY_NCCL_LIBRARY` or
+// `DOVY_RCCL_LIBRARY`. A program that finds none adds up with its own copies.
+//
+// One thread calls for every GPU, so the calls of a sum are between
+// `ncclGroupStart` and `ncclGroupEnd`, as the library asks.
+
+import os
+
+type CommInitAllFn = @Convention(C) (Ptr<u8>, c.Int, Ptr<u8>) -> c.Int
+type CommGroupFn = @Convention(C) () -> c.Int
+type CommSumFn = @Convention(C) (Ptr<u8>, Ptr<u8>, c.Size, c.Int, c.Int, Ptr<Unit>?, Ptr<Unit>?) -> c.Int
+type CommFreeFn = @Convention(C) (Ptr<Unit>?) -> c.Int
+type CommTextFn = @Convention(C) (c.Int) -> Ptr<u8>?
+
+const commNames: List<String> = ["ncclCommInitAll", "ncclGroupStart", "ncclGroupEnd", "ncclAllReduce", "ncclCommDestroy", "ncclGetErrorString"]
+
+// `ncclFloat32` and `ncclSum` of nccl.h.
+const COMM_F32: Int = 7
+const COMM_SUM: Int = 0
+
+/// GPUs of one vendor joined by its library of collective operations: NCCL or
+/// RCCL. `Device.joined` makes one.
+pub class DeviceGroup(
+    /// The library: `NCCL` or `RCCL`.
+    pub name: String,
+    /// The devices, in the order of a sum's slices.
+    pub devices: List<Device>,
+    table: Ptr<u8>,
+    comms: List<Ptr<Unit>?>,
+    streams: List<Ptr<Unit>?>,
+) {
+    /// Each of `slices`, one on each device and as long as each other, becomes
+    /// the sum of them all. It waits for what is queued on the devices, and
+    /// for the sums.
+    pub fun sum(slices: List<GpuSlice<f32>>): Result<Unit, GpuError> {
+        if slices.count != devices.count {
+            return Err(GpuError("$name: ${slices.count} slices for ${devices.count} devices"))
+        }
+        let n = slices[0].count
+        for s in slices {
+            if s.count != n {
+                return Err(GpuError("$name: slices of $n and of ${s.count} elements"))
+            }
+        }
+        if n == 0 {
+            return Ok(Unit)
+        }
+        for d in devices {
+            d.settle()?
+        }
+        unsafe {
+            let all = table.cast<CommSumFn>().offset(3).read()
+            let begin = table.cast<CommGroupFn>().offset(1).read()
+            let end = table.cast<CommGroupFn>().offset(2).read()
+            told(begin(), "start of a sum")?
+            var status: c.Int = 0
+            for (i, s) in slices.indexed() {
+                if status == 0 {
+                    devices[i].driverOf().current()?
+                    let at = pointerAt<u8>(s.ptr.address)
+                    status = all(at, at, u64(n), i32(COMM_F32), i32(COMM_SUM), comms[i], streams[i])
+                }
+            }
+            // The group is ended whatever was said, or the next call would be in it.
+            let ended = end()
+            told(status, "sum of $n elements")?
+            told(ended, "sum of $n elements")?
+        }
+        for (i, d) in devices.indexed() {
+            d.driverOf().waitStream(streams[i])?
+        }
+        return Ok(Unit)
+    }
+
+    fun told(status: c.Int, what: String): Result<Unit, GpuError> =
+        if status == 0 { Ok(Unit) } else { Err(GpuError("$name: $what failed: ${commText(table, status)}")) }
+
+    /// Gives the library's memory on the devices back. The group is not used
+    /// after it.
+    pub fun close() {
+        unsafe {
+            let release = table.cast<CommFreeFn>().offset(4).read()
+            let begin = table.cast<CommGroupFn>().offset(1).read()
+            let end = table.cast<CommGroupFn>().offset(2).read()
+            _ = begin()
+            for (i, d) in devices.indexed() {
+                _ = d.driverOf().current()
+                _ = release(comms[i])
+            }
+            _ = end()
+        }
+    }
+
+    internal static fun open(devices: List<Device>): Result<DeviceGroup, GpuError> {
+        if devices.count < 2 {
+            return Err(GpuError("one device has nothing to be joined with"))
+        }
+        let backend = devices[0].backend
+        if devices.any({ it.backend != backend or not it.onDriver }) {
+            return Err(GpuError("only GPUs of CUDA, or only GPUs of ROCm, are joined"))
+        }
+        let places = devices.map { it.driverOf().index }
+        if places.toSet().count != places.count {
+            return Err(GpuError("two of the devices are one GPU"))
+        }
+        let rocm = backend == Backend.Rocm
+        let called = if rocm then "RCCL" else "NCCL"
+        let table = commTable(rocm, called)?
+        for d in devices {
+            d.settle()?
+        }
+        unsafe {
+            let cell = malloc(u64(8 * devices.count)) ?? fail("out of memory")
+            let list = malloc(u64(4 * devices.count)) ?? fail("out of memory")
+            for (i, place) in places.indexed() {
+                list.cast<c.Int>().offset(i).write(i32(place))
+                cell.cast<Ptr<Unit>?>().offset(i).write(null)
+            }
+            let join = table.cast<CommInitAllFn>().offset(0).read()
+            let status = join(cell, i32(devices.count), list)
+            let comms = List.generate(devices.count) { i -> cell.cast<Ptr<Unit>?>().offset(i).read() }
+            free(cell)
+            free(list)
+            if status != 0 {
+                return Err(GpuError("$called does not start: ${commText(table, status)}"))
+            }
+            var streams: List<Ptr<Unit>?> = []
+            for d in devices {
+                streams.add(d.driverOf().newStream()?)
+            }
+            return Ok(DeviceGroup(called, devices, table, comms, streams))
+        }
+    }
+}
+
+fun commText(table: Ptr<u8>, status: c.Int): String {
+    unsafe {
+        let textOf = table.cast<CommTextFn>().offset(5).read()
+        let text = textOf(status)
+        return if text == null { "status $status" } else { String.fromC(text) }
+    }
+}
+
+// The library's functions, in the order of `commNames`.
+fun commTable(rocm: Bool, called: String): Result<Ptr<u8>, GpuError> {
+    let named = os.env(if rocm then "DOVY_RCCL_LIBRARY" else "DOVY_NCCL_LIBRARY") ?? ""
+    let files = if named != "" { [named] } else if rocm { ["librccl.so.1", "librccl.so"] } else { ["libnccl.so.2", "libnccl.so"] }
+    unsafe {
+        var lib: Ptr<Unit>? = null
+        for name in files {
+            if lib == null {
+                let path = cString(name)
+                lib = dlopen(path, 2)
+                free(path)
+            }
+        }
+        if lib == null {
+            return Err(GpuError("$called is not installed"))
+        }
+        let table = malloc(u64(8 * commNames.count)) ?? fail("out of memory")
+        for (i, name) in commNames.indexed() {
+            let symbol = cString(name)
+            let f = dlsym(lib, symbol)
+            free(symbol)
+            if f == null {
+                free(table)
+                return Err(GpuError("$called has no $name"))
+            }
+            table.cast<Ptr<Unit>?>().offset(i).write(f)
+        }
+        return Ok(table)
+    }
+}
