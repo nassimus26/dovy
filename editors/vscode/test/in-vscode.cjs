@@ -4,7 +4,8 @@
 // Runs inside VS Code (see run-in-vscode.mjs): the extension activates on
 // the project, `dovy lsp` reports errors, hovers, and the Show Generated
 // Code command opens what `@Data` produced, and the Test Explorer runs a
-// project's tests, and Run with Profiling records programs and shows them.
+// project's tests, Run with Profiling records programs and shows them, and the
+// debugger records the program it runs.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -175,6 +176,19 @@ async function run() {
   // A double click goes into the source.
   assert.ok(await shown.open({ ...row, enter: true }));
   await until("the keyboard in the source", () => vscode.window.activeTextEditor?.document.uri.fsPath === hot.fsPath);
+  // The lines that were measured say so at their ends, until they are hidden.
+  const times = await until("the times of the lines", () => ext.exports.lineTimes());
+  assert.ok(times.lines > 0 && times.changed.length === 0, JSON.stringify(times));
+  const everywhere = new vscode.Range(0, 0, 100, 0);
+  const shares = async (uri) => {
+    const hints = await vscode.commands.executeCommand("vscode.executeInlayHintProvider", uri, everywhere);
+    return hints.filter((h) => /^\d+\.\d% · /.test(String(h.label))).map((h) => h.position.line);
+  };
+  await until("a share at the end of the loop's line", async () => (await shares(hot)).includes(3));
+  await vscode.commands.executeCommand("dovy.toggleLineTimes");
+  await until("the times to go", async () => (await shares(hot)).length === 0);
+  await vscode.commands.executeCommand("dovy.toggleLineTimes");
+  await until("the times to come back", async () => (await shares(hot)).includes(3));
   step("profiling");
   const endless = vscode.Uri.file(path.join(root, "endless", "src", "main.dovy"));
   const recorded = ext.exports.profileFile(endless, "wall");
@@ -185,7 +199,40 @@ async function run() {
   await vscode.commands.executeCommand("dovy.stopProfiling");
   const stopped = await recorded;
   assert.ok(stopped && fs.existsSync(stopped), "what was recorded until the stop is kept");
-  step("stop profiling; all passed");
+  step("stop profiling");
+  // The debug toolbar's recording of a program that runs under the debugger.
+  const busy = vscode.Uri.file(path.join(root, "busy", "src", "main.dovy"));
+  const { debugProfiling } = ext.exports;
+  let over = false;
+  const ends = vscode.debug.onDidTerminateDebugSession(() => (over = true));
+  // Not awaited: where there is no lldb it waits for its message to be answered.
+  void vscode.commands.executeCommand("dovy.debugFile", busy);
+  await until("the debugger", () => debugProfiling.state() === "idle" || over, 120000).catch(() => undefined);
+  if (debugProfiling.state() === undefined) {
+    ends.dispose();
+    step("no debugger here: recording in it is not tried; all passed");
+    return;
+  }
+  // Refused until the program runs.
+  await until("the recording to begin", () => debugProfiling.start("cpu"), 120000);
+  assert.equal(debugProfiling.state(), "recording");
+  await new Promise((r) => setTimeout(r, 3000));
+  const inDebugger = await debugProfiling.stop();
+  assert.ok(inDebugger, "the debugged program was recorded");
+  assert.equal(path.dirname(inDebugger), path.join(root, "busy", "target", "profile"));
+  const page = await until("its page", () => {
+    const s = ext.exports.shownRecording();
+    return s.file === inDebugger ? s : undefined;
+  });
+  assert.match(page.html, /"name":"hot"/);
+  assert.equal(debugProfiling.state(), "idle");
+  await vscode.window.showTextDocument(busy, { viewColumn: vscode.ViewColumn.Beside });
+  await until("its times in the source", async () => (await shares(busy)).includes(3));
+  await vscode.debug.stopDebugging();
+  await until("the debugger to end", () => over);
+  ends.dispose();
+  assert.equal(debugProfiling.state(), undefined);
+  step("profiling in the debugger; all passed");
 }
 
 module.exports = { run };

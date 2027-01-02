@@ -9,7 +9,7 @@ import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { DovyProfiling } from "./profiling";
+import { DovyProfiling, builtAt } from "./profiling";
 import { KINDS, projectOf, recordArguments, testBuildArguments, testLine } from "./recording";
 import { findTests, TeamCityReader, TestEvent } from "./teamcity";
 
@@ -191,13 +191,14 @@ export class DovyTests implements vscode.Disposable {
           const program = await this.profiling.build(name, root, (release) => testBuildArguments(release, filter));
           if (program === undefined) return undefined;
           const file = this.profiling.fileFor(root, name, kind);
+          const built = builtAt(program);
           const status = await this.record(name, root, recordArguments(kind, file, program), run, token);
           const asked = (request.include ?? []).filter((i) => projectOf(i.uri?.fsPath) === root);
           for (const item of asked) {
             if (status === 0) run.passed(item);
             else if (asked.length === 1 && item.parent) run.failed(item, new vscode.TestMessage("its output says why"));
           }
-          return this.profiling.show(name, file);
+          return this.profiling.show(name, file, { built, bases: [root] });
         });
       }
     } finally {

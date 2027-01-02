@@ -39,6 +39,25 @@ export const KINDS: ProfileKind[] = [
   },
 ];
 
+/**
+ * What the adapter's answer to `initialize` says it can record; undefined
+ * for another message, and for an adapter that cannot (Dovy up to 0.5.8).
+ */
+export function debuggerKinds(message: unknown): string[] | undefined {
+  const m = message as { type?: string; command?: string; body?: { dovyProfileKinds?: unknown } } | undefined;
+  if (m?.type !== "response" || m.command !== "initialize") return undefined;
+  const kinds = m.body?.dovyProfileKinds;
+  return Array.isArray(kinds) && kinds.length > 0 ? kinds.map(String) : undefined;
+}
+
+/**
+ * `kind` as the debugger records it: each sample passes through lldb, so
+ * there are fewer, and a dev build is what is measured.
+ */
+export function kindInDebugger(kind: ProfileKind): ProfileKind {
+  return kind.id === "cpu" ? { ...kind, detail: "Where the program computes, 99 samples a second", options: [] } : kind;
+}
+
 /** Said on Windows before anything is built, and when a recording is opened, with a Dovy that cannot. */
 export const NOT_ON_WINDOWS =
   "On Windows, recording a program and reading a recording need a version of Dovy after 0.5.8.";

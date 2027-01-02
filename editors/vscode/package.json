@@ -74,6 +74,11 @@
           "additionalProperties": { "type": "string" },
           "description": "Environment variables for dovy lsp and dovy dap."
         },
+        "dovy.profiling.lineTimes": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show at the end of each source line its share of the last recording: its time, or the bytes it allocated. A line changed since the program was built shows nothing. They are inlay hints, which `#editor.inlayHints.enabled#` turns off too. It needs a version of Dovy after 0.5.8."
+        },
         "dovy.trace.server": {
           "type": "string",
           "enum": ["off", "messages", "verbose"],
@@ -122,6 +127,25 @@
         "category": "Dovy",
         "icon": "$(debug-stop)",
         "enablement": "dovy.profiling"
+      },
+      {
+        "command": "dovy.startDebugProfiling",
+        "title": "Record the Debugged Program…",
+        "category": "Dovy",
+        "icon": "$(flame)",
+        "enablement": "dovy.debugProfiling == idle"
+      },
+      {
+        "command": "dovy.stopDebugProfiling",
+        "title": "Stop the Recording and Show It",
+        "category": "Dovy",
+        "icon": "$(stop-circle)",
+        "enablement": "dovy.debugProfiling == recording"
+      },
+      {
+        "command": "dovy.toggleLineTimes",
+        "title": "Show or Hide the Times of the Last Recording",
+        "category": "Dovy"
       },
       {
         "command": "dovy.removeUselessTests",
@@ -176,6 +200,18 @@
     "menus": {
       "view/title": [
         { "command": "dovy.inspectorRefresh", "when": "view == dovy.inspector", "group": "navigation" }
+      ],
+      "debug/toolBar": [
+        {
+          "command": "dovy.startDebugProfiling",
+          "when": "debugType == dovy && dovy.debugProfiling =~ /^(idle|starting)$/",
+          "group": "navigation@100"
+        },
+        {
+          "command": "dovy.stopDebugProfiling",
+          "when": "debugType == dovy && dovy.debugProfiling =~ /^(recording|stopping)$/",
+          "group": "navigation@100"
+        }
       ],
       "editor/title/run": [
         {
@@ -250,6 +286,24 @@
                 "default": false
               }
             }
+          },
+          "attach": {
+            "required": ["pid"],
+            "properties": {
+              "pid": {
+                "type": "number",
+                "description": "The process id of a program that runs."
+              },
+              "program": {
+                "type": "string",
+                "description": "Its executable, when lldb does not find it by itself."
+              },
+              "cwd": {
+                "type": "string",
+                "description": "The working directory: a recording goes to target/profile of the project there.",
+                "default": "${workspaceFolder}"
+              }
+            }
           }
         },
         "initialConfigurations": [
@@ -281,6 +335,17 @@
               "request": "launch",
               "name": "Debug Dovy project",
               "program": "^\"\\${workspaceFolder}\"",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          },
+          {
+            "label": "Dovy: Attach to a process",
+            "description": "Debug a program that runs already",
+            "body": {
+              "type": "dovy",
+              "request": "attach",
+              "name": "Attach to a Dovy program",
+              "pid": "^${1:0}",
               "cwd": "^\"\\${workspaceFolder}\""
             }
           }

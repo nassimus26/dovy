@@ -13,8 +13,10 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { DovyDebugProfiling } from "./debugprofile";
 import { DovyInspector } from "./inspector";
 import { InspectNode } from "./inspecttree";
+import { Annotated, DovyLineNotes } from "./linenotes";
 import { DovyPreviews, PreviewImage } from "./previews";
 import { DovyProfiling, ShownRecording } from "./profiling";
 import { KINDS, ProfileKind, projectOf, runDirectory, runTarget } from "./recording";
@@ -41,11 +43,16 @@ export interface DovyApi {
   profileFile(uri: vscode.Uri, kind: ProfileKind["id"]): Promise<string | undefined>;
   /** The recording last shown. */
   shownRecording(): ShownRecording | undefined;
+  /** What the sources show of the last recording. */
+  lineTimes(): Annotated | undefined;
+  /** Records the program being debugged, as the debug toolbar's buttons do. */
+  debugProfiling: Pick<DovyDebugProfiling, "state" | "start" | "stop">;
   /** The dovy in use, its version and the project's `[package] dovy`. */
   toolchain(): Promise<ToolchainState>;
 }
 
 let inspector: DovyInspector | undefined;
+let notes: DovyLineNotes | undefined;
 
 /** The variables of a program the extension runs: the inspector's file too. */
 function runEnv(): Record<string, string> {
@@ -96,7 +103,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     }),
   );
 
-  const profiling = new DovyProfiling(dovyPath, runEnv, context.globalStorageUri, output);
+  const lineNotes = new DovyLineNotes(() => client, output);
+  notes = lineNotes;
+  const profiling = new DovyProfiling(dovyPath, runEnv, context.globalStorageUri, output, lineNotes);
+  const debugProfiling = new DovyDebugProfiling(profiling);
   const profile = async (uri: vscode.Uri | undefined, kind: () => Promise<ProfileKind | undefined>) => {
     const file = currentDovyFile(uri);
     const chosen = file && (await kind());
@@ -107,7 +117,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     return profiling.profileFile(file, chosen);
   };
   context.subscriptions.push(
+    lineNotes,
     profiling,
+    debugProfiling,
     vscode.commands.registerCommand("dovy.profileFile", (uri?: vscode.Uri) => profile(uri, async () => KINDS[0])),
     vscode.commands.registerCommand("dovy.profileFileAs", (uri?: vscode.Uri) =>
       profile(uri, () => profiling.chooseKind()),
@@ -137,6 +149,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     inspectorFile: () => tree.file,
     profileFile: (uri, kind) => profile(uri, async () => KINDS.find((k) => k.id === kind)),
     shownRecording: () => profiling.last(),
+    lineTimes: () => lineNotes.last(),
+    debugProfiling,
     toolchain: () => toolchains.refresh(),
   };
 }
@@ -192,6 +206,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
   client = new LanguageClient("dovy", "Dovy Language Server", serverOptions, clientOptions);
   try {
     await client.start();
+    void notes?.tell();
   } catch (e) {
     client = undefined;
     lastError = `${command} lsp: ${e}`;
@@ -433,7 +448,8 @@ class DovyDebugConfigurationProvider implements vscode.DebugConfigurationProvide
     _folder: vscode.WorkspaceFolder | undefined,
     config: vscode.DebugConfiguration,
   ): vscode.ProviderResult<vscode.DebugConfiguration> {
-    if (typeof config.program === "string" && path.isAbsolute(config.program) && config.program.endsWith(".dovy")) {
+    // `attach` names the executable of the process, if anything.
+    if (config.request === "launch" && typeof config.program === "string" && path.isAbsolute(config.program) && config.program.endsWith(".dovy")) {
       config.program = launched(config.program).program;
     }
     return config;
