@@ -10,7 +10,7 @@
 // Every local lives in the frame in native code, so each variable has one
 // location for the whole function: an offset from the frame pointer.
 
-import mir.{DbgTy, Function, Layout, Loc, OBJECT_HEADER, Program, STRING_LAYOUT, textOf}
+import mir.{DbgTy, Function, Layout, Loc, OBJECT_HEADER, Operand, Place, Program, Rvalue, STRING_LAYOUT, Stmt, textOf}
 
 // What debug information needs from one natively compiled function: the
 // program's function it is, where its code starts in `.text` and how long
@@ -48,6 +48,7 @@ const DWTAG_TYPEDEF: Int = 22
 const DWTAG_POINTER_TYPE: Int = 15
 const DWTAG_STRUCTURE_TYPE: Int = 19
 const DWTAG_MEMBER: Int = 13
+const DWTAG_LEXICAL_BLOCK: Int = 11
 const DWTAG_ENUMERATION_TYPE: Int = 4
 const DWTAG_ENUMERATOR: Int = 40
 const DWTAG_VARIANT_PART: Int = 51
@@ -72,6 +73,7 @@ const DWAT_ENCODING: Int = 62
 const DWAT_EXTERNAL: Int = 63
 const DWAT_FRAME_BASE: Int = 64
 const DWAT_TYPE: Int = 73
+const DWAT_RANGES: Int = 85
 
 const DWFORM_ADDR: Int = 1
 const DWFORM_DATA4: Int = 6
@@ -198,10 +200,157 @@ internal fun nativeDebugSections(program: Program, fns: List<NativeDebug>, textS
     var d = DwarfBuilder(program, arm)
     let (abbrev, info) = d.unit(fns, textSize)
     let line = d.lines(fns)
-    return [abbrev, info, line, ehFrame(ranges, arm)]
+    let blocks = ExtraSection(".debug_ranges", d.ranges, 1, 0, 1)
+    return [abbrev, info, line, blocks, ehFrame(ranges, arm)]
+}
+
+// The file that the code of `func` is in, and the line it starts after: the
+// function's own, but for code that an annotation made, which the debugger
+// shows in the generated file.
+fun codeFile(func: Function): (Int, Int) {
+    // Per file: how many statements, and the first line.
+    var lines: Map<Int, (Int, Int)> = [:]
+    for b in func.blocks {
+        for s in b.stmts {
+            if s.loc.line != 0 {
+                let (n, first) = lines[s.loc.file] ?? (0, s.loc.line)
+                lines[s.loc.file] = (n + 1, if s.loc.line < first then s.loc.line else first)
+            }
+        }
+    }
+    let own = func.loc.file
+    // The one with the most; the function's own among equals, else the last.
+    var file = -1
+    var most = 0
+    var start = 0
+    for (f, (n, first)) in lines {
+        if n > most or (n == most and (f == own or (file != own and f > file))) {
+            file = f
+            most = n
+            start = first
+        }
+    }
+    if file < 0 {
+        return (own, func.loc.line)
+    }
+    return (file, if file == own and func.loc.line <= start then func.loc.line else start - 1)
+}
+
+// Per variable of `func`: the first line of its `file`, after `start`, that
+// writes it. Null for a parameter, and where no such line is known.
+fun declaredLines(func: Function, file: Int, start: Int): List<Int?> {
+    var wanted: Set<Int> = []
+    for v in func.vars {
+        if not v.param and not v.byRef {
+            wanted.add(v.local)
+        }
+    }
+    var first: Map<Int, Int> = [:]
+    // Those emptied on the first line of generated code, which has no line
+    // for the function itself: another line gives them their value.
+    var emptied: Set<Int> = []
+    for b in func.blocks {
+        for s in b.stmts {
+            // Code of another file, as a quote's, has lines of its own: the
+            // variable then shows everywhere. Where the function starts, its
+            // variables are only emptied.
+            let at = if s.loc.file == file then s.loc.line else 0
+            let onEntry = s.loc.file == func.loc.file and s.loc.line == func.loc.line
+            if s.loc.line == 0 or onEntry or (at != 0 and at <= start) {
+                continue
+            }
+            for l in writtenLocals(s.kind) {
+                if not wanted.contains(l) {
+                    continue
+                }
+                if at == start + 1 and start != func.loc.line {
+                    emptied.add(l)
+                    continue
+                }
+                let known = first[l]
+                if known == null or at < known {
+                    first[l] = at
+                }
+            }
+        }
+    }
+    var out: List<Int?> = []
+    for v in func.vars {
+        let line = first[v.local] ?? (if emptied.contains(v.local) then start + 1 else 0)
+        out.add(if line > 0 then line else null)
+    }
+    return out
+}
+
+// The locals a statement writes. A call may also fill in a variable through
+// its address.
+fun writtenLocals(s: Stmt): List<Int> {
+    var out: List<Int> = []
+    match s {
+        Stmt.Assign(dst, value)  -> {
+            if not dst.deref {
+                out.add(dst.local)
+            }
+            match value {
+                Rvalue.Use(o) -> addressedLocal(o, &out)
+                else          -> {}
+            }
+        }
+        Stmt.Copy(dst, _)        -> {
+            if not dst.deref {
+                out.add(dst.local)
+            }
+        }
+        Stmt.Call(dest, _, args) -> {
+            if dest != null and not dest.deref {
+                out.add(dest.local)
+            }
+            for a in args {
+                addressedLocal(a, &out)
+            }
+        }
+    }
+    return out
+}
+
+fun addressedLocal(o: Operand, out: inout List<Int>) {
+    match o {
+        Operand.Addr(p) -> {
+            if not p.deref {
+                out.add(p.local)
+            }
+        }
+        else            -> {}
+    }
+}
+
+// The code of a function where a variable declared on `line` has its value:
+// that of the lines after it, or from that line on when it is the last.
+fun visibleCode(file: Int, c: NativeDebug, line: Int): List<(Int, Int)> {
+    let last = not c.rows.any { it.1.file == file and it.1.line > line }
+    var ranges: List<(Int, Int)> = []
+    var i = 0
+    for (from, loc) in c.rows {
+        i += 1
+        let to = if i < c.rows.count then c.rows[i].0 else c.size
+        let shows = loc.file != file or loc.line > line or (last and loc.line == line)
+        if not shows or to <= from {
+            continue
+        }
+        let before = ranges.last
+        if before != null and before.1 == from {
+            ranges[ranges.count - 1] = (before.0, to)
+        } else {
+            ranges.add((from, to))
+        }
+    }
+    return ranges
 }
 
 class DwarfBuilder(program: Program, arm: Bool) {
+    // `.debug_ranges`: offsets from the unit's start, which is the start of
+    // `.text`, so that none needs a relocation.
+    internal var ranges = ByteBuffer()
     var dies: List<Die> = []
     var types: Map<String, Int> = [:]
     var structs: Map<Int, Int> = [:]
@@ -290,11 +439,33 @@ class DwarfBuilder(program: Program, arm: Bool) {
             attr(sp, DWAT_DECL_FILE, DWFORM_UDATA, func.loc.file + 1)
             attr(sp, DWAT_DECL_LINE, DWFORM_UDATA, func.loc.line)
         }
+        // A variable shows from the line after its declaration on: before
+        // that its place in the frame holds whatever was there. Each
+        // declaring line has a block, inside the one of the line before.
+        let (file, start) = codeFile(func)
+        let declared = declaredLines(func, file, start)
+        var blocks: Map<Int, Int> = [:]
+        var parent = sp
+        for line in Set.of(declared.mapNotNull { it }).toList().sorted() {
+            let code = visibleCode(file, c, line)
+            if not code.isEmpty {
+                parent = add(parent, DWTAG_LEXICAL_BLOCK)
+                attr(parent, DWAT_RANGES, DWFORM_SEC_OFFSET, ranges.count)
+                for (from, to) in code {
+                    ranges.addI64(c.offset + from)
+                    ranges.addI64(c.offset + to)
+                }
+                ranges.addI64(0)
+                ranges.addI64(0)
+            }
+            blocks[line] = parent
+        }
         var k = 0
         for v in func.vars {
             if k < c.varOffsets.count {
                 let ty = typeOf(v.ty)
-                let e = add(sp, if v.param then DWTAG_FORMAL_PARAMETER else DWTAG_VARIABLE)
+                let line = declared[k]
+                let e = add(if line == null then sp else blocks[line] ?? sp, if v.param then DWTAG_FORMAL_PARAMETER else DWTAG_VARIABLE)
                 text(e, DWAT_NAME, textOf(v.name))
                 attr(e, DWAT_TYPE, DWFORM_REF4, ty)
                 var loc = ByteBuffer()
@@ -332,15 +503,16 @@ class DwarfBuilder(program: Program, arm: Bool) {
     }
 
     fun keyOf(t: DbgTy): String = match t {
-        DbgTy.Bool             -> "bool"
-        DbgTy.Char             -> "char"
+        DbgTy.Bool              -> "bool"
+        DbgTy.Char              -> "char"
         DbgTy.Int(bits, signed) -> "int $bits $signed"
-        DbgTy.Float(bits)      -> "float $bits"
-        DbgTy.String           -> "string"
-        DbgTy.Bytes            -> "bytes"
-        DbgTy.Value(l)         -> "value $l"
-        DbgTy.Class(l)         -> "class $l"
-        DbgTy.Tag(t)           -> "tag $t"
+        DbgTy.Float(bits)       -> "float $bits"
+        DbgTy.String            -> "string"
+        DbgTy.Bytes             -> "bytes"
+        DbgTy.Value(l)          -> "value $l"
+        DbgTy.Class(l)          -> "class $l"
+        DbgTy.Tag(t)            -> "tag $t"
+        DbgTy.List(l)           -> "list $l"
     }
 
     fun typeOf(t: DbgTy): Int {
@@ -350,20 +522,38 @@ class DwarfBuilder(program: Program, arm: Bool) {
             return known
         }
         let id = match t {
-            DbgTy.Bool -> base("Bool", DWATE_BOOLEAN, 1)
-            DbgTy.Char -> base("Char", DWATE_UTF, 4)
+            DbgTy.Bool              -> base("Bool", DWATE_BOOLEAN, 1)
+            DbgTy.Char              -> base("Char", DWATE_UTF, 4)
             DbgTy.Int(bits, signed) -> {
                 let name = if bits == 64 and signed then "Int" else if signed then "i$bits" else "u$bits"
                 base(name, if signed then DWATE_SIGNED else DWATE_UNSIGNED, bits / 8)
             }
-            DbgTy.Float(bits) -> base(if bits == 64 then "Float" else "f32", DWATE_FLOAT, bits / 8)
-            DbgTy.Bytes -> pointer(typeOf(DbgTy.Int(8, false)))
-            DbgTy.String -> structure(STRING_LAYOUT, 0)
-            DbgTy.Value(l) -> structure(l, 0)
-            DbgTy.Class(l) -> pointer(structure(l, OBJECT_HEADER))
-            DbgTy.Tag(tg) -> enumeration(tg)
+            DbgTy.Float(bits)       -> base(if bits == 64 then "Float" else "f32", DWATE_FLOAT, bits / 8)
+            DbgTy.Bytes             -> pointer(typeOf(DbgTy.Int(8, false)))
+            DbgTy.String            -> structure(STRING_LAYOUT, 0)
+            DbgTy.Value(l)          -> structure(l, 0)
+            DbgTy.Class(l)          -> pointer(structure(l, OBJECT_HEADER))
+            DbgTy.Tag(tg)           -> enumeration(tg)
+            DbgTy.List(l)           -> listType(l, key)
         }
         types[key] = id
+        return id
+    }
+
+    // A list: the address of its block, as a pointer to what its elements
+    // are. `dovyc dap` knows where they are in the block.
+    fun listType(l: Int, key: String): Int {
+        let list = program.lists[l]
+        let id = add(0, DWTAG_STRUCTURE_TYPE)
+        // A list may hold what holds such a list.
+        types[key] = id
+        text(id, DWAT_NAME, textOf(list.name))
+        attr(id, DWAT_BYTE_SIZE, DWFORM_UDATA, program.ptrBytes)
+        let block = pointer(typeOf(list.elem ?? DbgTy.Bytes))
+        let m = add(id, DWTAG_MEMBER)
+        text(m, DWAT_NAME, "block")
+        attr(m, DWAT_TYPE, DWFORM_REF4, block)
+        attr(m, DWAT_DATA_MEMBER_LOCATION, DWFORM_UDATA, 0)
         return id
     }
 
@@ -424,7 +614,8 @@ class DwarfBuilder(program: Program, arm: Bool) {
         var i = 0
         for variant in layout.variants {
             let st = add(0, DWTAG_STRUCTURE_TYPE)
-            text(st, DWAT_NAME, textOf(variant.name))
+            // By this name `dovyc dap` finds the fields of the variant.
+            text(st, DWAT_NAME, "${textOf(layout.name)}.${textOf(variant.name)}")
             attr(st, DWAT_BYTE_SIZE, DWFORM_UDATA, layout.size)
             for f in variant.fields {
                 let ty = typeOf(f.ty)
@@ -509,7 +700,7 @@ class DwarfBuilder(program: Program, arm: Bool) {
                     info.relocs.add(SectionReloc(out.count, ".text", dwr(DWR_64, arm), a.num))
                     out.addI64(0)
                 } else if a.form == DWFORM_SEC_OFFSET {
-                    info.relocs.add(SectionReloc(out.count, ".debug_line", dwr(DWR_32, arm), a.num))
+                    info.relocs.add(SectionReloc(out.count, if a.at == DWAT_RANGES then ".debug_ranges" else ".debug_line", dwr(DWR_32, arm), a.num))
                     out.addU32(0)
                 } else if a.form == DWFORM_EXPRLOC {
                     uleb(&out, a.expr.count)

@@ -20,7 +20,7 @@ import hir.Program as Hir
 import hir.{SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_PARENT_INIT, SOURCE_FIELD_GETTER, SOURCE_LAZY, SOURCE_SCRIPT, SOURCE_SETTER, SOURCE_LAZY_FIELD, SOURCE_FIELD_SETTER, SOURCE_TRAIT_INIT}
 import syntax.Kind
 import types.{Type, TypeKind, TypeTable, TypeNames, Bind, UNIT, STR, BOOL, adtType, intBits, intSigned, F32, F64, F16, BF16}
-import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
+import mir.{DbgTy, Function, Guard, GuardTest, Layout, LayoutField, LayoutVariant, ListNames, Loc, MTy, Num, Program, RcKind, RefSlot, SourceFile, TagNames, hexOf}
 import mir.{STRING_LAYOUT}
 
 // A type as the key of a map.
@@ -199,6 +199,10 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var fnLayoutId: Int = -1
     internal var classIds: Map<String, Int> = [:]
     internal var pendingClasses: List<Type> = []
+    // The list types named in debug information, by their places in
+    // `Program.lists`, and those whose elements are not described yet.
+    internal var listIds: Map<String, Int> = [:]
+    internal var pendingLists: List<Type> = []
     // C calls (foreign.dovy): the C function, thunk and slots of each
     // `@Foreign` function, function pointer type and variadic call; the
     // wrappers C calls Dovy functions through; the C symbols as written.
@@ -937,6 +941,20 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         fail("lowering: `${show(ty)}` is not the type of a value")
     }
 
+    // The place in `Program.lists` of the list type `ty`.
+    fun listNames(ty: Type): Int {
+        let key = tkey(ty)
+        let known = listIds[key]
+        if known != null {
+            return known
+        }
+        let l = program.lists.count
+        program.lists.add(ListNames(hexOf(show(ty))))
+        listIds[key] = l
+        pendingLists.add(ty)
+        return l
+    }
+
     // The type the debugger shows for a value of `ty`.
     internal fun dbgTy(ty: Type): DbgTy? {
         let k = ty.kind
@@ -968,7 +986,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             return DbgTy.Int(64, false)
         }
         if isList(ty) {
-            return DbgTy.Bytes
+            return DbgTy.List(listNames(ty))
         }
         if k == TypeKind.Adt or k == TypeKind.App {
             return if hir.adts[adtOf(ty)].kind == AdtKind.Class then DbgTy.Class(classLayoutId(ty)) else DbgTy.Value(layout(ty))

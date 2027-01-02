@@ -135,6 +135,9 @@ fun readDbg(word: String): DbgTy {
     if word.startsWith("tag") {
         return DbgTy.Tag(number(after(word, 3)))
     }
+    if word.startsWith("list") {
+        return DbgTy.List(number(after(word, 4)))
+    }
     let bits = number(after(word, 1))
     if word.startsWith("f") {
         return DbgTy.Float(bits)
@@ -385,6 +388,11 @@ pub fun readMir(text: String): Program {
                 }
                 program.tags.add(t)
             }
+            "list" -> {
+                let l = ListNames(w[1])
+                l.elem = if w[2] == "-" then null else readDbg(w[2])
+                program.lists.add(l)
+            }
             "foreign" -> {
                 let c = Foreign(w[1])
                 c.variadic = optional(w[2])
@@ -543,6 +551,7 @@ fun showDbg(ty: DbgTy): String = match ty {
     DbgTy.Value(l) -> "value$l"
     DbgTy.Class(l) -> "class$l"
     DbgTy.Tag(t) -> "tag$t"
+    DbgTy.List(l) -> "list$l"
 }
 
 pub fun showPlace(p: Place): String = "${if p.deref then "d" else "l"}${p.local}.${p.offset}.${showTy(p.ty)}"
@@ -761,6 +770,10 @@ pub fun writeMir(program: Program): String {
             out.append(" $v")
         }
         out.append("\n")
+    }
+    for l in program.lists {
+        let elem = l.elem
+        out.append("list ${l.name} ${if elem == null then "-" else showDbg(elem)}\n")
     }
     for c in program.foreigns {
         out.append("foreign ${c.symbol} ${showOptional(c.variadic)} ")
@@ -1000,6 +1013,7 @@ pub fun programSkeleton(program: Program, funcs: List<String>): String {
     }
     var tables = Program(program.ptrBytes)
     tables.tags = program.tags
+    tables.lists = program.lists
     tables.foreigns = program.foreigns
     tables.cStructs = program.cStructs
     tables.cEnums = program.cEnums

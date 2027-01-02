@@ -823,6 +823,9 @@ internal class Analysis(
                         if tested and target == null {
                             target = functionNamed(self, fi, word)
                         }
+                        if target == null {
+                            target = importedFunction(self, tree, i, word)
+                        }
                         let named = target
                         if named != null {
                             extra.add(Occ(fi, s, e, named, false))

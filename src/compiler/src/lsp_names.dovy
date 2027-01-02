@@ -272,6 +272,49 @@ internal fun functionNamed(a: Analysis, file: Int, name: String): Sym? {
     return if count == 1 then Sym(T_FUNC, only, 0) else null
 }
 
+// The function or the constant that the token `t`, which is `name`, names
+// in an import, as `mean` in `import shapes.{mean}` and `import
+// shapes.mean`: one that a file of that package declares.
+internal fun importedFunction(a: Analysis, tree: Tree, t: Int, name: String): Sym? {
+    let up = ancestorOf(tree, t, [Kind.IMPORT])
+    if up < 0 {
+        return null
+    }
+    let path = tree.child(up, Kind.PATH)
+    if path < 0 {
+        return null
+    }
+    var parts: List<Int> = []
+    var i = path + 1
+    while i < tree.count and tree.starts[i] < tree.ends[path] {
+        if tree.isToken(i) and tree.kinds[i] == Kind.IDENT {
+            parts.add(i)
+        }
+        i += 1
+    }
+    if ancestorOf(tree, t, [Kind.IMPORT_NAMES]) < 0 {
+        if parts.isEmpty or parts[parts.count - 1] != t {
+            return null
+        }
+        _ = parts.removeLast()
+    }
+    if parts.isEmpty {
+        return null
+    }
+    let package = tree.textOf(parts[parts.count - 1])
+    for (f, def) in a.program.funcs.indexed() {
+        let at = a.funcFile[f]
+        if def.kind != FuncKind.Free or at < 0 or not a.files[at].user or a.funcStart[f] < 0 or short(def.name) != name {
+            continue
+        }
+        let dirs = (a.files[at].path ?? "").replace("\\", "/").split("/")
+        if dirs.count > 1 and dirs[dirs.count - 2] == package and a.text(at, a.funcStart[f], a.funcEnd[f]) == name {
+            return Sym(T_FUNC, f, 0)
+        }
+    }
+    return null
+}
+
 // Whether the token `t` is a name alone in a pattern that starts with a
 // capital: a type or a constant to test, not a name that binds the value.
 internal fun inPattern(tree: Tree, t: Int): Bool {

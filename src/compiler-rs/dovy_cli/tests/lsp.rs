@@ -1799,6 +1799,43 @@ fn a_rename_reaches_every_place_of_the_name() {
     assert!(c.child.wait().unwrap().success());
 }
 
+/// A function and a constant of another package are renamed in the imports
+/// that name them too, from either file.
+#[test]
+fn a_rename_reaches_the_imports_of_the_name() {
+    let (_dir, root) = project();
+    std::fs::create_dir_all(root.join("src/shapes")).unwrap();
+    let (main, other) = (root.join("src/main.dovy"), root.join("src/shapes/s.dovy"));
+    let text = "import shapes.{LIMIT, mean}\n\nfun main() {\n    print(\"${mean(1)} $LIMIT\")\n}\n";
+    let shapes = "pub const LIMIT: Int = 3\n\npub fun mean(x: Int): Int = x\n";
+    std::fs::write(&main, text).unwrap();
+    std::fs::write(&other, shapes).unwrap();
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    for (path, t) in [(&main, text), (&other, shapes)] {
+        c.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": uri(path), "languageId": "dovy", "version": 1, "text": t } }),
+        );
+    }
+    for (path, t, needle, skip, new) in [
+        (&other, shapes, "fun mean", 4, "middle"),
+        (&main, text, "mean}", 0, "middle"),
+        (&main, text, "mean(1)", 0, "middle"),
+        (&other, shapes, "const LIMIT", 6, "MOST"),
+        (&main, text, "LIMIT,", 0, "MOST"),
+    ] {
+        let params =
+            json!({ "textDocument": { "uri": uri(path) }, "position": at(t, needle, 0, skip), "newName": new });
+        let r = c.answer("textDocument/rename", params);
+        let count = |p: &std::path::Path| r["result"]["changes"][uri(p).as_str()].as_array().map_or(0, Vec::len);
+        assert_eq!((count(&main), count(&other)), (2, 1), "{needle}: {r}");
+    }
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 /// A rename that would bring an error is refused and says where; an error
 /// the program had before does not stop one.
 #[test]

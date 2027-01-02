@@ -3849,6 +3849,107 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
     };
     assert_eq!(by_dovy, expected, "the stack and the values at the breakpoint");
 
+    // Every collection, and the code that an annotation made: what shows,
+    // what it opens to, what a watch and a condition are.
+    let all = include_str!("debugger/collections.dovy");
+    let built = "annotation Setter on Type {\n    comptime fun apply(target: TypeDecl) {\n        target.addMethod(quote {\n            pub fun rename(to: String): String {\n                let before = self.name\n                self.name = to\n                return before + to\n            }\n        })\n    }\n}\n\n@Setter\nclass Account(pub var name: String)\n\nfun main() {\n    print(Account(\"Ada\").rename(\"Grace\"))\n}\n";
+    for who in ["rust", "dovy"] {
+        write(&base.join(who), "all.dovy", all);
+        write(&base.join(who), "built.dovy", built);
+    }
+    let line = |what: &str| all.lines().position(|l| l.contains(what)).unwrap() + 1;
+    let shown = |who: &str| -> Vec<String> {
+        let mut s = start(who).unwrap();
+        let source = base.join(who).join("all.dovy").display().to_string();
+        s.send("launch", json!({ "program": "all.dovy", "cwd": base.join(who).display().to_string() }));
+        s.wait("initialized", |m| m["event"] == "initialized");
+        s.request(
+            "setBreakpoints",
+            json!({ "source": { "path": source }, "breakpoints": [
+                { "line": line("sum += line.price"), "condition": "line.count == 1 and lines.count == 2" },
+                { "line": line("print(\"$sum") },
+            ] }),
+        );
+        s.send("configurationDone", json!({}));
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let stop = s.wait("stopped", |m| m["event"] == "stopped");
+            let thread = stop["body"]["threadId"].clone();
+            let stack = s.request("stackTrace", json!({ "threadId": thread }));
+            let frame = stack["stackFrames"][0].clone();
+            seen.push(format!("{} {}", frame_name(&frame), frame["line"]));
+            let scopes = s.request("scopes", json!({ "frameId": frame["id"] }));
+            let mut open = vec![(scopes["scopes"][0]["variablesReference"].clone(), 0)];
+            while let Some((reference, depth)) = open.pop() {
+                let vars = s.request("variables", json!({ "variablesReference": reference }));
+                let mut vars = vars["variables"].as_array().unwrap().clone();
+                vars.sort_by_key(|v| v["name"].as_str().unwrap().to_string());
+                // The entries of a `PersistentMap` have no order of their own.
+                for v in vars.iter().filter(|v| v["name"] != "pmap").take(if depth == 0 { 99 } else { 6 }) {
+                    seen.push(format!("{} = {} : {} as {}", v["name"], v["value"], v["type"], v["evaluateName"]));
+                    if depth < 3 && v["variablesReference"].as_i64().unwrap() > 0 {
+                        open.push((v["variablesReference"].clone(), depth + 1));
+                    }
+                }
+            }
+            for e in [
+                "lines",
+                "lines.count",
+                "lines[1].name",
+                "prices[\"tea\"] * 2.0",
+                "percent == Discount.None",
+                "nope",
+                "lines[5]",
+                "root.left",
+                "none ?? \"x\"",
+                "3 in numbers",
+                "version",
+            ] {
+                let r = s.answer("evaluate", json!({ "expression": e, "frameId": frame["id"], "context": "watch" }));
+                let opens = r["body"]["variablesReference"].as_i64().unwrap_or(0) > 0;
+                seen.push(format!("{e} -> {} {} {} {opens}", r["success"], r["body"]["result"], r["message"]));
+            }
+            s.send("continue", json!({ "threadId": thread }));
+        }
+        assert_eq!(s.end(), Some(0), "{who}");
+        seen
+    };
+    // The variables of a quote's code, one line after the other.
+    let generated = |who: &str| -> Vec<String> {
+        let (mut s, mut stop) = stopped(who, "built.dovy", 5).unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let stack = s.request("stackTrace", json!({ "threadId": stop["body"]["threadId"] }));
+            let frame = &stack["stackFrames"][0];
+            let scopes = s.request("scopes", json!({ "frameId": frame["id"] }));
+            let vars =
+                s.request("variables", json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] }));
+            let mut at: Vec<String> = vars["variables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| format!("{} = {}", v["name"], v["value"]))
+                .collect();
+            at.sort();
+            seen.push(format!("{} {} {at:?}", frame_name(frame), frame["line"]));
+            s.send("next", json!({ "threadId": stop["body"]["threadId"] }));
+            stop = s.wait("stopped", |m| m["event"] == "stopped");
+        }
+        assert_eq!(s.end(), Some(0), "{who}");
+        seen
+    };
+    if !lines_only {
+        let (by_rust, by_dovy) = (shown("rust"), shown("dovy"));
+        assert!(by_rust.len() > 200, "{by_rust:#?}");
+        for (r, d) in by_rust.iter().zip(&by_dovy) {
+            assert_eq!(r, d);
+        }
+        assert_eq!(by_rust.len(), by_dovy.len());
+        let by_rust = generated("rust");
+        assert!(by_rust[1].contains("before") && !by_rust[0].contains("before"), "{by_rust:?}");
+        assert_eq!(by_rust, generated("dovy"));
+    }
+
     // Parked fibers are threads, each with its Dovy stack (20.3): a
     // `fiber N` thread, or the carrier's own thread when the carrier,
     // with nothing else to run, waits on the parked fiber's stack.
@@ -5368,7 +5469,7 @@ fn dovyc_runs_scripts_with_dependencies_as_dovy_does() {
 /// are copies of the ones `dovy` carries: a change goes to both.
 #[test]
 fn the_scripts_dovyc_carries_are_those_of_dovy() {
-    for name in ["jupyter_kernel.py", "dap_fibers.py", "py_profile.py", "py_units.py"] {
+    for name in ["jupyter_kernel.py", "dap_fibers.py", "dap_values.py", "py_profile.py", "py_units.py"] {
         let read = |dir: &str| std::fs::read_to_string(root().join(dir).join(name)).unwrap().replace("\r\n", "\n");
         assert_eq!(
             read("src/compiler-rs/dovy_cli/src"),

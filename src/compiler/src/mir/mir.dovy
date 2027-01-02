@@ -66,6 +66,8 @@ pub enum DbgTy {
     Value(layout: Int)
     Class(layout: Int)
     Tag(tag: Int)
+    // A list, a pointer to its block: an index into `Program.lists`.
+    List(list: Int)
 }
 
 pub value LayoutField(pub name: String, pub offset: Int, pub ty: DbgTy)
@@ -117,6 +119,12 @@ pub class TypeInfo(pub name: String) {
 pub class TagNames(pub name: String, pub bytes: Int) {
     pub var variants: List<String> = []
     pub var values: List<Int> = []
+}
+
+// A list type: its name, and the type of its elements when they have one
+// that a debugger shows.
+pub class ListNames(pub name: String) {
+    pub var elem: DbgTy? = null
 }
 
 pub value SourceFile(pub display: String, pub path: String)
@@ -435,6 +443,7 @@ pub class Program(pub var ptrBytes: Int) {
     pub var vtables: List<VTable> = []
     pub var typeInfos: List<TypeInfo> = []
     pub var tags: List<TagNames> = []
+    pub var lists: List<ListNames> = []
     pub var foreigns: List<Foreign> = []
     pub var cStructs: List<CStruct> = []
     pub var cEnums: List<CEnum> = []

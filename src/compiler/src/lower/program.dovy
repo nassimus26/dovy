@@ -1233,10 +1233,20 @@ fun lowerAll(texts: List<String>, cx: Collected, ck: Checker, shown: List<String
     if l.endless != null {
         return l
     }
-    // Classes named only in debug information get their layouts now.
-    while l.pendingClasses.count > 0 {
-        let ty = l.pendingClasses.removeLast() ?? break
-        l.layout(ty)
+    // Classes and lists named only in debug information are described now: a
+    // value's layout may hold a list of such values, so a list's elements
+    // could not be described where it was met.
+    while true {
+        let ty = l.pendingClasses.removeLast()
+        if ty != null {
+            l.layout(ty)
+            continue
+        }
+        let list = l.pendingLists.removeLast() ?? break
+        let elem = l.listElem(list) ?? continue
+        let at = l.listIds[tkey(list)] ?? continue
+        let shown = l.dbgTy(elem)
+        l.program.lists[at].elem = shown
     }
     if l.hir.entry >= 0 {
         l.program.entry = l.funcs[fkey(l.hir.entry, [])]
