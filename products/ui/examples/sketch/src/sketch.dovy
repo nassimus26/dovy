@@ -13,14 +13,13 @@ import dovy.ui.*
 internal const WIDE: f64 = 480
 internal const HIGH: f64 = 270
 
-// Behind the window and the drawing: a light blue, softer than white on a
-// dark page.
-const PAPER: Color = Color(214, 230, 247)
-
 const MOST_MARKS: Int = 5000
 const MOST_CONTROLS: Int = 6
 
 internal value Ink(red: Int, green: Int, blue: Int)
+
+// Behind the window and the drawing, until the script says otherwise.
+const PAPER: Ink = Ink(184, 210, 236)
 
 internal enum Mark {
     Box(x: f64, y: f64, w: f64, h: f64, radius: f64, ink: Ink)
@@ -32,16 +31,27 @@ internal enum Mark {
 internal value Control(label: String, slider: Bool, low: Int, high: Int, value: Int)
 
 // What one run of the script asked for.
-internal value Picture(title: String, controls: List<Control>, marks: List<Mark>, problem: String)
+internal value Picture(
+    title: String,
+    paper: Ink,
+    controls: List<Control>,
+    marks: List<Mark>,
+    problem: String,
+)
 
 // Collects what the functions of `window` are called with.
 internal shared class Sheet(chosen: Map<String, Int>) {
     var title: String = "My window"
+    var paper: Ink = PAPER
     var controls: List<Control> = []
     var marks: List<Mark> = []
 
     pub fun named(text: String) {
         title = text
+    }
+
+    pub fun on(color: Ink) {
+        paper = color
     }
 
     // The control's value: what was chosen, or what the script starts with.
@@ -65,7 +75,7 @@ internal shared class Sheet(chosen: Map<String, Int>) {
         return Ok(ScriptValue.Null)
     }
 
-    pub fun picture(problem: String): Picture = Picture(title, controls, marks, problem)
+    pub fun picture(problem: String): Picture = Picture(title, paper, controls, marks, problem)
 }
 
 // The argument at `i` as a number JavaScript's canvas could take.
@@ -92,6 +102,10 @@ fun api(sheet: Sheet): ScriptApi =
             sheet.named(call.string(0)?)
             Ok(ScriptValue.Null)
         }
+    .function("background", ["color: Color"]) { call ->
+        sheet.on(ink(call, 0)?)
+        Ok(ScriptValue.Null)
+    }
     .function("width", [], result = "f64") { _ -> Ok(ScriptValue.float(WIDE)) }
     .function("height", [], result = "f64") { _ -> Ok(ScriptValue.float(HIGH)) }
     .function(
@@ -224,7 +238,9 @@ internal fun Sketch(source: String) {
     let picture = draw(source, chosen.value)
     Column(
         gap = 12.dp,
-        modifier = Modifier.fill() + Modifier.background(PAPER) + Modifier.padding(18.dp),
+        modifier = Modifier.fill() + Modifier.background(
+            paint(picture.paper),
+        ) + Modifier.padding(18.dp),
     ) {
         Text(picture.title, style = Type.Title)
         if not picture.controls.isEmpty {
@@ -248,7 +264,7 @@ internal fun Sketch(source: String) {
             }
         }
         if picture.problem != "" {
-            Text(picture.problem, modifier = Modifier.ink(Color(200, 40, 40)))
+            Text(picture.problem, modifier = Modifier.ink(Color(155, 20, 20)))
         }
         Canvas(
             "What the program draws",

@@ -9,6 +9,10 @@ test "a script draws, and its controls draw again" {
     let p = draw(source, [:])
     assert p.problem == ""
     assert p.title == "My flower"
+    assert p.paper == Ink(184, 210, 236)
+    let warm =
+        source.replace("background(Color(184, 210, 236))", "background(Color(255, 240, 220))")
+    assert draw(warm, [:]).paper == Ink(255, 240, 220)
     assert p.marks.count == 10
     let heart = match p.marks[8] {
         Box(_, _, _, _, _, ink) -> ink

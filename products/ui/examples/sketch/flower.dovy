@@ -2,6 +2,7 @@ import dovy.math
 import window
 
 window.title("My flower")
+window.background(Color(184, 210, 236))
 let petals = window.slider("Petals", 3, 24, 8)
 let clicks = window.button("Grow")
 
@@ -20,4 +21,4 @@ for i in 0..<petals {
     window.circle(px, py, size * 0.4, petal)
 }
 window.circle(x, y, size * 0.6, heart)
-window.text(12, 12, "$petals petals", 15, petal)
+window.text(12, 12, "$petals petals", 15, Color(50, 62, 92))

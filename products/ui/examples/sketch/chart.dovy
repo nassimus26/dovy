@@ -1,6 +1,7 @@
 import window
 
 window.title("Sales, in thousands")
+window.background(Color(184, 210, 236))
 let goal = window.slider("Goal", 5, 40, 25)
 let clicks = window.button("A better June")
 
@@ -9,7 +10,7 @@ let sales = [12, 19, 9, 24, 31, 22 + 5 * clicks]
 let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
 let green = Color(42, 157, 110)
 let blue = Color(56, 120, 230)
-let ink = Color(70, 82, 105)
+let ink = Color(50, 62, 92)
 
 let slot = window.width() / f64(sales.count)
 let floor = window.height() - 24.0
