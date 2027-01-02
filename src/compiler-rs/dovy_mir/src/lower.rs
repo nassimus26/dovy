@@ -674,8 +674,11 @@ impl<'a> Lower<'a> {
         let def = hir.func(f);
         let method = def.span.file == hir.prelude_file && matches!(def.kind, FuncKind::Method { .. });
         let list = method && matches!(def.name.as_str(), "List.set" | "List.__setSecond");
+        // What `update` puts back in its entry, the key only being read.
+        let lowers = method && def.name == "Map.__lower";
         let keeps = matches!(def.kind, FuncKind::Ctor { .. })
             || list
+            || lowers
             || (method
                 && matches!(
                     def.name.as_str(),
@@ -696,10 +699,11 @@ impl<'a> Lower<'a> {
         }
         let subst: Vec<(hir::ParamId, Ty)> = def.generics.iter().copied().zip(targs.iter().copied()).collect();
         let mut out = Vec::with_capacity(body.params.len());
-        for p in &body.params {
+        for (i, p) in body.params.iter().enumerate() {
             let l = body.local(*p);
             let ty = self.tys.subst(l.ty, &subst);
-            let owns = !l.is_self && !l.inout && !l.boxed && self.managed(ty) && {
+            let read = lowers && i + 1 < body.params.len();
+            let owns = !read && !l.is_self && !l.inout && !l.boxed && self.managed(ty) && {
                 let refs = self.refs_of(ty);
                 !refs.is_empty() && refs.iter().all(|r| r.kind != crate::RcKind::Weak)
             };
