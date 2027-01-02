@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Nassim MOUALEK
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Writes site/demo.html, its copy site/books-demo.html and site/demo-book-N.json: the programs of the four
+"""Writes site/demo.html, its copy site/books-demo.html and site/demo-book-N.json: the programs of the
 Dovy books, with the solutions of the exercises.
 
 Every single-file program is listed with the output the book prints. A program
@@ -15,6 +15,15 @@ programs of the first two books, `3-book/listings/` those of the third, and
 the fourth is read from its chapters. RUNNER_URL is a playground address that
 answers a POST of the source with JSON, such as
 http://127.0.0.1:8096/demo/play/run for a local `dovy serve` of the site.
+
+Each book also has a program that draws in a window: BOOKS_DIR/window-examples/index.json
+lists them with their book and chapter. They are added to the chooser, and their Run button
+opens the window of site/ui-demo/sketch in the page.
+
+    python3 tools/site/book_demo.py BOOKS_DIR --keep
+
+does not run the programs again: it keeps the examples of site/demo-book-N.json as they
+are, and writes the window examples and the pages.
 """
 import html
 import json
@@ -171,17 +180,55 @@ def collect(books_dir, url):
     stats = [0, 0]
     code = os.path.join(books_dir, "code")
     books = [
-        {"title": "Dovy from Zero", "chapters": from_package(os.path.join(code, "dovy-from-zero"), url, stats)},
-        {"title": "Fluent in Dovy", "chapters": from_package(os.path.join(code, "fluent-in-dovy"), url, stats)},
-        {"title": "Advanced Dovy", "chapters": from_listings(books_dir, "3-book", url, stats)},
-        {"title": "The Dovy Way", "chapters": from_chapters(books_dir, "4-book", url, stats)},
+        {"title": TITLES[0], "chapters": from_package(os.path.join(code, "dovy-from-zero"), url, stats)},
+        {"title": TITLES[1], "chapters": from_package(os.path.join(code, "fluent-in-dovy"), url, stats)},
+        {"title": TITLES[2], "chapters": from_listings(books_dir, "3-book", url, stats)},
+        {"title": TITLES[3], "chapters": from_chapters(books_dir, "4-book", url, stats)},
     ]
     return books, stats
 
 
+TITLES = ["Dovy from Zero", "Fluent in Dovy", "Advanced Dovy", "The Dovy Way"]
+
+
+def kept():
+    """The examples as the last run wrote them, without the window examples."""
+    books, stats = [], [0, 0]
+    for i, title in enumerate(TITLES):
+        chapters = json.load(open(os.path.join(SITE, f"demo-book-{i + 1}.json"), encoding="utf-8"))["chapters"]
+        for c in chapters:
+            c["examples"] = [e for e in c["examples"] if not e.get("window")]
+        chapters = [c for c in chapters if c["examples"]]
+        stats[0] += sum(len(c["examples"]) for c in chapters)
+        stats[1] += sum(e["run"] for c in chapters for e in c["examples"])
+        books.append({"title": title, "chapters": chapters})
+    return books, stats
+
+
+def add_windows(books_dir, books, stats):
+    """One program that draws for each book, at the end of its chapter. A book or
+    a chapter that is not in the chooser yet is added."""
+    folder = os.path.join(books_dir, "window-examples")
+    number = lambda title: int(re.match(r"(\d+)\.", title).group(1)) if re.match(r"\d+\.", title) else 0
+    for w in json.load(open(os.path.join(folder, "index.json"), encoding="utf-8")):
+        book = next((b for b in books if b["title"] == w["book"]), None)
+        if book is None:
+            book = {"title": w["book"], "chapters": []}
+            books.append(book)
+        chapter = next((c for c in book["chapters"] if number(c["title"]) == number(w["chapter"])), None)
+        if chapter is None:
+            chapter = {"title": w["chapter"], "examples": []}
+            at = sum(1 for c in book["chapters"] if number(c["title"]) < number(w["chapter"]))
+            book["chapters"].insert(at, chapter)
+        code = open(os.path.join(folder, w["file"]), encoding="utf-8").read().rstrip() + "\n"
+        chapter["examples"].append({"name": w["title"], "code": code, "out": "", "run": True, "window": True})
+        stats[0] += 1
+        stats[1] += 1
+
+
 def page(template, books, count, runnable):
     title = "Dovy book examples you can run"
-    desc = f"{count} examples and exercise solutions from the four Dovy books, with the output each prints. {runnable} of them run on dovy.cc in Dovy's script sandbox."
+    desc = f"{count} examples and exercise solutions from the Dovy books, with the output each prints. {runnable} of them run on dovy.cc in Dovy's script sandbox."
     t = template
     t = t.replace("Dovy playground: run Dovy in your browser", title)
     t = t.replace("Write Dovy and run it on dovy.cc's own shared hosting, in Dovy's script sandbox.", desc)
@@ -192,7 +239,7 @@ def page(template, books, count, runnable):
   <section class="band play">
     <div class="wrap">
       <h1 class="as-h2">Book examples you can run</h1>
-      <p class="section-lead">{count} examples from the four Dovy books, with the solutions of the exercises and the output each one prints. {runnable} of them run right here: change them and run them again.</p>
+      <p class="section-lead">{count} examples from the Dovy books, with the solutions of the exercises and the output each one prints. {runnable} of them run right here: change them and run them again.</p>
       <div class="play-bar">
         <label>Book <select id="demo-book"></select></label>
         <label>Chapter <select id="demo-chapter"></select></label>
@@ -210,10 +257,14 @@ def page(template, books, count, runnable):
         <textarea id="play-code" spellcheck="false" aria-label="Dovy code"></textarea>
       </div>
       <pre class="run-out play-out" id="play-out" aria-live="polite" hidden></pre>
-      <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the <a href="books-code.html">code of the books</a>.</p>
+      <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the <a href="books-code.html">code of the books</a>. An example that draws opens a window: it runs in your browser, with no files or network, and is stopped after one second.</p>
     </div>
   </section>
-</main>"""
+</main>
+<dialog class="ui-dialog" id="ui-dialog" aria-label="Your program's window">
+  <div class="code-head"><span></span><span></span><span></span><em>Your program</em><button type="button" class="ui-close" aria-label="Close the window">&times;</button></div>
+  <div class="ui-screen"></div>
+</dialog>"""
     t = t[:a] + main + t[b:]
     a = t.rindex("<script>\n{")
     b = t.index("</script>", a) + len("</script>")
@@ -229,7 +280,7 @@ def page(template, books, count, runnable):
     const e = current();
     code.value = e.code; out.className = "run-out play-out";
     run.disabled = !e.run; out.hidden = e.run; out.textContent = e.run ? "" : e.out || "(no output)";
-    note.textContent = e.run ? "" : "The book’s output is below. Use the Dovy command locally and include any earlier definitions or files the chapter specifies.";
+    note.textContent = e.window ? "This program draws: Run opens its window." : e.run ? "" : "The book’s output is below. Use the Dovy command locally and include any earlier definitions or files the chapter specifies.";
     file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title;
     history.replaceState(null, "", "#" + [book.value, chapter.value, example.value].join("-"));
   };
@@ -259,8 +310,19 @@ def page(template, books, count, runnable):
     }
     fill(example, BOOKS[book.value].chapters[chapter.value].examples); lastOf(example); show();
   });
+  // An example that draws: the window of ui-demo/sketch reads the code from `dovyCode`.
+  // common.js closes the dialog and empties it.
+  const draw = () => {
+    const dialog = $("ui-dialog"), frame = document.createElement("iframe");
+    window.dovyCode = code.value;
+    frame.src = "ui-demo/sketch/index.html";
+    frame.title = "Your program's window";
+    dialog.querySelector(".ui-screen").replaceChildren(frame);
+    if (!dialog.open) dialog.showModal();
+  };
   async function go() {
     if (!current().run) return;
+    if (current().window) { draw(); return; }
     run.disabled = true; out.hidden = false; out.className = "run-out play-out"; out.textContent = "Running…";
     try {
       const r = await fetch("/demo/play/run", { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.value });
@@ -300,9 +362,11 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     books_dir, url = sys.argv[1], sys.argv[2]
-    books, (count, runnable) = collect(books_dir, url)
-    if runnable == 0:
+    books, stats = kept() if url == "--keep" else collect(books_dir, url)
+    if stats[1] == 0:
         sys.exit(f"no example ran at {url}: is the playground up?")
+    add_windows(books_dir, books, stats)
+    count, runnable = stats
     version = 0
     for i, b in enumerate(books):
         data = json.dumps({"chapters": b["chapters"]}, ensure_ascii=False, separators=(",", ":"))
