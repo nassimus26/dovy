@@ -19,6 +19,8 @@ DATA, SERVICES = "docs/12-data-and-repositories.html", "docs/11-application-serv
 OWN_DATABASE = SERVICES + "#vectors-places-graphs-and-time-series-in-your-database"
 NATIVE_ML = "docs/23-data-science-libraries.html#serving-models-with-no-python"
 
+PYTHON = "Python's data libraries, typed"
+
 # Group: [(package, title, one plain line, guide or None for its source)].
 GROUPS = [
     ("Databases", [
@@ -63,6 +65,7 @@ GROUPS = [
         ("xgboost", "XGBoost", "Trains and runs XGBoost models, without Python.", NATIVE_ML),
         ("lightgbm", "LightGBM", "Trains and runs LightGBM models, without Python.", NATIVE_ML),
     ]),
+    (PYTHON, []),
     ("Interfaces and 3D", [
         ("ui", "Dovy-UI", "Builds windows, buttons, lists and forms for your application.", "dovy-ui/getting-started.html"),
         ("dovy3d", "Dovy-3D", "Reads, changes and draws 3D models.", "dovy-3d/getting-started.html"),
@@ -92,6 +95,26 @@ GROUPS = [
         ("dovylua", "Lua scripts", "Runs the Lua scripts of Redis clients in Dovy-Cache.", "dovy-cache/transactions-and-scripts.html"),
     ]),
 ]
+# What comes with Dovy, so needs no `dovy add`: its import, listed first in
+# its group. A group may hold nothing else.
+AI, LIBS = "dovy-ai/", "docs/23-data-science-libraries.html"
+INCLUDED = {
+    "Machine learning": [
+        ("ml", "Neural networks", "Builds and trains neural networks: layers, attention, losses and optimizers, with PyTorch's names.", AI + "layers-and-models.html"),
+        ("tensor", "Tensors", "Computes on arrays of any shape.", AI + "tensors.html"),
+        ("learn", "Classical machine learning", "scikit-learn's models written in Dovy, with no Python: regression, trees, random forests, k-means and pipelines.", AI + "classical-machine-learning.html"),
+    ],
+    PYTHON: [
+        ("interop.python.sklearn", "scikit-learn", "Calls scikit-learn itself, for the models Dovy's own version does not have.", LIBS + "#scikit-learn"),
+        ("interop.python.numpy", "NumPy", "Shares arrays with NumPy, without a copy.", "docs/15-interoperability.html#typed-numpy"),
+        ("interop.python.pandas", "pandas", "Filters, groups and joins tables, from CSV, Parquet and JSON files.", LIBS + "#dataframes"),
+        ("interop.python.polars", "Polars", "Queries large tables, read from disk only as needed.", LIBS + "#dataframes"),
+        ("interop.python.scipy", "SciPy", "Optimization, statistics, signals and integrals.", LIBS + "#scipy"),
+        ("interop.python.matplotlib", "matplotlib", "Draws charts, saved as images or shown in a notebook.", LIBS + "#plotting"),
+        ("interop.python.huggingface", "Hugging Face", "Splits text into tokens, and downloads models from the Hub.", LIBS + "#hugging-face"),
+        ("interop.python.opencv", "OpenCV", "Reads, changes and analyses images and video.", LIBS + "#images-and-video"),
+    ],
+}
 # The parts of Dovy-UI for one system each, folded under "Read more".
 UI_PARTS = "Dovy-UI for each system"
 WINDOWS, RENDERING = "dovy-ui/getting-started.html#a-window", "dovy-ui/rendering.html"
@@ -125,7 +148,7 @@ def grouped(index):
     groups = [(title, keep(rows)) for title, rows in GROUPS]
     known = {r[0] for _, rows in GROUPS for r in rows} | {r[0] for r in PARTS}
     new = [(p, p["name"], p["description"].rstrip(".") + ".", None) for n, p in sorted(pub.items()) if n not in known]
-    return [g for g in groups + [(MORE, new)] if g[1]], keep(PARTS)
+    return [g for g in groups + [(MORE, new)] if g[1] or g[0] in INCLUDED], keep(PARTS)
 
 
 def card(p, title, line, guide):
@@ -134,6 +157,12 @@ def card(p, title, line, guide):
     link = f'<a href="{e(guide)}">Guide</a>' if guide else f'<a href="{e(source)}">Source</a>'
     return (f'          <li id="pkg-{e(name)}"><strong>{e(title)}</strong><span class="pkg-v">{e(p["version"])}</span>'
             f'<p>{e(line)}</p><code>dovy add {e(name)}</code>{link}</li>\n')
+
+
+def included(name, title, line, guide):
+    e, needs = html.escape, "Uses Python" if ".python." in name else "With Dovy"
+    return (f'          <li id="pkg-{e(name)}"><strong>{e(title)}</strong><span class="pkg-v">{needs}</span>'
+            f'<p>{e(line)}</p><code>import dovy.{e(name)}</code><a href="{e(guide)}">Guide</a></li>\n')
 
 
 def slug(title):
@@ -145,7 +174,7 @@ def ecosystem(index):
     out = '\n'
     for title, rows in groups:
         out += f'      <h3 class="sub" id="{slug(title)}">{html.escape(title)}</h3>\n      <ul class="pkgs">\n'
-        out += "".join(card(*r) for r in rows) + '      </ul>\n'
+        out += "".join(included(*r) for r in INCLUDED.get(title, [])) + "".join(card(*r) for r in rows) + '      </ul>\n'
         if parts and any(r[0]["name"] == "ui" for r in rows):
             out += (f'      <details class="more" id="{slug(UI_PARTS)}"><summary>Read more: {UI_PARTS}</summary>\n'
                     '      <ul class="pkgs">\n' + "".join(card(*r) for r in parts) + '      </ul>\n      </details>\n')
@@ -156,11 +185,10 @@ def home(index):
     groups, parts = grouped(index)
     out = '\n'
     for title, rows in groups:
-        links = [f'<a href="ecosystem.html#pkg-{html.escape(r[0]["name"])}">{html.escape(r[1])}</a>' for r in rows]
+        names = [(r[0], r[1]) for r in INCLUDED.get(title, [])] + [(r[0]["name"], r[1]) for r in rows]
+        links = [f'<a href="ecosystem.html#pkg-{html.escape(n)}">{html.escape(t)}</a>' for n, t in names]
         if parts and any(r[0]["name"] == "ui" for r in rows):
             links.append(f'<a href="ecosystem.html#{slug(UI_PARTS)}">{UI_PARTS}</a>')
-        # A long list takes two columns of the page, one of packages new to
-        # GROUPS the whole width.
         out += f'        <div><dt>{html.escape(title)}</dt><dd>{"".join(links)}</dd></div>\n'
     return out + '        '
 
