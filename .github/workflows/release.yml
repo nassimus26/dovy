@@ -188,6 +188,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" editors/vscode/dovy.vsix --clobber --repo "$GITHUB_REPOSITORY"
+      # The window that runs the books' drawing programs, for a reader who
+      # wants it without the site: the file served at dovy.cc/books-web-window.zip
+      # (tools/site/books_window.py writes it).
+      - name: Attach the books' window
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" site/books-web-window.zip --clobber --repo "$GITHUB_REPOSITORY"
       # The same .vsix to the Visual Studio Marketplace, by trusted publishing:
       # the publisher `nmoualek` trusts this workflow (release.yml of
       # nassimus26/dovy, no environment) through GitHub's OIDC token, so no

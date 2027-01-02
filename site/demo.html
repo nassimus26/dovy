@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy book examples you can run</title>
-<meta name="description" content="1087 examples and exercise solutions from the four Dovy books, with the output each prints. 525 of them run on dovy.cc in Dovy's script sandbox.">
+<meta name="description" content="1093 examples and exercise solutions from the Dovy books, with the output each prints. 531 of them run on dovy.cc in Dovy's script sandbox.">
 <meta property="og:title" content="Dovy book examples you can run">
-<meta property="og:description" content="1087 examples and exercise solutions from the four Dovy books, with the output each prints. 525 of them run on dovy.cc in Dovy's script sandbox.">
+<meta property="og:description" content="1093 examples and exercise solutions from the Dovy books, with the output each prints. 531 of them run on dovy.cc in Dovy's script sandbox.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/demo.html">
@@ -18,7 +18,7 @@
 <meta name="twitter:card" content="summary">
 <meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:title" content="Dovy book examples you can run">
-<meta name="twitter:description" content="1087 examples and exercise solutions from the four Dovy books, with the output each prints. 525 of them run on dovy.cc in Dovy's script sandbox.">
+<meta name="twitter:description" content="1093 examples and exercise solutions from the Dovy books, with the output each prints. 531 of them run on dovy.cc in Dovy's script sandbox.">
 <link rel="canonical" href="https://dovy.cc/demo.html">
 <script type="application/ld+json">
 {
@@ -26,7 +26,7 @@
   "@graph": [{
   "@type": "WebPage",
   "name": "Dovy book examples you can run",
-  "description": "1087 examples and exercise solutions from the four Dovy books, with the output each prints. 525 of them run on dovy.cc in Dovy's script sandbox.",
+  "description": "1093 examples and exercise solutions from the Dovy books, with the output each prints. 531 of them run on dovy.cc in Dovy's script sandbox.",
   "url": "https://dovy.cc/demo.html",
   "inLanguage": "en",
   "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
@@ -82,7 +82,7 @@
   <section class="band play">
     <div class="wrap">
       <h1 class="as-h2">Book examples you can run</h1>
-      <p class="section-lead">1087 examples from the four Dovy books, with the solutions of the exercises and the output each one prints. 525 of them run right here: change them and run them again.</p>
+      <p class="section-lead">1093 examples from the Dovy books, with the solutions of the exercises and the output each one prints. 531 of them run right here: change them and run them again.</p>
       <div class="play-bar">
         <label>Book <select id="demo-book"></select></label>
         <label>Chapter <select id="demo-chapter"></select></label>
@@ -97,13 +97,24 @@
       </div>
       <div class="code-card play-card">
         <div class="code-head"><span></span><span></span><span></span><em id="demo-file">example.dovy</em></div>
-        <textarea id="play-code" spellcheck="false" aria-label="Dovy code"></textarea>
+        <div class="play-edit"><pre class="play-paint" aria-hidden="true"><code class="dovy frag" id="play-paint"></code></pre><textarea id="play-code" wrap="off" spellcheck="false" aria-label="Dovy code"></textarea></div>
       </div>
+      <style>
+        /* The colours of the code: the text box is see-through, and a copy of its text, coloured, lies under it. */
+        .play-edit { position: relative; }
+        .play-edit .play-paint { position: absolute; inset: 0; margin: 0; padding: 18px 20px; overflow: hidden; pointer-events: none; font: 13.5px/1.6 var(--mono); tab-size: 4; white-space: pre; color: var(--code-ink); }
+        .play-edit .play-paint code { display: block; font: inherit; white-space: pre; }
+        .play-edit textarea { position: relative; white-space: pre; overflow: auto; color: transparent; caret-color: var(--code-ink); }
+      </style>
       <pre class="run-out play-out" id="play-out" aria-live="polite" hidden></pre>
-      <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the <a href="books-code.html">code of the books</a>.</p>
+      <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the <a href="books-code.html">code of the books</a>. An example that draws opens a window: it runs in your browser, with no files or network, and is stopped after one second.</p>
     </div>
   </section>
 </main>
+<dialog class="ui-dialog" id="ui-dialog" aria-label="Your program's window">
+  <div class="code-head"><span></span><span></span><span></span><em>Your program</em><button type="button" class="ui-close" aria-label="Close the window">&times;</button></div>
+  <div class="ui-screen"></div>
+</dialog>
 
 <footer class="foot">
   <div class="wrap foot-grid">
@@ -137,17 +148,27 @@
   let BOOKS = [];
   const fill = (select, items) => { select.length = 0; items.forEach((x, i) => select.add(new Option(x.title || label(x), i))); };
   const current = () => BOOKS[book.value].chapters[chapter.value].examples[example.value];
+  // The coloured copy under the text box; common.js has the colours.
+  const paint = () => {
+    const under = $("play-paint");
+    under.textContent = code.value + "\n";
+    if (typeof highlight === "function") highlight(under);
+    under.parentElement.scrollTop = code.scrollTop; under.parentElement.scrollLeft = code.scrollLeft;
+  };
+  code.addEventListener("input", paint);
+  code.addEventListener("scroll", () => { const under = $("play-paint").parentElement; under.scrollTop = code.scrollTop; under.scrollLeft = code.scrollLeft; });
+  window.addEventListener("load", paint);
   const show = () => {
     const e = current();
-    code.value = e.code; out.className = "run-out play-out";
+    code.value = e.code; paint(); out.className = "run-out play-out";
     run.disabled = !e.run; out.hidden = e.run; out.textContent = e.run ? "" : e.out || "(no output)";
-    note.textContent = e.run ? "" : "The book’s output is below. Use the Dovy command locally and include any earlier definitions or files the chapter specifies.";
-    file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title;
+    note.textContent = e.window ? "This program draws: Run opens its window." : e.run ? "" : "The book’s output is below. Use the Dovy command locally and include any earlier definitions or files the chapter specifies.";
+    file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title + " · " + e.name;
     history.replaceState(null, "", "#" + [book.value, chapter.value, example.value].join("-"));
   };
   const pickChapter = () => { fill(example, BOOKS[book.value].chapters[chapter.value].examples); show(); };
   const load = async (i) => {
-    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=83722940")).json()).chapters;
+    if (!BOOKS[i].chapters) BOOKS[i].chapters = (await (await fetch("demo-book-" + (Number(i) + 1) + ".json?v=45547210")).json()).chapters;
   };
   const pickBook = async () => { await load(book.value); fill(chapter, BOOKS[book.value].chapters); pickChapter(); };
   const label = (e) => (e.run ? "▶ " : "") + e.name;
@@ -171,8 +192,19 @@
     }
     fill(example, BOOKS[book.value].chapters[chapter.value].examples); lastOf(example); show();
   });
+  // An example that draws: the window of ui-demo/sketch reads the code from `dovyCode`.
+  // common.js closes the dialog and empties it.
+  const draw = () => {
+    const dialog = $("ui-dialog"), frame = document.createElement("iframe");
+    window.dovyCode = code.value;
+    frame.src = "ui-demo/sketch/index.html";
+    frame.title = "Your program's window";
+    dialog.querySelector(".ui-screen").replaceChildren(frame);
+    if (!dialog.open) dialog.showModal();
+  };
   async function go() {
     if (!current().run) return;
+    if (current().window) { draw(); return; }
     run.disabled = true; out.hidden = false; out.className = "run-out play-out"; out.textContent = "Running…";
     try {
       const r = await fetch("/demo/play/run", { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.value });
@@ -187,9 +219,9 @@
   run.addEventListener("click", go);
   code.addEventListener("keydown", (e) => {
     if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "n" || e.key === "N" || e.key === "Enter")) { e.preventDefault(); go(); }
-    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); paint(); }
   });
-  BOOKS = ["Dovy from Zero", "Fluent in Dovy", "Advanced Dovy", "The Dovy Way"].map((title) => ({ title }));
+  BOOKS = ["Dovy from Zero", "Fluent in Dovy", "Advanced Dovy", "The Dovy Way", "Data Science and AI", "Apps and User Interfaces"].map((title) => ({ title }));
   fill(book, BOOKS);
   (async () => {
     const want = (location.hash.match(/^#(\d+)-(\d+)-(\d+)$/) || []).slice(1).map(Number);
