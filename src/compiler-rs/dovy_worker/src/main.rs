@@ -65,6 +65,8 @@ mod project {
         /// For each file, the index of its project in `scopes`.
         pub file_scope: Vec<usize>,
         pub scopes: Vec<dovy_hir::ProjectScope>,
+        /// The runner of the tests imports `perf`; a script has none.
+        pub perf: bool,
     }
 
     impl Unit {
@@ -122,6 +124,7 @@ fn frontend(path: Option<&Path>, _out: &Path) -> Result<((), dovy_mir::Program),
     let text = std::fs::read_to_string(path).map_err(|e| eprintln!("error: cannot read {}: {e}", path.display()))?;
     let name = package_name(&path.file_stem().unwrap_or_default().to_string_lossy());
     let mut unit = project::Unit {
+        perf: false,
         name,
         files: vec![project::File {
             display: path.display().to_string(),

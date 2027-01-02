@@ -104,7 +104,7 @@ pub(crate) unsafe fn walk_records(
                 }
                 let next = word(a);
                 if dovy(word(a + 8))
-                    && after_call(low, word(a + 8))
+                    && unsafe { after_call(low, word(a + 8)) }
                     && (next == 0 || (next > a && next < high && next.is_multiple_of(8)))
                 {
                     break;
