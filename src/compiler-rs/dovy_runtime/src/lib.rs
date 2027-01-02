@@ -1368,6 +1368,15 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
     }
 }
 
+/// How many elements of `size` bytes the block holds that a list with room
+/// for `cap` of them gets: what its size class has beyond that, the list
+/// uses rather than wastes, and is next moved that much later.
+fn whole_block(cap: usize, size: usize) -> usize {
+    let bytes = LIST_HEAD + cap * size;
+    let room = pool::block_size(bytes);
+    if size > 0 && room >= bytes + size { (room - LIST_HEAD) / size } else { cap }
+}
+
 /// `dovy_rt_list_reserve` for a list that has a block.
 ///
 /// # Safety
@@ -1399,7 +1408,7 @@ unsafe extern "C" fn reserve_more(
         if unique && need <= cap {
             return;
         }
-        let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
+        let cap = if need > cap { whole_block(need.max(cap + cap / 2).max(4), size) } else { cap };
         if unique {
             let bytes = LIST_HEAD + cap * size;
             let new = if counts_live() { freed::grow(old, bytes) } else { pool::realloc(old, bytes) };

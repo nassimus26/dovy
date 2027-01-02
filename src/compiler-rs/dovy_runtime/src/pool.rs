@@ -521,6 +521,12 @@ pub(crate) unsafe fn dealloc_at_hand(p: *mut u8) -> bool {
     true
 }
 
+/// The bytes of the block that `alloc` gives for `size` of them, as far as
+/// its class says it.
+pub(crate) fn block_size(size: usize) -> usize {
+    if size <= LARGEST { class_size(class_for(size)) } else { size }
+}
+
 /// A block of at least `size` bytes; null if no memory could be had.
 #[inline]
 pub(crate) fn alloc(size: usize) -> *mut u8 {
