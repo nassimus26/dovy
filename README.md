@@ -365,7 +365,7 @@ The same steps are on [dovy.cc](https://dovy.cc/roadmap.html).
 | 6. Smart compiler: proves what the code already says | 🔄 99% | A type can carry a condition (`type Port = Int where it in 1..65535`), an ordinary `if` becomes a proof, and a check the compiler proves is removed. The design is in ([chapter 32](spec/32-facts.md), [chapter 33](spec/33-costs-states-compatibility.md)); the first two of three stages are built in both compilers, and the third in part |
 | 7. Version 0.6 | 🔄 89% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Version 0.7: every platform and every GPU | 🔄 31% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 0.6** (phases 0 to 5 and 7; the smart compiler, step 6, is part of 0.6 and not counted here yet) | **about 96%** | Everything a team needs every day, with nothing needed from outside the project |
+| **Total to 0.6** (phases 0 to 5 and 7; the smart compiler, step 6, is part of 0.6 and not counted here yet) | **about 97%** | Everything a team needs every day, with nothing needed from outside the project |
 
 ## The specification
 

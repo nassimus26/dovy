@@ -69,9 +69,9 @@ Inside a phase, each step carries its weight, its share of the phase's effort. T
 
 Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, the cache and broker became two steps of their own on 2026-12-15, Dovy-AI grew when classical machine learning was added, and Phase 7 grew with Rust crates, Python packages, Dovy as a Java library, scripts (chapter 31), Go interop (15.11) and shared hosting (31.11, 0.5 unit on 2026-12-18). On 2026-12-20 database schema versioning (24.6) became a Phase 7 row of 7% with no new units: the other rows' weights were scaled down by the same proportion (rounded), so Phase 7 stays at 15.5 units. On 2026-12-21 validation in full (24.1) became the Phase 7 row 7.4 of 3%, also with no new units, taken from the three largest rows (WebAssembly, Rust crates, stable APIs), one point each. On 2026-12-22 Dovy-3D (a 3D library, `products/3d/`) became the Phase 7 row 7.7 with one new unit (Phase 7 16.5 units, all 127.2): its 6% was taken from the six largest rows (WebAssembly, Rust crates, the registry, stable APIs, schema versioning, monitoring), one point each. On 2026-12-23 serialization in every format (24.2) became Phase 7 row 7.8 of 3% with no new units: one point each came from WebAssembly, Rust crates and the package registry, the three largest rows, and Phase 7 stays at 42%.
 
-**To 0.6: about 96%** (110.4 of 115.2 units of work): every phase but version 0.7 (Phase 8), without the migration demo, which is set aside for later. This is the figure dovy.cc and the README lead with: 0.6 is the version a team can use every day, and it needs nothing from outside the project, while its stable release on every platform (Phase 8) waits for outside users, a real service to migrate and an outside security review. When a row's Done changes, this figure changes with the overall one: the units done in Phases 0 to 5 and 7, over 115.2. The language evolution (step 6) is part of 0.6 too: it has its own figure and is not counted in this one yet.
+**To 0.6: about 97%** (112.1 of 115.2 units of work): every phase but version 0.7 (Phase 8), without the migration demo, which is set aside for later. This is the figure dovy.cc and the README lead with: 0.6 is the version a team can use every day, and it needs nothing from outside the project, while its stable release on every platform (Phase 8) waits for outside users, a real service to migrate and an outside security review. When a row's Done changes, this figure changes with the overall one: the units done in Phases 0 to 5 and 7, over 115.2. The language evolution (step 6) is part of 0.6 too: it has its own figure and is not counted in this one yet.
 
-**Overall: about 87%** (113.4 of 130.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 63% (81.5 of 130.2).
+**Overall: about 88%** (115.3 of 130.2 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 66% (86.0 of 130.2).
 
 ### Phase 0. Foundation: 100%
 
@@ -157,7 +157,7 @@ Six products written in Dovy, each a project of its own and a step of this phase
 | ✅ | 5.1 Database: Dovy-DB | 100% | 16.5 |
 | ✅ | 5.2 Distributed cache: Dovy-Cache | 100% | 7 |
 | ✅ | 5.3 Message broker: Dovy-Broker | 100% | 9 |
-| 🔄 | 5.4 Deep learning: Dovy-AI | 92% | 16.5 |
+| 🔄 | 5.4 Deep learning: Dovy-AI | 93% | 16.5 |
 | 🔄 | 5.5 User interfaces: Dovy-UI | 98% | 12 |
 | 🔄 | 5.6 Workflows and jobs: Dovy-Flow | 95% | 3 |
 
