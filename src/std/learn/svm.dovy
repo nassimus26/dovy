@@ -554,8 +554,10 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
     pub var coef: Tensor<f64> = tensor([], [0, 0])
     pub var intercept: Tensor<f64> = tensor([], [0])
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
-        let (v, n, d) = matrix(x, "LinearSVC")
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { fitSparse(sparse(x), y) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) {
+        let (n, d) = (x.rows, x.columns)
         let labels = labelsOf(y, n, "LinearSVC")
         classes = severalClasses(labels, "LinearSVC")
         var costs = repeatedF(C, n)
@@ -570,7 +572,7 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
         var b: List<f64> = []
         for cl in againstTheRest(classes) {
             let signs = labels.map { if it == cl { 1.0 } else { -1.0 } }
-            let fitted = marginDescent(v, n, d, signs, costs)
+            let fitted = marginDescent(x, signs, costs)
             w.addAll(fitted.slice(0, d))
             b.add(fitted[d])
         }
@@ -578,7 +580,8 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
         intercept = tensor(b, [b.count])
     }
 
-    fun marginDescent(v: List<f64>, n: Int, d: Int, y: List<f64>, costs: List<f64>): List<f64> {
+    fun marginDescent(x: Sparse, y: List<f64>, costs: List<f64>): List<f64> {
+        let (n, d) = (x.rows, x.columns)
         let squared = loss == MarginLoss.SquaredHinge
         let bias = if fitIntercept { 1.0 } else { 0.0 }
         var w = repeatedF(0.0, d + 1)
@@ -586,8 +589,8 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
         var norms: List<f64> = []
         for i in 0..<n {
             var s = bias
-            for j in 0..<d {
-                s += v[i * d + j] * v[i * d + j]
+            for p in x.starts[i]..<x.starts[i + 1] {
+                s += x.values[p] * x.values[p]
             }
             norms.add(s)
         }
@@ -597,10 +600,7 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
             var low = 1.0e308
             for i in random.permutation(n) {
                 let extra = if squared { 0.5 / costs[i] } else { 0.0 }
-                var s = w[d] * bias
-                for j in 0..<d {
-                    s += v[i * d + j] * w[j]
-                }
+                let s = w[d] * bias + x.dotRow(i, w)
                 let g = y[i] * s - 1.0 + extra * a[i]
                 var pg = g
                 if a[i] == 0.0 {
@@ -618,8 +618,8 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
                     }
                     a[i] = next
                     let move = (next - old) * y[i]
-                    for j in 0..<d {
-                        w[j] = w[j] + move * v[i * d + j]
+                    for p in x.starts[i]..<x.starts[i + 1] {
+                        w[x.indices[p]] = w[x.indices[p]] + move * x.values[p]
                     }
                     w[d] = w[d] + move * bias
                 }
@@ -640,6 +640,10 @@ pub class LinearSVC(pub C: Positive = 1.0, pub loss: MarginLoss = MarginLoss.Squ
     pub override fun classifies(): Bool = true
 
     pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+
+    pub override fun marginsSparse(x: Sparse): Tensor<f64>? = sparseScores(x, coef, intercept.toList(), "LinearSVC")
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = highestScore(sparseScores(x, coef, intercept.toList(), "LinearSVC"), classes)
 }
 
 // Linear support vector regression: errors below `epsilon` cost nothing.

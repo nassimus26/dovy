@@ -111,18 +111,20 @@ pub class GaussianNB(pub varSmoothing: Penalty = 1e-9) : Probabilistic {
 
 // The sum of each feature over the rows of each class, and the classes'
 // counts.
-internal fun classSums(v: List<f64>, n: Int, d: Int, codes: List<f64>, k: Int, what: String): (List<f64>, List<f64>) {
-    var sums = repeatedF(0.0, k * d)
+internal fun classSums(v: List<f64>, n: Int, d: Int, codes: List<f64>, k: Int, what: String): (List<f64>, List<f64>) = sparseSums(sparse(tensor(v, [n, d])), codes, k, what)
+
+internal fun sparseSums(x: Sparse, codes: List<f64>, k: Int, what: String): (List<f64>, List<f64>) {
+    var sums = repeatedF(0.0, k * x.columns)
     var counts = repeatedF(0.0, k)
-    for r in 0..<n {
+    for r in 0..<x.rows {
         let c = Int(codes[r])
         counts[c] += 1.0
-        for j in 0..<d {
-            let e = v[r * d + j]
+        for p in x.starts[r]..<x.starts[r + 1] {
+            let e = x.values[p]
             if e < 0.0 {
                 fail("${what} takes counts, which are not below 0: ${e}")
             }
-            sums[c * d + j] += e
+            sums[c * x.columns + x.indices[p]] += e
         }
     }
     return (sums, counts)
@@ -138,16 +140,24 @@ pub class MultinomialNB(pub alpha: Penalty = 1.0, pub fitPrior: Bool = true) : P
     pub var featureLogProb: Tensor<f64> = tensor([], [0, 0])
     pub var classLogPrior: List<f64> = []
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
-        let (v, n, d) = matrix(x, "MultinomialNB")
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { fitSparse(sparse(x), y) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) {
+        let (n, d) = (x.rows, x.columns)
         let (codes, cl) = encoded(labelsOf(y, n, "MultinomialNB"))
-        let (sums, counts) = classSums(v, n, d, codes, cl.count, "MultinomialNB")
+        let (sums, counts) = sparseSums(x, codes, cl.count, "MultinomialNB")
         classes = cl
         featureLogProb = tensor(smoothedLogs(sums, cl.count, d, alpha), [cl.count, d])
         classLogPrior = logPriors(counts, fitPrior)
     }
 
     pub fun predictProba(x: Tensor<f64>): Tensor<f64> = normalized(linearScores(x, featureLogProb, column(classLogPrior, classes.count), "MultinomialNB").toList(), x.shape[0], classes.count)
+
+    fun sparseProba(x: Sparse): Tensor<f64> = normalized(sparseScores(x, featureLogProb, classLogPrior, "MultinomialNB").toList(), x.rows, classes.count)
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = mostLikely(sparseProba(x), classes)
+
+    pub override fun chancesSparse(x: Sparse): Chances? = Chances(classes, sparseProba(x))
 
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
@@ -179,11 +189,13 @@ pub class ComplementNB(pub alpha: Penalty = 1.0, pub norm: Bool = false) : Proba
     pub var classes: List<Int> = []
     pub var featureLogProb: Tensor<f64> = tensor([], [0, 0])
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
-        let (v, n, d) = matrix(x, "ComplementNB")
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { fitSparse(sparse(x), y) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) {
+        let (n, d) = (x.rows, x.columns)
         let (codes, cl) = encoded(labelsOf(y, n, "ComplementNB"))
         let k = cl.count
-        let (sums, _) = classSums(v, n, d, codes, k, "ComplementNB")
+        let (sums, _) = sparseSums(x, codes, k, "ComplementNB")
         var others = repeatedF(0.0, k * d)
         for j in 0..<d {
             var total = 0.0
@@ -213,6 +225,12 @@ pub class ComplementNB(pub alpha: Penalty = 1.0, pub norm: Bool = false) : Proba
 
     pub fun predictProba(x: Tensor<f64>): Tensor<f64> = normalized(linearScores(x, featureLogProb, column(repeatedF(0.0, classes.count), classes.count), "ComplementNB").toList(), x.shape[0], classes.count)
 
+    fun sparseProba(x: Sparse): Tensor<f64> = normalized(sparseScores(x, featureLogProb, repeatedF(0.0, classes.count), "ComplementNB").toList(), x.rows, classes.count)
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = mostLikely(sparseProba(x), classes)
+
+    pub override fun chancesSparse(x: Sparse): Chances? = Chances(classes, sparseProba(x))
+
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
     pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
@@ -229,12 +247,34 @@ pub class BernoulliNB(pub alpha: Penalty = 1.0, pub binarize: f64 = 0.0, pub fit
     pub var featureLogProb: Tensor<f64> = tensor([], [0, 0])
     pub var classLogPrior: List<f64> = []
 
-    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
-        let (v, n, d) = matrix(x, "BernoulliNB")
-        let (codes, cl) = encoded(labelsOf(y, n, "BernoulliNB"))
-        let k = cl.count
-        let level = binarize
-        let (sums, counts) = classSums(v.map { if it > level { 1.0 } else { 0.0 } }, n, d, codes, k, "BernoulliNB")
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { learn(present(x), y) }
+
+    fun present(x: Tensor<f64>): Sparse = sparse(x.map { if it > binarize { 1.0 } else { 0.0 } })
+
+    // 1 for the features that are there, and no others.
+    fun there(x: Sparse): Sparse {
+        if binarize < 0.0 {
+            fail("BernoulliNB: with binarize below 0, zeros count as there, and sparse samples do not hold them")
+        }
+        var starts = [0]
+        var at: List<Int> = []
+        for i in 0..<x.rows {
+            for p in x.starts[i]..<x.starts[i + 1] {
+                if x.values[p] > binarize {
+                    at.add(x.indices[p])
+                }
+            }
+            starts.add(at.count)
+        }
+        return Sparse(x.rows, x.columns, starts, at, repeatedF(1.0, at.count))
+    }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) { learn(there(x), y) }
+
+    fun learn(x: Sparse, y: Tensor<f64>) {
+        let (codes, cl) = encoded(labelsOf(y, x.rows, "BernoulliNB"))
+        let (k, d) = (cl.count, x.columns)
+        let (sums, counts) = sparseSums(x, codes, k, "BernoulliNB")
         var logs: List<f64> = []
         for c in 0..<k {
             for j in 0..<d {
@@ -246,24 +286,25 @@ pub class BernoulliNB(pub alpha: Penalty = 1.0, pub binarize: f64 = 0.0, pub fit
         classLogPrior = logPriors(counts, fitPrior)
     }
 
-    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
-        let (v, n, d) = matrix(x, "BernoulliNB")
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = probabilities(present(x))
+
+    fun probabilities(x: Sparse): Tensor<f64> {
+        let (k, d) = (classes.count, x.columns)
         checkFitted(featureLogProb.shape[1], d, "BernoulliNB")
-        let k = classes.count
-        let logs = featureLogProb.toList()
-        let absent = logs.map { (-(it.exp())).log1p() }
-        var joint: List<f64> = []
-        for r in 0..<n {
-            for c in 0..<k {
-                var s = classLogPrior[c]
-                for j in 0..<d {
-                    s += if v[r * d + j] > binarize { logs[c * d + j] } else { absent[c * d + j] }
-                }
-                joint.add(s)
-            }
+        // Every feature absent, then what each one there changes.
+        var start = classLogPrior
+        var change: List<f64> = []
+        for (i, e) in featureLogProb.toList().indexed() {
+            let absent = (-(e.exp())).log1p()
+            start[i / d] += absent
+            change.add(e - absent)
         }
-        return normalized(joint, n, k)
+        return normalized(sparseScores(x, tensor(change, [k, d]), start, "BernoulliNB").toList(), x.rows, k)
     }
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = mostLikely(probabilities(there(x)), classes)
+
+    pub override fun chancesSparse(x: Sparse): Chances? = Chances(classes, probabilities(there(x)))
 
     pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
 
