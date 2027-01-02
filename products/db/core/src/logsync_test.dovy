@@ -537,6 +537,13 @@ test "a crash at any moment loses nothing that a commit or a read told" {
                     }
                 }
             }
+            // On a slow machine the first commit takes longer than that.
+            for _ in 0..<10000 {
+                if told.all().count > 0 {
+                    break
+                }
+                sleep(1ms)
+            }
             sleep(Duration(nanos = 15000000 + 2700000 * seed))
             // The power goes, and what still runs reaches no disk.
             disk.setFaults(DiskFaults(tornWrites = true, writeError = 1.0, seed = seed))

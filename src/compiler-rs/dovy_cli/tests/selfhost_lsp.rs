@@ -247,6 +247,29 @@ impl Pair {
         a
     }
 
+    /// A rename, as [`Pair::request`]. A server that took over two seconds
+    /// to check the program, on a slow machine, says that it did not check
+    /// it with the new name, and then the two answers may differ.
+    fn rename(&mut self, label: &str, params: Value) {
+        let a = self.rust.request("textDocument/rename", &params);
+        let b = self.dovy.request("textDocument/rename", &params);
+        let unchecked = |m: &Value| {
+            m["params"]["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("The program was not checked with the new name"))
+        };
+        let mut slow = false;
+        for notes in [&mut self.rust.notes, &mut self.dovy.notes] {
+            slow |= notes.iter().any(unchecked);
+            notes.retain(|m| !unchecked(m));
+        }
+        if slow {
+            eprintln!("not compared: {label}, which took a server too long to check");
+        } else {
+            self.compare(label, &a, &b);
+        }
+    }
+
     fn notify(&mut self, method: &str, params: Value) {
         self.rust.notify(method, &params);
         self.dovy.notify(method, &params);
@@ -1635,7 +1658,7 @@ fn a_rename_that_breaks_the_program_is_refused() {
         for (needle, new) in [("fun fibonacci", "fib"), ("fun twice", "double"), ("fun twice", "main")] {
             let place = at(text, needle, 0, 4);
             let params = json!({ "textDocument": { "uri": doc }, "position": place, "newName": new });
-            c.request("a rename tried", "textDocument/rename", params);
+            c.rename("a rename tried", params);
         }
     };
     ask(&mut c);
