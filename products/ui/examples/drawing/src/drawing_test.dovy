@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovy.ui.*
+
+test "the controls change the drawing" {
+    let screen = render(width = 640, height = 400) { Drawing() }
+    let before = screen.image().png()
+    screen.find(byLabel("Colour")).click()
+    screen.find(byLabel("Sky")).click()
+    assert(screen.image().png() != before)
+    expect(screen.find(byLabel("A flower with 8 petals"))).toFindOne()
+    screen.find(byLabel("Petals")).click()
+    screen.press(Key.Right)
+    expect(screen.find(byLabel("A flower with 8 petals"))).toFindNone()
+}

@@ -19,6 +19,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | `kafka` | `src/packages/kafka*` | The Kafka client | `dovy` |
 | `keystores` | `src/packages/keystore-*` | Key stores (Java key stores) | `dovy` |
 | `ml-native` | `src/packages/xgboost`, `src/packages/lightgbm`, `src/packages/onnxruntime` | XGBoost, LightGBM and ONNX Runtime through their C APIs, and `ml` layers exported to ONNX: models run with no Python | `dovy` |
+| `charts` | `src/packages/plotly` | Interactive charts drawn by plotly.js, with no Python ([guide](23-data-science-libraries.md#interactive-charts)) | `dovy` |
 
 `core` is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's [`dovy.toml`](../dovy.toml) as a [workspace](../spec/12-modules-and-packages.md) with one group per module. The `dovy` tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as `products/ui/` before Phase 5, is a module with no packages, and building it does nothing.
 

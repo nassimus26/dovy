@@ -218,7 +218,7 @@
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li><code>dovy repl</code> can attach to a paused program and evaluate expressions in the current frame.</li>
-<li><code>dovy run --watch</code> replaces the code of changed functions in a running dev build. State is kept when the layout of types has not changed.</li>
+<li><code>dovy run --watch</code> loads changed and new functions and types into a running Dovy-UI program, which keeps its state (<a href="30-user-interfaces.html#308-tooling">30.8</a>). It restarts when a type it uses has other fields.</li>
 <li>Scripts that a shipped program loads at run time are reloaded when their files change, in release builds too (<a href="31-scripting.html#316-hot-reload">31.6</a>).</li>
 </ul>
 </details>

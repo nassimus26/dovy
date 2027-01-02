@@ -447,16 +447,21 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     // defined after the functions (see below). In a mixed build, what must
     // exist once has a name the parts share, and the first part defines it.
     let shared = |cx: &mut Ctx, kind: dovy_codegen::Shared, i: usize, writable: bool| {
-        if split || *hot != dovy_codegen::Hot::Off {
+        if let dovy_codegen::Hot::Patch { n, shared, .. } = hot {
+            match shared.get(&(kind, i)) {
+                Some(name) => return cx.program_data(name).map_err(|e| err("declaring data")(&e)),
+                None => {
+                    let name = dovy_codegen::hot_symbol(&dovy_codegen::shared_symbol(kind, i), *n);
+                    cx.module.declare_data(&name, Linkage::Export, writable, false)
+                }
+            }
+        } else if split || *hot != dovy_codegen::Hot::Off {
             let name = dovy_codegen::shared_symbol(kind, i);
             let linkage = match (primary, hot) {
                 (false, _) => Linkage::Import,
                 (true, dovy_codegen::Hot::Exports) => Linkage::Export,
                 (true, _) => Linkage::Hidden,
             };
-            if !primary && cx.pointers {
-                return cx.program_data(&name).map_err(|e| err("declaring data")(&e));
-            }
             cx.module.declare_data(&name, linkage, writable, false)
         } else {
             cx.module.declare_anonymous_data(writable, false)
@@ -467,8 +472,24 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         let id = shared(&mut cx, dovy_codegen::Shared::Global, i as usize, true)?;
         cx.globals.push(id);
     }
-    for bytes in &program.data {
-        let id = cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?;
+    // A patch has the constants of its own functions only: it names the
+    // others, which are empty, and never reads them.
+    let used = |i: usize| match hot {
+        dovy_codegen::Hot::Patch { data, .. } => data[i],
+        _ => true,
+    };
+    let mut empty = None;
+    for (i, bytes) in program.data.iter().enumerate() {
+        let id = match empty {
+            Some(id) if !used(i) => id,
+            _ => cx.module.declare_anonymous_data(false, false).map_err(|e| err("declaring data")(&e))?,
+        };
+        if !used(i) && empty.is_none() {
+            let mut desc = DataDescription::new();
+            desc.define_zeroinit(8);
+            cx.module.define_data(id, &desc).map_err(|e| err("defining data")(&e))?;
+            empty = Some(id);
+        }
         cx.data.push(id);
         cx.data_len.push(bytes.len());
     }
@@ -568,14 +589,24 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
     // the debug information of object files without relocating it, and its
     // function addresses are offsets into that section (debug.rs).
     // `lazy let` cells: writable, zeroed.
-    let defined = if primary { cx.globals.len() } else { 0 };
-    for id in &cx.globals[..defined] {
+    // A patch defines those the running program does not have.
+    let defines = |kind: dovy_codegen::Shared, i: usize| match hot {
+        dovy_codegen::Hot::Patch { shared, .. } => !shared.contains_key(&(kind, i)),
+        _ => primary,
+    };
+    for (i, id) in cx.globals.iter().enumerate() {
+        if !defines(dovy_codegen::Shared::Global, i) {
+            continue;
+        }
         let mut desc = DataDescription::new();
         desc.define_zeroinit(dovy_mir::GLOBAL_BYTES as usize);
         desc.set_align(8);
         cx.module.define_data(*id, &desc).map_err(|e| err("defining a global")(&e))?;
     }
-    for (bytes, id) in program.data.iter().zip(&cx.data) {
+    for (i, (bytes, id)) in program.data.iter().zip(&cx.data).enumerate() {
+        if !used(i) {
+            continue;
+        }
         let mut desc = DataDescription::new();
         // An empty object would have no address of its own.
         let contents = if bytes.is_empty() { vec![0] } else { bytes.clone() };
@@ -585,7 +616,10 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         cx.module.define_data(*id, &desc).map_err(|e| err("defining data")(&e))?;
     }
     let word = program.ptr_bytes as usize;
-    for (vt, id) in program.vtables.iter().zip(&cx.vtables).take(if primary { usize::MAX } else { 0 }) {
+    for (i, (vt, id)) in program.vtables.iter().zip(&cx.vtables).enumerate() {
+        if !defines(dovy_codegen::Shared::VTable, i) {
+            continue;
+        }
         let mut desc = DataDescription::new();
         let first = VTABLE_HEADER_WORDS as usize;
         let mut bytes = vec![0u8; word * (first + vt.funcs.len())];
@@ -605,7 +639,10 @@ pub fn compile_with(program: &Program, isa: OwnedTargetIsa, options: &dovy_codeg
         }
         cx.module.define_data(*id, &desc).map_err(|e| err("defining a method table")(&e))?;
     }
-    for (info, id) in program.type_infos.iter().zip(&cx.type_infos).take(if primary { usize::MAX } else { 0 }) {
+    for (i, (info, id)) in program.type_infos.iter().zip(&cx.type_infos).enumerate() {
+        if !defines(dovy_codegen::Shared::TypeInfo, i) {
+            continue;
+        }
         let mut desc = DataDescription::new();
         // Drop, trace, flags, close, parent: the runtime's `TypeInfo`; then
         // the method table of a class in a hierarchy.

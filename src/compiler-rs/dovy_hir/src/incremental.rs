@@ -189,6 +189,8 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Session {
     parses: Vec<(u64, Parse)>,
+    /// What the last check compared of each file, by the hash of its text.
+    outlines: Vec<Option<(Option<u64>, std::rc::Rc<Outline>)>>,
     prelude: Option<Parse>,
     tys: TyTable,
     items: Option<u64>,
@@ -268,19 +270,17 @@ impl Session {
         (0..=files).map(|i| self.packages.get(i).map_or("", String::as_str)).collect()
     }
 
-    /// Check the package made of `files` (their texts, in order). The same
-    /// result as [`crate::check_package`] on their parses.
-    pub fn check(&mut self, files: &[&str]) -> (Hir, Vec<Diagnostic>) {
-        let mut stats = Stats::default();
-        // Whether the declarations' ids may have moved since the last check.
-        let mut remap = false;
+    /// Parse those of `files` that changed since the last check, and say how
+    /// many that was.
+    pub fn parse(&mut self, files: &[&str]) -> usize {
+        let mut parsed = 0;
         self.parses.truncate(files.len());
         for (i, text) in files.iter().enumerate() {
             let script = self.scripts.get(i).copied().unwrap_or(false);
             let h = hash(&(text, script));
             if self.parses.get(i).is_none_or(|(old, _)| *old != h) {
                 let p = if script { dovy_syntax::parse_snippet(text) } else { dovy_syntax::parse(text) };
-                stats.parsed += 1;
+                parsed += 1;
                 if i < self.parses.len() {
                     self.parses[i] = (h, p);
                 } else {
@@ -288,6 +288,16 @@ impl Session {
                 }
             }
         }
+        parsed
+    }
+
+    /// Check the package made of `files` (their texts, in order). The same
+    /// result as [`crate::check_package`] on their parses.
+    pub fn check(&mut self, files: &[&str]) -> (Hir, Vec<Diagnostic>) {
+        let mut stats = Stats::default();
+        // Whether the declarations' ids may have moved since the last check.
+        let mut remap = false;
+        stats.parsed = self.parse(files);
         if self.only_checks {
             let marked =
                 crate::facts_report::marks_no_fail(files.iter().copied().zip(self.parses.iter().map(|p| &p.1)));
@@ -310,8 +320,22 @@ impl Session {
         let scopes: Vec<(&str, &Vec<(String, String)>)> =
             self.scopes.iter().map(|s| (s.prefix.as_str(), &s.deps)).collect();
         let view = self.tests.as_ref().map(|t| (&t.test_files, t.runner));
-        let items = hash(&(items_fingerprint(&all), self.package_list(files.len()), &self.file_scope, scopes, view));
-        let split = split_items(&all);
+        // Each file's outline, the prelude's last.
+        let mut outlines = Vec::with_capacity(all.len());
+        self.outlines.resize_with(all.len(), || None);
+        // The prelude's is that of no text.
+        let keys = self.parses.iter().map(|(h, _)| Some(*h)).chain([None]);
+        for ((key, p), kept) in keys.zip(&all).zip(&mut self.outlines) {
+            let outline = match kept {
+                Some((k, o)) if *k == key => o.clone(),
+                _ => std::rc::Rc::new(Outline::of(p)),
+            };
+            *kept = Some((key, outline.clone()));
+            outlines.push(outline);
+        }
+        let all_items: Vec<u64> = outlines.iter().map(|o| o.items).collect();
+        let items = hash(&(all_items, self.package_list(files.len()), &self.file_scope, scopes, view));
+        let split = split_items(&outlines);
         let shape = hash(&(split.shape, items_scope(self, files.len())));
         if self.items != Some(items) {
             // The effects and lock facts read every header: found again.
@@ -390,7 +414,7 @@ impl Session {
         // become, which bodies elsewhere read without naming it (a `wrap`
         // that reads `call.site` gives every call of the function it wraps
         // a site argument): any change to one checks every body again.
-        let annotations = annotations_fingerprint(&all);
+        let annotations = hash(&outlines.iter().map(|o| o.annotations).collect::<Vec<_>>());
         if self.annotations.is_some_and(|a| a != annotations) && !stats.items_changed {
             stats.items_changed = true;
             self.cache.clear();
@@ -805,20 +829,37 @@ fn is_type(kind: dovy_syntax::SyntaxKind) -> bool {
     matches!(kind, PATH_TYPE | NULLABLE_TYPE | TUPLE_TYPE | FUN_TYPE | DYN_TYPE | ANY_TYPE | SOME_TYPE | SELF_TYPE)
 }
 
-fn split_items(files: &[Parse]) -> Split {
-    let (shape, headers) = split_pass(files, false);
-    let (rest, _) = split_pass(files, true);
-    Split { shape, rest, headers }
+fn split_items(files: &[std::rc::Rc<Outline>]) -> Split {
+    let headers = files.iter().flat_map(|f| f.headers.iter().cloned()).collect();
+    let of = |one: fn(&Outline) -> u64| hash(&files.iter().map(|f| one(f)).collect::<Vec<_>>());
+    Split { shape: of(|f| f.shape), rest: of(|f| f.rest), headers }
+}
+
+/// What a check compares of one file, found once for each text of it.
+struct Outline {
+    items: u64,
+    annotations: u64,
+    shape: u64,
+    rest: u64,
+    headers: Vec<Head>,
+}
+
+impl Outline {
+    fn of(p: &Parse) -> Outline {
+        let (shape, headers) = split_pass(p, false);
+        let (rest, _) = split_pass(p, true);
+        Outline { items: items_fingerprint(p), annotations: annotations_fingerprint(p), shape, rest, headers }
+    }
 }
 
 fn is_free(n: &SyntaxNode) -> bool {
     n.parent().is_some_and(|p| p.kind() == SOURCE_FILE)
 }
 
-fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
+fn split_pass(p: &Parse, skip_free: bool) -> (u64, Vec<Head>) {
     let mut shape = std::hash::DefaultHasher::new();
     let mut headers = Vec::new();
-    for p in files {
+    {
         let mut walk = p.syntax().preorder_with_tokens();
         while let Some(event) = walk.next() {
             let WalkEvent::Enter(el) = event else { continue };
@@ -881,7 +922,6 @@ fn split_pass(files: &[Parse], skip_free: bool) -> (u64, Vec<Head>) {
                 }
             }
         }
-        0xFFu8.hash(&mut shape);
     }
     (shape.finish(), headers)
 }
@@ -977,9 +1017,9 @@ pub(crate) fn hash<T: Hash + ?Sized>(t: &T) -> u64 {
 /// first pass reads. A body is reduced to its shape (`= expression`,
 /// `{ block }`, or broken), which decides whether its result type is
 /// inferred.
-fn items_fingerprint(files: &[Parse]) -> u64 {
+fn items_fingerprint(p: &Parse) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    for p in files {
+    {
         let mut walk = p.syntax().preorder_with_tokens();
         while let Some(event) = walk.next() {
             let WalkEvent::Enter(el) = event else { continue };
@@ -1007,16 +1047,15 @@ fn items_fingerprint(files: &[Parse]) -> u64 {
                 }
             }
         }
-        0xFFu8.hash(&mut h);
     }
     h.finish()
 }
 
 /// Every token of every annotation declaration, comments and spacing
 /// left out: their bodies included, which [`items_fingerprint`] skips.
-fn annotations_fingerprint(files: &[Parse]) -> u64 {
+fn annotations_fingerprint(p: &Parse) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    for p in files {
+    {
         for decl in p.syntax().descendants().filter(|n| n.kind() == ANNOTATION_DECL) {
             for t in decl.descendants_with_tokens().filter_map(|e| e.into_token()) {
                 if !t.kind().is_trivia() {
@@ -1025,7 +1064,6 @@ fn annotations_fingerprint(files: &[Parse]) -> u64 {
                 }
             }
         }
-        0xFFu8.hash(&mut h);
     }
     h.finish()
 }

@@ -880,6 +880,7 @@ core/BeforeInsert	pub annotation BeforeInsert on Function
 core/BeforeUpdate	pub annotation BeforeUpdate on Function
 core/BeforeWrite	pub annotation BeforeWrite on Function
 core/BelongsTo	pub annotation BelongsTo ( by : String ) on Field
+core/BindingName	pub annotation BindingName on Parameter
 core/Binds	pub annotation Binds ( key : any ContextBound ) on Function
 core/BitAnd	pub trait BitAnd < Rhs = Self , Out = Self >
 core/BitAnd.bitAnd	fun bitAnd ( other : Rhs ) : Out

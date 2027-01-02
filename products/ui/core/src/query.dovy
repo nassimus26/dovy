@@ -84,13 +84,13 @@ pub class Ref<T>(
 /// builds: `let field = ref<TextField>()`, then
 /// `TextField(..., modifier = Modifier.ref(field))` and
 /// `field.handle?.focus()`.
-pub fun ref<T>(): Ref<T> {
+pub fun ref<T>(@BindingName name: String = ""): Ref<T> {
     comptime if T.name == "" {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`ref` is called outside a component")
-    let at = w.claimSlot()
-    let old = w.slotAt(at)
+    let at = w.claimSlot(name)
+    let old = w.slotAt(at) { s -> (s as? Ref<T>) != null }
     if old != null {
         let r = old as? Ref<T>
         return r ?? fail(

@@ -829,6 +829,20 @@ mod imp {
         fn kill(pid: c_int, sig: c_int) -> c_int;
         fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
         fn nanosleep(request: *const [i64; 2], left: *mut [i64; 2]) -> c_int;
+        fn sigemptyset(set: *mut c_void) -> c_int;
+        fn sigaddset(set: *mut c_void, sig: c_int) -> c_int;
+        fn pthread_sigmask(how: c_int, set: *const c_void, old: *mut c_void) -> c_int;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        fn _NSGetEnviron() -> *mut *const *const c_char;
+        #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
+        #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
+        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
+        #[cfg_attr(target_os = "android", link_name = "__errno")]
+        fn errno_location() -> *mut c_int;
+    }
+
+    #[cfg(not(target_os = "android"))]
+    unsafe extern "C" {
         fn posix_spawnp(
             pid: *mut c_int,
             file: *const c_char,
@@ -849,16 +863,65 @@ mod imp {
         fn posix_spawnattr_setpgroup(attr: *mut c_void, group: c_int) -> c_int;
         fn posix_spawnattr_setsigmask(attr: *mut c_void, mask: *const c_void) -> c_int;
         fn posix_spawnattr_setsigdefault(attr: *mut c_void, set: *const c_void) -> c_int;
-        fn sigemptyset(set: *mut c_void) -> c_int;
-        fn sigaddset(set: *mut c_void, sig: c_int) -> c_int;
-        fn pthread_sigmask(how: c_int, set: *const c_void, old: *mut c_void) -> c_int;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        fn _NSGetEnviron() -> *mut *const *const c_char;
-        #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
-        #[cfg_attr(target_os = "linux", link_name = "__errno_location")]
-        #[cfg_attr(target_os = "freebsd", link_name = "__error")]
-        #[cfg_attr(target_os = "android", link_name = "__errno")]
-        fn errno_location() -> *mut c_int;
+    }
+
+    /// Android got `posix_spawn` with its version 9, and the action that
+    /// changes the folder with its version 14. A library that names a
+    /// function the system lacks does not load at all, so they are looked
+    /// up when a program is started, which fails with `ENOSYS` without
+    /// them.
+    #[cfg(target_os = "android")]
+    use spawning::*;
+    #[cfg(target_os = "android")]
+    mod spawning {
+        use super::{c_char, c_int, c_short, c_void};
+
+        unsafe extern "C" {
+            fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        }
+
+        const ENOSYS: c_int = 38;
+
+        macro_rules! looked_up {
+            ($($name:ident($($arg:ident: $ty:ty),*);)*) => {$(
+                /// # Safety
+                /// As the C function of this name.
+                pub unsafe fn $name($($arg: $ty),*) -> c_int {
+                    // SAFETY: a NUL-terminated name, looked up in every
+                    // library (`RTLD_DEFAULT`, null on 64-bit Android).
+                    let at = unsafe { dlsym(core::ptr::null_mut(), concat!(stringify!($name), "\0").as_ptr().cast()) };
+                    if at.is_null() {
+                        return ENOSYS;
+                    }
+                    // SAFETY: the C library's function, of this type.
+                    unsafe {
+                        let call: unsafe extern "C" fn($($ty),*) -> c_int = core::mem::transmute(at);
+                        call($($arg),*)
+                    }
+                }
+            )*};
+        }
+
+        looked_up! {
+            posix_spawnp(
+                pid: *mut c_int,
+                file: *const c_char,
+                actions: *const c_void,
+                attr: *const c_void,
+                argv: *const *const c_char,
+                envp: *const *const c_char
+            );
+            posix_spawn_file_actions_init(actions: *mut c_void);
+            posix_spawn_file_actions_destroy(actions: *mut c_void);
+            posix_spawn_file_actions_adddup2(actions: *mut c_void, fd: c_int, new: c_int);
+            posix_spawn_file_actions_addchdir_np(actions: *mut c_void, path: *const c_char);
+            posix_spawnattr_init(attr: *mut c_void);
+            posix_spawnattr_destroy(attr: *mut c_void);
+            posix_spawnattr_setflags(attr: *mut c_void, flags: c_short);
+            posix_spawnattr_setpgroup(attr: *mut c_void, group: c_int);
+            posix_spawnattr_setsigmask(attr: *mut c_void, mask: *const c_void);
+            posix_spawnattr_setsigdefault(attr: *mut c_void, set: *const c_void);
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -1151,9 +1214,11 @@ mod imp {
                     posix_spawn_file_actions_addinherit_np(actions.as_mut_ptr().cast(), k as c_int);
                 }
             }
-            if let Some(d) = dir {
-                posix_spawn_file_actions_addchdir_np(actions.as_mut_ptr().cast(), d.cast());
-            }
+            // Not in the wrong folder where the system cannot change it.
+            let moved = match dir {
+                Some(d) => posix_spawn_file_actions_addchdir_np(actions.as_mut_ptr().cast(), d.cast()),
+                None => 0,
+            };
             posix_spawnattr_init(attr.as_mut_ptr().cast());
             // `POSIX_SPAWN_SETPGROUP` with 0: a group of its own, whose
             // number is the process's.
@@ -1165,7 +1230,11 @@ mod imp {
             sigemptyset(empty.as_mut_ptr().cast());
             posix_spawnattr_setsigmask(attr.as_mut_ptr().cast(), empty.as_ptr().cast());
             posix_spawnattr_setsigdefault(attr.as_mut_ptr().cast(), set.as_ptr().cast());
-            let r = posix_spawnp(&mut pid, program.cast(), actions.as_ptr().cast(), attr.as_ptr().cast(), argv, envp);
+            let r = if moved != 0 {
+                moved
+            } else {
+                posix_spawnp(&mut pid, program.cast(), actions.as_ptr().cast(), attr.as_ptr().cast(), argv, envp)
+            };
             posix_spawn_file_actions_destroy(actions.as_mut_ptr().cast());
             posix_spawnattr_destroy(attr.as_mut_ptr().cast());
             r

@@ -20,9 +20,9 @@ and stays fast and memory-safe.
 Meet Dovy.
 
 6
-00:00:14,025 --> 00:00:19,252
-Simple to write and easy to read, with the full
-power of a low-level language, and the speed of C.
+00:00:14,030 --> 00:00:19,480
+Simple to write and easy to read, with the full power
+of a low-level system language, and faster than C.
 
 7
 00:00:19,755 --> 00:00:23,846
@@ -65,14 +65,13 @@ And many packages are one command away: databases,
 Kafka, machine learning, sign-in, and more.
 
 15
-00:00:58,718 --> 00:01:01,773
-We tested twenty-four programs across nine
+00:00:58,730 --> 00:01:01,530
+We tested thirty-eight programs across twelve
 languages.
 
 16
-00:01:02,014 --> 00:01:04,736
-Dovy ranked first, ahead of C, Rust, and
-Python.
+00:01:01,770 --> 00:01:04,630
+Dovy came first overall, ahead of C and Rust.
 
 17
 00:01:05,290 --> 00:01:06,549

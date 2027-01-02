@@ -12,7 +12,8 @@
 // `dovy` carries the kit's files in itself. `dovyc` is given its standard
 // library as a directory (`--std`, `DOVY_STD`), and reads the kit from
 // the same place: the repository or the installation that holds `std`,
-// with `spec`, `docs` and `tests/porting` beside it. The tracer is
+// with `spec`, `docs` and `tests/porting` beside it (in the repository,
+// beside the `src` that holds it). The tracer is
 // `py_profile.py`, the same file as the one of src/compiler-rs/dovy_cli/src.
 
 import driver.stdModuleNames

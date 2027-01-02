@@ -215,6 +215,15 @@ if (navToggle) {
   if (!wanted) { try { wanted = localStorage.getItem("dovy-tab"); } catch (e) {} }
   const start = tabs.find((t) => key(t) === wanted);
   if (start) show(start, false);
+  // A link of the page to one of the tabs (#tab=proofs) opens it there.
+  const linked = () => {
+    const name = (location.hash.match(/^#tab=([\w-]+)/) || [])[1];
+    const tab = tabs.find((t) => key(t) === name);
+    if (!tab) return;
+    show(tab, false);
+    document.getElementById("taste").scrollIntoView({ block: "start" });
+  };
+  document.querySelectorAll('a[href^="#tab="]').forEach((a) => a.addEventListener("click", () => setTimeout(linked)));
 }
 
 // Get started: the install tab of the visitor's system, or the one chosen.

@@ -179,6 +179,122 @@ fun main(): Result<Unit> {
 
 `dovy run` opens the window. The same tests run against it through a driver that sends real input events to the window, as the shell's own tests do (`products/ui/shell-linux/src/shell_test.dovy`).
 
+## Graphics in a window
+
+`Canvas` is a component that draws itself: a function gives a list of shapes, the operations of `Op`, for the box it is given. Rounded rectangles, polygons, text, icons and pictures are there. This window draws a flower and a bar chart, and its controls change them:
+
+![A window with a flower of eight petals, a bar chart, a list of colours and a slider](../site/img/dovy-ui-drawing.png)
+
+```kotlin dovy
+// file: hotel/src/drawing.dovy
+import dovy.math.{PI}
+import dovy.ui.*
+
+const COLOURS: List<String> = ["Tomato", "Orchid", "Gold", "Sky"]
+
+value Day(name: String, sold: Int)
+
+const WEEK: List<Day> =
+    [Day("Mon", 12), Day("Tue", 19), Day("Wed", 9), Day("Thu", 24), Day("Fri", 17)]
+
+fun paint(colour: Int): Color = match colour {
+    0    -> Color(255, 99, 71, 215)
+    1    -> Color(218, 112, 214, 215)
+    2    -> Color(240, 180, 20, 215)
+    else -> Color(90, 170, 235, 215)
+}
+
+// A petal: an ellipse beside the centre, turned by `angle`.
+fun petal(x: f64, y: f64, size: f64, angle: f64): List<f32> {
+    var points: List<f32> = []
+    for i in 0..<32 {
+        let t = 2 * PI * f64(i) / 32
+        let along = size * (0.58 + 0.42 * t.cos())
+        let across = size * 0.17 * t.sin()
+        points.add(f32(x + along * angle.cos() - across * angle.sin()))
+        points.add(f32(y + along * angle.sin() + across * angle.cos()))
+    }
+    return points
+}
+
+// The petals around the centre, in the middle of `area`.
+fun flower(area: Rect, petals: Int, colour: Int): List<Op> {
+    let x = f64(area.x + area.w / 2)
+    let y = f64(area.y + area.h / 2)
+    let size = f64(min(area.w, area.h)) / 2
+    var ops: List<Op> = []
+    for i in 0..<petals {
+        ops.add(Op.Polygon(petal(x, y, size, 2 * PI * f64(i) / f64(petals)), paint(colour)))
+    }
+    let r = f32(size * 0.24)
+    ops.add(Op.Round(Rect(f32(x) - r, f32(y) - r, 2 * r, 2 * r), r, Color(139, 69, 19)))
+    return ops
+}
+
+// A bar for each day, as tall as what it sold, with its number and name.
+fun chart(area: Rect, colour: Int): List<Op> {
+    let grey = Color(120, 125, 140)
+    let step = area.w / f32(WEEK.count)
+    let tallest = f32(WEEK.map { it.sold }.max() ?? 1)
+    var ops: List<Op> = []
+    for (i, day) in WEEK.indexed() {
+        let tall = (area.h - 44) * f32(day.sold) / tallest
+        let left = area.x + step * f32(i)
+        let top = area.y + area.h - 22 - tall
+        ops.add(Op.Round(Rect(left + 6, top, step - 12, tall), 5, paint(colour)))
+        let half = if day.sold < 10 then f32(4) else f32(8)
+        ops.add(Op.Glyphs(left + step / 2 - half, top - 20, "${day.sold}", 13, grey))
+        ops.add(Op.Glyphs(left + step / 2 - 13, area.y + area.h - 18, day.name, 13, grey))
+    }
+    return ops
+}
+
+@View
+internal fun Drawing() {
+    let petals = state(8.0)
+    let colour = state(0)
+    Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
+        Text("Draw in a window", style = Type.Title)
+        Row(gap = 16.dp, align = Align.Center) {
+            Select(colour, COLOURS, label = "Colour")
+            Slider(
+                petals,
+                label = "Petals",
+                min = 3,
+                max = 24,
+                step = 1,
+                modifier = Modifier.width(180.dp),
+            )
+            Text("${Int(petals.value)} petals")
+        }
+        Row(gap = 16.dp, modifier = Modifier.fill()) {
+            Card(modifier = Modifier.weight(1)) {
+                let (n, c) = (Int(petals.value), colour.value)
+                Canvas(
+                    "A flower with $n petals",
+                    { area -> flower(area.bounds, n, c) },
+                    modifier = Modifier.fillWidth() + Modifier.height(240.dp),
+                )
+            }
+            Card(modifier = Modifier.weight(1)) {
+                let c = colour.value
+                Canvas(
+                    "Flowers sold each day",
+                    { area -> chart(area.bounds, c) },
+                    modifier = Modifier.fillWidth() + Modifier.height(240.dp),
+                )
+            }
+        }
+    }
+}
+```
+
+- A `Canvas` has no size of its own: its modifier gives one, here the width of its card and 240 dp.
+- `petals` and `colour` are states. Moving the slider runs again the card that reads `petals.value`, and only what changed is drawn.
+- The first argument of a `Canvas` is what a screen reader says, and what a test finds: `screen.find(byLabel("A flower with 8 petals"))`.
+
+Open it with the `main` above and `Drawing()` in place of `BookingForm`. Built for the web, the same drawing runs on the [demo page](https://dovy.cc/demo.html#window), where you can move the slider. The project is [products/ui/examples/drawing](../products/ui/examples/drawing).
+
 ## Where next
 
 - The Dovy-UI guides, from components and state to focus, layout, styling and testing: [products/ui/docs](../products/ui/docs/README.md).

@@ -10,6 +10,7 @@ Dovy binds the libraries data work is done with, typed, so a notebook cell or a 
 | pandas | `python.pandas` | `DataFrame`, `Series` and `GroupBy`: typed columns, filters with `&` `\|` `~`, group-by, joins, queries, CSV, Parquet and JSON | ✅ Bound and tested |
 | Polars | `python.polars` | `DataFrame`, `LazyFrame`, `Series` and expressions (`col`, `lit`, `ifElse`) with Dovy's operators; lazy queries over CSV and Parquet scans | ✅ Bound and tested |
 | matplotlib | `python.matplotlib` | `Figure` and `Axes`: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks | ✅ Bound and tested |
+| Plotly | `plotly` | A native package, with no Python: lines, bars, distributions, heat maps, 3-D, maps, markets and more, drawn by plotly.js; grids, second axes, themes; saved as a web page, shown in notebooks ([Interactive charts](#interactive-charts)) | ✅ Native, checked against Plotly for Python 7.3 |
 | Jupyter | `dovy jupyter`, `jupyter` | A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from `dovy lsp` | ✅ Working: cells run once, in one process kept between them (macOS, Linux) |
 | SciPy | `python.scipy` | `optimize` (with Dovy closures as objectives, models and integrands), `stats`, `sparse`, `signal`, `integrate` | ✅ Bound and tested |
 | XGBoost | `python.xgboost`, and `xgboost` over its C API | `Matrix`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading; the `xgboost` package does the same with no Python | ✅ Bound and tested |
@@ -96,6 +97,34 @@ fun main() {
 ```
 
 Figures are drawn without a window, so the same code runs on a server. `fig.svg()` and `fig.png()` give the figure as text or bytes, and the last expression of a notebook cell that is a figure is drawn under the cell.
+
+## Interactive charts
+
+The `plotly` package (`src/packages/plotly`) makes charts that zoom, pan and answer the pointer. A Plotly figure is a JSON document that the plotly.js library draws in the browser; the package writes that document in Dovy, so neither the program nor its machine needs Python. Add it with a `path` dependency on this repository's `src/packages/plotly`.
+
+```kotlin dovy preview
+import dovy.plotly
+import dovy.plotly.{Dash}
+
+fun main() {
+    let days = ["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04"]
+    let fig = plotly.subplots(1, 2, titles = ["Orders", "By country"])
+        .add(plotly.bar(days, [12, 18, 9, 21], name = "Orders"))
+        .add(plotly.line(days, [10.0, 12.5, 12.0, 15.0], name = "Average").stroke(dash = Dash.Dotted, width = 3))
+        .add(plotly.pie(["France", "Spain", "Italy"], [30, 18, 12], hole = 0.4), col = 2)
+        .title("The week")
+        .yaxis(title = "Orders")
+    _ = fig.save("week.html")
+}
+```
+
+- **Charts.** `line`, `scatter`, `area`, `bar`, `waterfall`, `funnel`; `histogram`, `histogram2d`, `box`, `violin`; `heatmap`, `contour`; `surface`, `scatter3d`, `mesh3d`; `pie`, `sunburst`, `treemap`, `sankey`; `candlestick`, `ohlc`; `polar`, `geo`, `streetMap`, `choropleth`; `table`, `indicator`. `scatter(..., gl = true)` draws on the graphics card, for tens of thousands of points.
+- **Everything else of plotly.js** is reached by its name in [Plotly's reference](https://plotly.com/javascript/reference/): `plotly.trace("icicle")` makes any kind of chart, and `set("marker.line.width", 2)` on a chart or a figure sets any attribute. These names are not checked by the compiler.
+- **Places.** `subplots(rows, cols)` has the places of Python's `make_subplots`. In plotly.js's names a place keeps its number in the grid, so the axes of row 2, column 1 of a 2 by 2 figure are always `xaxis3` and `yaxis3`. `add(chart, secondary = true)` draws on a second y axis.
+- **Pages.** `save` and `html` make a whole page, and `fragment` a part to put in a page of yours, where several figures load plotly.js once. plotly.js comes from Plotly's servers, checked against its hash. For a page that needs no network, give it the file: `fig.save("week.html", plotly.script("plotly.min.js")?)`, which adds about 5 MB.
+- **Images.** The package writes no PNG, SVG or PDF: plotly.js draws only in a browser, where the camera button of a figure saves a PNG. For images made by a program, use `python.matplotlib`.
+
+In a notebook, a figure that ends a cell is drawn under it.
 
 ## Notebooks
 

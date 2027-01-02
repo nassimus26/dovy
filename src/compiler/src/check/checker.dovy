@@ -146,6 +146,8 @@ pub class Checker(pub cx: Collected) {
     internal var functionNameParams: Set<Int>? = null
     // The `@ArgumentText` parameters (13.2), found with them.
     internal var argumentTextParams: Set<Int> = []
+    // The `@BindingName` parameters (13.2), found with the `@CallSite` ones.
+    internal var bindingNameParams: Set<Int> = []
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -1097,8 +1099,12 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var guard: Int = -1
     // The result `return` checks against; null while inferring.
     internal var ret: Type? = null
-    // The `@CallSite` arguments filled in this body so far.
-    internal var callSites: Int = 0
+    // The `@CallSite` arguments filled in this body so far, per function
+    // called.
+    internal var callSites: Map<Int, Int> = [:]
+    // The variable each call in the declaration starts the value of, by
+    // where the call starts.
+    internal var bindingNames: Map<Int, String>? = null
     internal var body: Body = Body()
     internal var scopes: Scopes = Scopes()
     internal var narrow: List<Fact> = []
@@ -9568,8 +9574,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     // A `@CallSite` parameter left out of a call gets the call's site
-    // (13.2): the calling function's name hashed with the count of such
-    // calls before it in the body.
+    // (13.2): the calling function's name and the called one's hashed with
+    // the count of such calls before it in the body. A `@BindingName` one
+    // gets the variable the call starts the value of.
     internal fun fillCallSites(f: Int, written: Written, start: Int, end: Int): Written {
         var sites = ck.callSiteParams
         if sites == null {
@@ -9580,6 +9587,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     if def.builtin and def.name == "CallSite" {
                         found.add(u.id * 4096 + u.index)
                     }
+                    if def.builtin and def.name == "BindingName" {
+                        ck.bindingNameParams.add(u.id * 4096 + u.index)
+                    }
                 }
             }
             ck.callSiteParams = found
@@ -9587,7 +9597,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         let set = sites ?? return written
         let sited = program.funcs[f].params.count > 0 and program.funcs[f].params[program.funcs[f].params.count - 1].name == SITE_PARAM
-        if set.isEmpty and not sited {
+        if set.isEmpty and not sited and ck.bindingNameParams.isEmpty {
             return written
         }
         var items = written.items
@@ -9631,6 +9641,23 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i += 1
                 continue
             }
+            if not places.contains(i) and ck.bindingNameParams.contains(f * 4096 + i) {
+                var names = bindingNames
+                if names == null {
+                    var out: Map<Int, String> = [:]
+                    if declNode >= 0 {
+                        bindingWalk(tree, declNode, &out)
+                    }
+                    bindingNames = out
+                    names = out
+                }
+                let lit = alloc(E_LIT, STR, start, end)
+                lit.lit = strLit((names ?? [:])[start] ?? "")
+                items.add(body.exprs.count - 1)
+                places.add(i)
+                i += 1
+                continue
+            }
             if not places.contains(i) and set.contains(f * 4096 + i) {
                 var h = -3750763034362895579
                 let name = program.funcs[func].name
@@ -9639,8 +9666,15 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     h = (h ^ Int(name.byteAt(b))).wrappingMul(1099511628211)
                     b += 1
                 }
-                h = (h ^ callSites).wrappingMul(1099511628211)
-                callSites += 1
+                let callee = program.funcs[f].name
+                b = 0
+                while b < callee.byteCount {
+                    h = (h ^ Int(callee.byteAt(b))).wrappingMul(1099511628211)
+                    b += 1
+                }
+                let k = callSites[f] ?? 0
+                h = (h ^ k).wrappingMul(1099511628211)
+                callSites[f] = k + 1
                 let lit = alloc(E_LIT, INT, start, end)
                 lit.lit = Lit(L_INT, h, "")
                 items.add(body.exprs.count - 1)
@@ -10902,6 +10936,24 @@ internal fun loopWalk(tree: Tree, node: Int, inLoop: Bool, out: inout Set<Int>) 
         }
         loopWalk(tree, kids[i], looped, &out)
         i += 1
+    }
+}
+
+// For each `let` or `var` under `node` whose value starts as a call: where
+// the call starts, and the variable's name.
+internal fun bindingWalk(tree: Tree, node: Int, out: inout Map<Int, String>) {
+    let kids = tree.nodes(node)
+    if tree.kinds[node] == Kind.LOCAL_DECL and kids.count > 1 {
+        let init = kids[kids.count - 1]
+        if tree.kinds[kids[0]] == Kind.BIND_PAT and tree.kinds[init] == Kind.CALL_EXPR {
+            let at = tree.child(kids[0], Kind.NAME)
+            if at >= 0 {
+                out[tree.starts[init]] = tree.textOf(at)
+            }
+        }
+    }
+    for kid in kids {
+        bindingWalk(tree, kid, &out)
     }
 }
 

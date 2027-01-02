@@ -89,8 +89,16 @@ pub enum Hot {
     /// Patch `n`: the functions `part` holds, each defined as
     /// `hot_symbol(symbol, n)`; the rest imported under the name
     /// `imports` gives for their symbol (an earlier patch's), or under
-    /// their symbol.
-    Patch { n: u32, imports: std::collections::HashMap<String, String> },
+    /// their symbol. The shared items are those `shared` names, by kind and
+    /// index; the patch defines the others, new to the program.
+    Patch {
+        n: u32,
+        imports: std::collections::HashMap<String, String>,
+        shared: std::collections::HashMap<(Shared, usize), String>,
+        /// Per constant of the program, whether the patch's functions use
+        /// it: it holds no other.
+        data: Vec<bool>,
+    },
 }
 
 /// The slot a hot program's or a patch's function `name` is called
@@ -180,7 +188,7 @@ pub struct Part {
 }
 
 /// What shared data is, for [`shared_symbol`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shared {
     Global,
     VTable,

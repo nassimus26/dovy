@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@BindingName` parameters (13.2): a call that leaves one out gets the
+// name of the variable it starts the value of, and nothing elsewhere. And
+// a `@CallSite` number does not move when other functions are called
+// before the call.
+
+fun cell<T>(of: T, @BindingName name: String = ""): String = "$of:$name"
+
+fun siteOf(@CallSite site: Int = 0): Int = site
+
+fun other(@CallSite site: Int = 0): Int = site
+
+fun main() {
+    let count = cell(1)
+    var label = cell("a")
+    let typed: String = cell(true)
+    print(count)
+    print(label)
+    print(typed)
+    print(cell(2))
+    label = cell(3)
+    print(label)
+    let given = cell(4, name = "own")
+    print(given)
+    let inside = { ->
+        let deep = cell(5)
+        deep
+    }
+    print(inside())
+    if count != "" {
+        let nested = cell(6)
+        print(nested)
+    }
+    let (a, b) = (cell(7), cell(8))
+    print("$a $b")
+    let first = siteOf()
+    let between = other()
+    print(first != between and first != siteOf())
+}

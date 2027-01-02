@@ -36,10 +36,11 @@ internal class Anim(internal var from: f32, internal var to: f32, internal var s
 pub fun animate(
     target: f32,
     motion: Motion = Motion.Tween(Duration(200000000), Easing.EaseInOut),
+    @BindingName name: String = "",
 ): f32 {
     let w = currentWindow.get() ?? fail("`animate` is called outside a component")
-    let at = w.claimSlot()
-    let old = w.slotAt(at)
+    let at = w.claimSlot(name)
+    let old = w.slotAt(at) { s -> (s as? Anim) != null }
     var a: Anim? = null
     if old != null {
         a = old as? Anim
@@ -142,8 +143,8 @@ internal class FrameClock(internal var held: ClockTime, internal var since: Cloc
 /// it with `screen.advance(...)`, like `animate`.
 pub fun frameClock(running: Bool = true): Duration {
     let w = currentWindow.get() ?? fail("`frameClock` is called outside a component")
-    let at = w.claimSlot()
-    let old = w.slotAt(at)
+    let at = w.claimSlot("frameClock")
+    let old = w.slotAt(at) { s -> (s as? FrameClock) != null }
     var c: FrameClock? = null
     if old != null {
         c = old as? FrameClock

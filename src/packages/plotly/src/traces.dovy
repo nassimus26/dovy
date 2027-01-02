@@ -1,0 +1,469 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The charts of a figure: one typed function for each kind, and `trace` for
+// those without one. An option left at its default is not written, so
+// plotly.js and the theme decide.
+
+import json
+import json.{JsonMember, JsonValue}
+
+// What a scatter chart draws at its points.
+pub enum Mode {
+    Lines
+    Markers
+    LinesMarkers
+    Text
+    LinesText
+    MarkersText
+    All
+
+    internal get wire: String = match self {
+        Mode.Lines        -> "lines"
+        Mode.Markers      -> "markers"
+        Mode.LinesMarkers -> "lines+markers"
+        Mode.Text         -> "text"
+        Mode.LinesText    -> "lines+text"
+        Mode.MarkersText  -> "markers+text"
+        Mode.All          -> "lines+markers+text"
+    }
+}
+
+pub enum Dash {
+    Solid
+    Dotted
+    Dashed
+    LongDash
+    DashDot
+
+    internal get wire: String = match self {
+        Dash.Solid    -> "solid"
+        Dash.Dotted   -> "dot"
+        Dash.Dashed   -> "dash"
+        Dash.LongDash -> "longdash"
+        Dash.DashDot  -> "dashdot"
+    }
+}
+
+// How a line goes from a point to the next.
+pub enum Curve {
+    Straight
+    Smooth
+    // Steps that change at the point, halfway, or at the next point.
+    StepAfter
+    StepMiddle
+    StepBefore
+
+    internal get wire: String = match self {
+        Curve.Straight   -> "linear"
+        Curve.Smooth     -> "spline"
+        Curve.StepAfter  -> "hv"
+        Curve.StepMiddle -> "hvh"
+        Curve.StepBefore -> "vh"
+    }
+}
+
+// What the area under a line goes down to.
+pub enum Fill {
+    Zero
+    // The chart before this one.
+    Previous
+    // The shape the line draws.
+    Inside
+
+    internal get wire: String = match self {
+        Fill.Zero     -> "tozeroy"
+        Fill.Previous -> "tonexty"
+        Fill.Inside   -> "toself"
+    }
+}
+
+pub enum Scale {
+    // Found from the values.
+    Auto
+    Linear
+    Log
+    Date
+    Category
+
+    internal get wire: String = match self {
+        Scale.Auto     -> "-"
+        Scale.Linear   -> "linear"
+        Scale.Log      -> "log"
+        Scale.Date     -> "date"
+        Scale.Category -> "category"
+    }
+}
+
+pub enum BarMode {
+    Group
+    Stack
+    Overlay
+    // Stacked, negative values under zero.
+    Relative
+
+    internal get wire: String = match self {
+        BarMode.Group    -> "group"
+        BarMode.Stack    -> "stack"
+        BarMode.Overlay  -> "overlay"
+        BarMode.Relative -> "relative"
+    }
+}
+
+// What the height of a histogram's bar is.
+pub enum Norm {
+    Count
+    Percent
+    Probability
+    Density
+
+    internal get wire: String = match self {
+        Norm.Count       -> ""
+        Norm.Percent     -> "percent"
+        Norm.Probability -> "probability"
+        Norm.Density     -> "probability density"
+    }
+}
+
+// What a chart is drawn on: a place of a figure holds one sort.
+internal enum Area {
+    Axes
+    Scene
+    Polar
+    Ternary
+    Geo
+    Map
+    Domain
+
+    internal get words: String = match self {
+        Area.Axes    -> "x and y axes"
+        Area.Scene   -> "a 3-D scene"
+        Area.Polar   -> "polar axes"
+        Area.Ternary -> "ternary axes"
+        Area.Geo     -> "a map of the world"
+        Area.Map     -> "a street map"
+        Area.Domain  -> "no axes"
+    }
+}
+
+internal fun areaOf(kind: String): Area = match kind {
+    "scatter3d" | "surface" | "mesh3d" | "cone" | "streamtube" | "volume" | "isosurface"                                  -> Area.Scene
+    "scatterpolar" | "scatterpolargl" | "barpolar"                                                                        -> Area.Polar
+    "scatterternary"                                                                                                      -> Area.Ternary
+    "scattergeo" | "choropleth"                                                                                           -> Area.Geo
+    "scattermap" | "choroplethmap" | "densitymap"                                                                         -> Area.Map
+    "pie" | "sunburst" | "treemap" | "icicle" | "funnelarea" | "sankey" | "table" | "indicator" | "parcoords" | "parcats" -> Area.Domain
+    else                                                                                                                  -> Area.Axes
+}
+
+// One chart. Each method changes it and returns it, so calls chain. Adding it
+// to a figure copies it: what changes later does not reach the figure.
+pub class Trace(pub kind: String, internal var body: JsonValue) {
+    // Any attribute of plotly.js for this kind of chart, by its path:
+    // `"marker.line.width"`. Names are those of Plotly's reference.
+    pub fun set<T>(path: String, x: T): Trace {
+        body = put(body, path, json.toJson(x))
+        return self
+    }
+
+    // The line: its colour (a CSS colour), its width in pixels.
+    pub fun stroke(color: String = "", width: f64? = null, dash: Dash = Dash.Solid, curve: Curve = Curve.Straight): Trace {
+        if not color.isEmpty {
+            _ = set("line.color", color)
+        }
+        if width != null {
+            _ = set("line.width", width)
+        }
+        if dash != Dash.Solid {
+            _ = set("line.dash", dash.wire)
+        }
+        if curve != Curve.Straight {
+            _ = set("line.shape", curve.wire)
+        }
+        return self
+    }
+
+    // The markers, bars or boxes. `symbol` is one of Plotly's (`"circle"`,
+    // `"square"`, `"diamond"`, `"cross"`, `"x"`, ...).
+    pub fun marker(color: String = "", size: f64? = null, symbol: String = ""): Trace {
+        if not color.isEmpty {
+            _ = set("marker.color", color)
+        }
+        if size != null {
+            _ = set("marker.size", size)
+        }
+        if not symbol.isEmpty {
+            _ = set("marker.symbol", symbol)
+        }
+        return self
+    }
+
+    // A colour for each marker or bar: CSS colours, or numbers placed on the
+    // colour scale `scale` (`"Viridis"`, `"RdBu"`, ...), with its bar.
+    pub fun colors<T>(values: List<T>, scale: String = ""): Trace {
+        _ = set("marker.color", values)
+        if not scale.isEmpty {
+            _ = set("marker.colorscale", scale).set("marker.showscale", true)
+        }
+        return self
+    }
+
+    // A size for each marker, in pixels: a bubble chart.
+    pub fun sizes<T>(values: List<T>): Trace = set("marker.size", values)
+
+    // A text for each point, shown on hover, and drawn by the modes of `Mode`
+    // that have text.
+    pub fun labels(texts: List<String>): Trace = set("text", texts)
+
+    // What is shown on hover, as in `"%{x}: %{y:.2f}<extra></extra>"`.
+    pub fun hover(template: String): Trace = set("hovertemplate", template)
+
+    pub fun fill(to: Fill = Fill.Zero): Trace = set("fill", to.wire)
+
+    // From 0, not seen, to 1.
+    pub fun opacity(x: f64): Trace = set("opacity", x)
+
+    // A bar above and under each point, of the heights `plusMinus`.
+    pub fun errors<T>(plusMinus: List<T>): Trace = set("error_y.type", "data").set("error_y.array", plusMinus)
+
+    pub fun toJson(): JsonValue = body
+}
+
+// A chart of any kind of plotly.js, by its name there, filled with `set`.
+pub fun trace(kind: String, name: String = ""): Trace {
+    let t = Trace(kind, JsonValue.Object([JsonMember("type", JsonValue.Str(kind))]))
+    return if name.isEmpty { t } else { t.set("name", name) }
+}
+
+// --------------------------------------------------------- lines and bars
+
+// A line through the points (`x[i]`, `y[i]`).
+pub fun line<X, Y>(x: List<X>, y: List<Y>, name: String = "", mode: Mode = Mode.Lines): Trace =
+    scatter(x, y, name, mode)
+
+// A marker at each point. With `gl` the graphics card draws them, for tens of
+// thousands of points and more.
+pub fun scatter<X, Y>(x: List<X>, y: List<Y>, name: String = "", mode: Mode = Mode.Markers, gl: Bool = false): Trace {
+    same("x", x.count, "y", y.count)
+    return trace(if gl { "scattergl" } else { "scatter" }, name).set("mode", mode.wire).set("x", x).set("y", y)
+}
+
+// A line with the area under it filled.
+pub fun area<X, Y>(x: List<X>, y: List<Y>, name: String = ""): Trace = line(x, y, name).fill()
+
+// A bar at each `x`; lying ones, with `horizontal`, each at its `x` on the y axis.
+pub fun bar<X, Y>(x: List<X>, heights: List<Y>, name: String = "", horizontal: Bool = false): Trace {
+    same("x", x.count, "heights", heights.count)
+    if horizontal {
+        return trace("bar", name).set("orientation", "h").set("x", heights).set("y", x)
+    }
+    return trace("bar", name).set("x", x).set("y", heights)
+}
+
+// The steps from a start to an end. Each of `kinds` is `"relative"` for a
+// change, `"total"` for a sum so far, or `"absolute"`.
+pub fun waterfall<X, Y>(x: List<X>, y: List<Y>, kinds: List<String> = [], name: String = ""): Trace {
+    same("x", x.count, "y", y.count)
+    let t = trace("waterfall", name).set("x", x).set("y", y)
+    return if kinds.isEmpty { t } else { t.set("measure", kinds) }
+}
+
+// What is left at each stage.
+pub fun funnel<T>(stages: List<String>, values: List<T>, name: String = ""): Trace {
+    same("stages", stages.count, "values", values.count)
+    return trace("funnel", name).set("x", values).set("y", stages)
+}
+
+// ---------------------------------------------------------- distributions
+
+// How many values fall in each bin; `bins` is the most there may be, and 0
+// lets plotly.js choose.
+pub fun histogram<T>(values: List<T>, bins: Int = 0, name: String = "", norm: Norm = Norm.Count): Trace {
+    let t = trace("histogram", name).set("x", values)
+    if bins > 0 {
+        _ = t.set("nbinsx", bins)
+    }
+    return if norm == Norm.Count { t } else { t.set("histnorm", norm.wire) }
+}
+
+// How many points fall in each cell of a grid.
+pub fun histogram2d<X, Y>(x: List<X>, y: List<Y>, name: String = "", scale: String = ""): Trace {
+    same("x", x.count, "y", y.count)
+    return scaled(trace("histogram2d", name).set("x", x).set("y", y), scale)
+}
+
+// The quartiles of `values`, with every point beside them if `points`.
+pub fun box<T>(values: List<T>, name: String = "", points: Bool = false): Trace {
+    let t = trace("box", name).set("y", values)
+    return if points { t.set("boxpoints", "all") } else { t }
+}
+
+// The density of `values`, with their quartiles inside if `box`.
+pub fun violin<T>(values: List<T>, name: String = "", box: Bool = false): Trace {
+    let t = trace("violin", name).set("y", values)
+    return if box { t.set("box.visible", true) } else { t }
+}
+
+// --------------------------------------------------------------- matrices
+
+// A colour for each cell: `z[i][j]` is at the row `y[i]`, the column `x[j]`.
+pub fun heatmap<T>(z: List<List<T>>, x: List<String> = [], y: List<String> = [], name: String = "", scale: String = ""): Trace {
+    let t = trace("heatmap", name).set("z", z)
+    if not x.isEmpty {
+        _ = t.set("x", x)
+    }
+    if not y.isEmpty {
+        _ = t.set("y", y)
+    }
+    return scaled(t, scale)
+}
+
+// Lines of equal height: `z[i][j]` is at `y[i]`, `x[j]`.
+pub fun contour<T>(z: List<List<T>>, x: List<f64> = [], y: List<f64> = [], name: String = "", scale: String = ""): Trace =
+    gridded("contour", z, x, y, name, scale)
+
+// -------------------------------------------------------------------- 3-D
+
+// A surface through the heights `z[i][j]`, at `y[i]`, `x[j]`.
+pub fun surface<T>(z: List<List<T>>, x: List<f64> = [], y: List<f64> = [], name: String = "", scale: String = ""): Trace =
+    gridded("surface", z, x, y, name, scale)
+
+// A marker at each point in space.
+pub fun scatter3d<X, Y, Z>(x: List<X>, y: List<Y>, z: List<Z>, name: String = "", mode: Mode = Mode.Markers): Trace {
+    same("x", x.count, "y", y.count)
+    same("x", x.count, "z", z.count)
+    return trace("scatter3d", name).set("mode", mode.wire).set("x", x).set("y", y).set("z", z)
+}
+
+// Triangles between points: each of `faces` is the indices of three.
+pub fun mesh3d<T>(x: List<T>, y: List<T>, z: List<T>, faces: List<(Int, Int, Int)> = [], name: String = ""): Trace {
+    same("x", x.count, "y", y.count)
+    same("x", x.count, "z", z.count)
+    let t = trace("mesh3d", name).set("x", x).set("y", y).set("z", z)
+    return if faces.isEmpty { t } else { t.set("i", faces.map { it.0 }).set("j", faces.map { it.1 }).set("k", faces.map { it.2 }) }
+}
+
+// --------------------------------------------------------- parts of a whole
+
+// A slice for each value; `hole`, from 0 to 1, makes it a ring.
+pub fun pie<T>(labels: List<String>, values: List<T>, name: String = "", hole: f64 = 0.0): Trace {
+    same("labels", labels.count, "values", values.count)
+    let t = trace("pie", name).set("labels", labels).set("values", values)
+    return if hole > 0.0 { t.set("hole", hole) } else { t }
+}
+
+// Rings of parts: `parents[i]` is the label that `labels[i]` is a part of, or
+// `""` at the centre. With `total`, a parent's value holds its parts'.
+pub fun sunburst<T>(labels: List<String>, parents: List<String>, values: List<T>, name: String = "", total: Bool = false): Trace =
+    tree("sunburst", labels, parents, values, name, total)
+
+// The same as `sunburst`, as rectangles in rectangles.
+pub fun treemap<T>(labels: List<String>, parents: List<String>, values: List<T>, name: String = "", total: Bool = false): Trace =
+    tree("treemap", labels, parents, values, name, total)
+
+// Flows between nodes: each of `links` goes from a node to another, by their
+// indices in `nodes`, with its size.
+pub fun sankey(nodes: List<String>, links: List<(Int, Int, f64)>, name: String = ""): Trace {
+    for (from, to, _) in links {
+        require(from >= 0 and from < nodes.count and to >= 0 and to < nodes.count, "a link goes from $from to $to, and there are ${nodes.count} nodes")
+    }
+    return trace("sankey", name).set("node.label", nodes)
+        .set("link.source", links.map { it.0 }).set("link.target", links.map { it.1 }).set("link.value", links.map { it.2 })
+}
+
+// ---------------------------------------------------------------- markets
+
+// The prices of each period, as candles.
+pub fun candlestick<X, T>(x: List<X>, open: List<T>, high: List<T>, low: List<T>, close: List<T>, name: String = ""): Trace =
+    prices("candlestick", x, open, high, low, close, name)
+
+// The prices of each period, as bars.
+pub fun ohlc<X, T>(x: List<X>, open: List<T>, high: List<T>, low: List<T>, close: List<T>, name: String = ""): Trace =
+    prices("ohlc", x, open, high, low, close, name)
+
+// --------------------------------------------------------- angles and maps
+
+// A line around a centre: `r[i]` from it, at the angle `theta[i]`, in degrees
+// or a category (a radar chart).
+pub fun polar<R, A>(r: List<R>, theta: List<A>, name: String = "", mode: Mode = Mode.Lines): Trace {
+    same("r", r.count, "theta", theta.count)
+    return trace("scatterpolar", name).set("mode", mode.wire).set("r", r).set("theta", theta)
+}
+
+// A marker at each place on a map of the world.
+pub fun geo<T>(lat: List<T>, lon: List<T>, name: String = "", mode: Mode = Mode.Markers): Trace {
+    same("lat", lat.count, "lon", lon.count)
+    return trace("scattergeo", name).set("mode", mode.wire).set("lat", lat).set("lon", lon)
+}
+
+// A marker at each place on a street map, whose tiles come from the network.
+pub fun streetMap<T>(lat: List<T>, lon: List<T>, name: String = "", mode: Mode = Mode.Markers): Trace {
+    same("lat", lat.count, "lon", lon.count)
+    return trace("scattermap", name).set("mode", mode.wire).set("lat", lat).set("lon", lon)
+}
+
+// A colour for each country, by its three-letter code (ISO 3166-1).
+pub fun choropleth<T>(countries: List<String>, values: List<T>, name: String = "", scale: String = ""): Trace {
+    same("countries", countries.count, "values", values.count)
+    return scaled(trace("choropleth", name).set("locations", countries).set("z", values), scale)
+}
+
+// ------------------------------------------------------- figures and words
+
+// A table, given by its columns.
+pub fun table(header: List<String>, columns: List<List<String>>): Trace {
+    same("header", header.count, "columns", columns.count)
+    return trace("table").set("header.values", header).set("cells.values", columns)
+}
+
+// One number, large, with its change since `reference`; `gauge` adds a dial
+// between its two ends.
+pub fun indicator(x: f64, title: String = "", reference: f64? = null, gauge: (f64, f64)? = null): Trace {
+    var mode = "number"
+    let t = trace("indicator").set("value", x)
+    if not title.isEmpty {
+        _ = t.set("title.text", title)
+    }
+    if reference != null {
+        mode = mode + "+delta"
+        _ = t.set("delta.reference", reference)
+    }
+    if gauge != null {
+        mode = "gauge+" + mode
+        _ = t.set("gauge.axis.range", [gauge.0, gauge.1])
+    }
+    return t.set("mode", mode)
+}
+
+// --- Helpers ---
+
+fun same(a: String, m: Int, b: String, n: Int) {
+    require(m == n, "`$a` has $m items and `$b` has $n")
+}
+
+fun scaled(t: Trace, scale: String): Trace = if scale.isEmpty { t } else { t.set("colorscale", scale) }
+
+fun gridded<T>(kind: String, z: List<List<T>>, x: List<f64>, y: List<f64>, name: String, scale: String): Trace {
+    let t = trace(kind, name).set("z", z)
+    if not x.isEmpty {
+        _ = t.set("x", x)
+    }
+    if not y.isEmpty {
+        _ = t.set("y", y)
+    }
+    return scaled(t, scale)
+}
+
+fun tree<T>(kind: String, labels: List<String>, parents: List<String>, values: List<T>, name: String, total: Bool): Trace {
+    same("labels", labels.count, "parents", parents.count)
+    same("labels", labels.count, "values", values.count)
+    let t = trace(kind, name).set("labels", labels).set("parents", parents).set("values", values)
+    return if total { t.set("branchvalues", "total") } else { t }
+}
+
+fun prices<X, T>(kind: String, x: List<X>, open: List<T>, high: List<T>, low: List<T>, close: List<T>, name: String): Trace {
+    for (what, n) in [("open", open.count), ("high", high.count), ("low", low.count), ("close", close.count)] {
+        same("x", x.count, what, n)
+    }
+    return trace(kind, name).set("x", x).set("open", open).set("high", high).set("low", low).set("close", close)
+}

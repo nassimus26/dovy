@@ -68,6 +68,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // Per function replaced, by its name in the program, the slots it is
     // called through: the program's, then each patch's that replaced it.
     internal var hotSlots: Map<String, List<Ptr<u8>>> = [:]
+    // The patches loaded, whose own functions later ones may change.
+    internal var hotLibs: List<Ptr<Unit>> = []
     // The file `DOVY_UI_INSPECT` names, for the IDE's inspector tree, the
     // tree last written there and when the window last looked.
     internal var inspectChecked: Bool = false
@@ -806,6 +808,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             }
         }
         tracker.readers.removeLast()
+        if sc.reloading {
+            self.endReload(sc)
+        }
         // Children that did not run or move this time are gone.
         var gone: List<u64> = []
         for (ident, c) in sc.children {
@@ -1082,11 +1087,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// Loads the patch `dovy run --watch` names, when there is a new one,
     /// and runs every component again: true when it did (live reload of
     /// changed functions, 30.8, hotpatch.dovy). A shell calls it as it
-    /// waits, at most 200 ms apart while a watch runs it (`hotWatched`).
+    /// waits, at most 50 ms apart while a watch runs it (`hotWatched`).
     pub fun takePatches(): Bool = self.loadNewPatch()
 
     /// Whether a watch may hand this window patches: a shell waiting for
-    /// input then looks at least every 200 ms.
+    /// input then looks at least every 50 ms.
     pub get hotWatched: Bool = (os.env("DOVY_UI_HOT") ?? "") != ""
 
     /// How many functions the patches loaded so far replaced.
