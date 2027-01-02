@@ -350,6 +350,71 @@ def ensembles():
     return out
 
 
+@topic
+def decompose():
+    from sklearn import decomposition as d
+    x, _ = data(25, 4, 21)
+    wide, _ = data(6, 9, 22)
+    out = {"X": x, "WIDE": wide}
+    m = d.PCA(3).fit(x)
+    out["PCA_"], out["PCA_AXES"], out["PCA_RATIO"] = m.transform(x), m.components_, m.explained_variance_ratio_
+    out["PCA_VARIANCE"], out["PCA_VALUES"], out["PCA_NOISE"] = m.explained_variance_, m.singular_values_, [m.noise_variance_]
+    out["PCA_BACK"] = m.inverse_transform(m.transform(x))
+    m = d.PCA(0.9, whiten=True).fit(x)
+    out["PCA_WHITE"], out["PCA_WHITE_BACK"] = m.transform(x), m.inverse_transform(m.transform(x))
+    m = d.PCA(3).fit(wide)
+    out["PCA_WIDE"] = m.transform(wide)
+    m = d.TruncatedSVD(2, algorithm="arpack").fit(x)
+    out["SVD"], out["SVD_RATIO"] = m.transform(x), m.explained_variance_ratio_
+    plus = np.abs(x)
+    m = d.NMF(2, tol=1e-9, max_iter=5000)
+    w = m.fit_transform(plus)
+    out["NMF_"], out["NMF_PARTS"], out["NMF_ERROR"] = w, m.components_, [m.reconstruction_err_]
+    out["NMF_NEW"] = m.transform(plus[:5] * 0.5)
+    m = d.NMF(2, tol=1e-9, max_iter=5000, alpha_W=0.01, l1_ratio=0.3)
+    out["NMF_SMALL"] = m.fit_transform(plus)
+    m = d.KernelPCA(3, kernel="rbf", gamma=0.1).fit(x[:20])
+    out["KERNEL"], out["KERNEL_NEW"] = m.transform(x[:20]), m.transform(x[20:])
+    m = d.KernelPCA(2, kernel="poly", degree=2).fit(x[:20])
+    out["KERNEL_POLY"] = m.transform(x[:20])
+    m = d.FastICA(2, w_init=np.eye(2), whiten_solver="svd", tol=1e-10, max_iter=1000).fit(x)
+    out["ICA"], out["ICA_MIXING"] = m.transform(x), m.mixing_
+    return out
+
+
+@topic
+def cluster():
+    from sklearn import cluster as c, mixture as mx
+    x, _ = data(45, 2, 31, spread=1.0)
+    out = {"X": x}
+    m = c.DBSCAN(eps=0.9, min_samples=4).fit(x)
+    out["DBSCAN_"], out["DBSCAN_CORE"] = m.labels_, m.core_sample_indices_
+    for name in ["ward", "complete", "average", "single"]:
+        m = c.AgglomerativeClustering(4, linkage=name, compute_distances=True).fit(x)
+        out[name.upper()], out[name.upper() + "_FAR"] = m.labels_, m.distances_
+    out["CUT"] = c.AgglomerativeClustering(None, linkage="average", metric="manhattan", distance_threshold=2.5).fit_predict(x)
+    m = c.MeanShift(bandwidth=1.6).fit(x)
+    out["SHIFT"], out["SHIFT_CENTRES"], out["BANDWIDTH"] = m.labels_, m.cluster_centers_, [c.estimate_bandwidth(x)]
+    m = c.HDBSCAN(min_cluster_size=5, copy=True).fit(x)
+    out["HDBSCAN_"], out["HDBSCAN_FIRM"] = m.labels_, m.probabilities_
+    out["HDBSCAN_LEAF"] = c.HDBSCAN(min_cluster_size=4, min_samples=2, cluster_selection_method="leaf", copy=True).fit_predict(x)
+    out["HDBSCAN_ONE"] = c.HDBSCAN(min_cluster_size=20, allow_single_cluster=True, copy=True).fit_predict(x)
+    m = c.OPTICS(min_samples=4, xi=0.1).fit(x)
+    out["OPTICS_"], out["OPTICS_ORDER"] = m.labels_, m.ordering_
+    out["OPTICS_REACH"] = m.reachability_[m.ordering_][1:]
+    out["OPTICS_AT"] = c.cluster_optics_dbscan(reachability=m.reachability_, core_distances=m.core_distances_, ordering=m.ordering_, eps=0.8)
+    out["SPECTRAL"] = c.SpectralClustering(3, random_state=0).fit_predict(x)
+    out["SPECTRAL_NEAR"] = c.SpectralClustering(3, affinity="nearest_neighbors", random_state=0).fit_predict(x)
+    m = c.AffinityPropagation(random_state=0, preference=-30).fit(x)
+    out["AFFINITY"], out["AFFINITY_CENTRES"] = m.labels_, m.cluster_centers_indices_
+    out["KMEANS"] = [c.KMeans(3, n_init=20, random_state=0).fit(x).inertia_]
+    for name in ["full", "tied", "diag", "spherical"]:
+        m = mx.GaussianMixture(3, covariance_type=name, tol=1e-12, max_iter=5000, random_state=0, n_init=5).fit(x)
+        out["MIX_" + name.upper()] = m.score_samples(x)
+        out["MIX_" + name.upper() + "_BIC"] = [m.bic(x), m.aic(x)]
+    return out
+
+
 if __name__ == "__main__":
     import sklearn
     if not sklearn.__version__.startswith("1.10"):

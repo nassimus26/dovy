@@ -1,0 +1,22 @@
+PCA ok
+PCA, components ok
+PCA, variance ok
+PCA, shares ok
+PCA, singular values ok
+PCA, noise ok
+PCA, back ok
+PCA, whitened, by share ok
+PCA, whitened, back ok
+PCA, more features than samples ok
+TruncatedSVD ok
+TruncatedSVD, shares ok
+NMF ok
+NMF, parts ok
+NMF, error ok
+NMF, new samples ok
+NMF, kept small ok
+KernelPCA ok
+KernelPCA, new samples ok
+KernelPCA, polynomial ok
+FastICA ok
+FastICA, mixing ok

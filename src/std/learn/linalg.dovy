@@ -3,11 +3,10 @@
 
 // The linear algebra the estimators need, on row-major lists of `f64`.
 
-// The solution of `a x = b` for a symmetric positive definite `a` (`n` by
-// `n`) by its Cholesky factor `l lᵀ`; `b` holds `k` right-hand sides as
-// the columns of an `n` by `k` matrix. Null if `a` is not positive
+// The lower `l` such that `l lᵀ` is the symmetric `a` (`n` by `n`), with
+// what was above its diagonal left there. Null if `a` is not positive
 // definite.
-internal fun choleskySolve(a: List<f64>, n: Int, b: List<f64>, k: Int): List<f64>? {
+internal fun choleskyFactor(a: List<f64>, n: Int): List<f64>? {
     var l = a
     for j in 0..<n {
         var d = l[j * n + j]
@@ -27,6 +26,15 @@ internal fun choleskySolve(a: List<f64>, n: Int, b: List<f64>, k: Int): List<f64
             l[i * n + j] = s / root
         }
     }
+    return l
+}
+
+// The solution of `a x = b` for a symmetric positive definite `a` (`n` by
+// `n`) by its Cholesky factor `l lᵀ`; `b` holds `k` right-hand sides as
+// the columns of an `n` by `k` matrix. Null if `a` is not positive
+// definite.
+internal fun choleskySolve(a: List<f64>, n: Int, b: List<f64>, k: Int): List<f64>? {
+    let l = choleskyFactor(a, n) ?? return null
     var x = b
     for c in 0..<k {
         // l y = b, then lᵀ x = y.

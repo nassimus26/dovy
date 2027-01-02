@@ -1,0 +1,422 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Clustering by density, as scikit-learn's `DBSCAN`, `HDBSCAN` and
+// `OPTICS`: groups are where samples are close together, of any shape
+// and number, and samples alone are of no group, labelled -1.
+
+import tensor.{Tensor, tensor}
+
+// Groups of samples with at least `minSamples` (itself included) within
+// `eps`, and the samples near them.
+pub class DBSCAN(pub eps: Positive = 0.5, pub minSamples: AtLeastOne = 5, pub metric: Metric = Metric.Euclidean) : Clusterer {
+    pub var labels: List<Int> = []
+    // The samples with enough neighbours.
+    pub var coreIndices: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "DBSCAN")
+        let (within_, by) = (eps, metric)
+        let near = eachRow(n, { r -> allRows(n).filter { distanceOf(by, v, r, v, it, d) <= within_ } })
+        coreIndices = allRows(n).filter { near[it].count >= minSamples }
+        var of = repeatedInt(-1, n)
+        var next = 0
+        for i in coreIndices {
+            if of[i] >= 0 {
+                continue
+            }
+            of[i] = next
+            var open = [i]
+            while open.count > 0 {
+                let at = open[open.count - 1]
+                open.removeLast()
+                if near[at].count < minSamples {
+                    continue
+                }
+                for j in near[at] {
+                    if of[j] < 0 {
+                        of[j] = next
+                        open.add(j)
+                    }
+                }
+            }
+            next += 1
+        }
+        labels = of
+    }
+}
+
+internal fun repeatedInt(v: Int, n: Int): List<Int> {
+    var out: List<Int> = []
+    out.__addCopies(v, n)
+    return out
+}
+
+// The distance of each row to the `k`-th nearest, itself included.
+internal fun coreDistances(v: List<f64>, n: Int, d: Int, k: Int, metric: Metric): List<f64> {
+    if k > n {
+        fail("${k} neighbours are asked for, and there are ${n} samples")
+    }
+    return eachRow(n, { r -> sortedFloats(allRows(n).map { distanceOf(metric, v, r, v, it, d) })[k - 1] })
+}
+
+// How `HDBSCAN` picks groups from its tree.
+pub enum Selection {
+    // The ones that last the longest.
+    ExcessOfMass
+    // The smallest ones.
+    Leaf
+}
+
+// A sample, or a group of several, that leaves the group `parent` at the
+// density `level`.
+internal value Leaves(internal parent: Int, internal child: Int, internal level: f64, internal size: Int)
+
+// As `DBSCAN` at every distance at once, keeping the groups that last:
+// needs no distance, only the smallest size of a group.
+pub class HDBSCAN(pub minClusterSize: AtLeastOne = 5, pub minSamples: Int? = null, pub metric: Metric = Metric.Euclidean, pub selection: Selection = Selection.ExcessOfMass, pub allowSingleCluster: Bool = false) : Clusterer {
+    pub var labels: List<Int> = []
+    // How firmly each sample belongs to its group, from 0 to 1.
+    pub var probabilities: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "HDBSCAN")
+        if minClusterSize < 2 {
+            fail("HDBSCAN: a group has at least 2 samples")
+        }
+        let tree = condensed(shortestLinks(v, n, d, coreDistances(v, n, d, minSamples ?? minClusterSize, metric), metric), n, minClusterSize)
+        // Groups are numbered from `n`, the root, each after its parent.
+        var last = n
+        for e in tree {
+            if e.size > 1 and e.child > last {
+                last = e.child
+            }
+        }
+        let count = last - n + 1
+        var born = repeatedF(0.0, count)
+        var died = repeatedF(0.0, count)
+        var parentOf = repeatedInt(-1, count)
+        for e in tree {
+            if e.child >= n {
+                born[e.child - n] = e.level
+                parentOf[e.child - n] = e.parent - n
+            }
+            died[e.parent - n] = larger(died[e.parent - n], e.level)
+        }
+        var lasts = repeatedF(0.0, count)
+        for e in tree {
+            lasts[e.parent - n] += (e.level - born[e.parent - n]) * f64(e.size)
+        }
+        var chosen: List<Bool> = []
+        let lowest = if allowSingleCluster { 0 } else { 1 }
+        for c in 0..<count {
+            chosen.add(c >= lowest)
+        }
+        for back in 0..<count - lowest {
+            let c = count - 1 - back
+            let under = allRows(count).filter { parentOf[it] == c }
+            if selection == Selection.Leaf {
+                chosen[c] = under.count == 0
+                continue
+            }
+            var sum = 0.0
+            for u in under {
+                sum += lasts[u]
+            }
+            if sum > lasts[c] {
+                chosen[c] = false
+                lasts[c] = sum
+                continue
+            }
+            // It lasts longer than the groups inside it: drop them all.
+            for u in c + 1..<count {
+                var up = u
+                while up > c {
+                    up = parentOf[up]
+                }
+                if up == c {
+                    chosen[u] = false
+                }
+            }
+        }
+        if selection == Selection.Leaf and count == 1 and allowSingleCluster {
+            chosen[0] = true
+        }
+        let picked = allRows(count).filter { chosen[it] }
+        var nameOf = repeatedInt(-1, count)
+        for (i, c) in picked.indexed() {
+            nameOf[c] = i
+        }
+        labels = repeatedInt(-1, n)
+        probabilities = repeatedF(0.0, n)
+        for e in tree {
+            if e.child >= n {
+                continue
+            }
+            var at = e.parent - n
+            while at > 0 and not chosen[at] {
+                at = parentOf[at]
+            }
+            if not chosen[at] or (at == 0 and (picked.count > 1 or e.level < died[0])) {
+                continue
+            }
+            labels[e.child] = nameOf[at]
+            probabilities[e.child] = if died[at] == 0.0 or e.level == 1.0 / 0.0 { 1.0 } else { smaller(e.level, died[at]) / died[at] }
+        }
+    }
+}
+
+// The shortest links that join all samples, where two are at least as far
+// as either is from its `core` neighbour; shortest first.
+internal fun shortestLinks(v: List<f64>, n: Int, d: Int, core: List<f64>, metric: Metric): List<(Int, Int, f64)> {
+    var links: List<(Int, Int, f64)> = []
+    var away = repeatedF(1.0 / 0.0, n)
+    var from = repeatedInt(0, n)
+    var inside = repeatedInt(0, n)
+    var at = 0
+    for _ in 1..<n {
+        inside[at] = 1
+        var next = -1
+        for j in 0..<n {
+            if inside[j] == 1 {
+                continue
+            }
+            let e = larger(larger(core[at], core[j]), distanceOf(metric, v, at, v, j, d))
+            if e < away[j] {
+                away[j] = e
+                from[j] = at
+            }
+            if next < 0 or away[j] < away[next] {
+                next = j
+            }
+        }
+        links.add((from[next], next, away[next]))
+        at = next
+    }
+    return links.sortedBy { it.2 }
+}
+
+// The tree of merges in which only groups of at least `least` samples
+// count; smaller ones are samples that leave.
+internal fun condensed(links: List<(Int, Int, f64)>, n: Int, least: Int): List<Leaves> {
+    var joined = allRows(2 * n)
+    var sizes = repeatedInt(1, 2 * n)
+    var sides: List<(Int, Int)> = []
+    for (s, (a, b, _)) in links.indexed() {
+        let ra = rootOf(&joined, a)
+        let rb = rootOf(&joined, b)
+        sides.add((ra, rb))
+        sizes[n + s] = sizes[ra] + sizes[rb]
+        joined[ra] = n + s
+        joined[rb] = n + s
+    }
+    var out: List<Leaves> = []
+    if n < 2 {
+        return out
+    }
+    var next = n + 1
+    // Merges still to split, widest first, and the group each is in.
+    var open = [(2 * n - 2, n)]
+    var at = 0
+    while at < open.count {
+        let (node, group) = open[at]
+        at += 1
+        let (a, b) = sides[node - n]
+        let e = links[node - n].2
+        let level = if e > 0.0 { 1.0 / e } else { 1.0 / 0.0 }
+        let both = sizes[a] >= least and sizes[b] >= least
+        for side in [a, b] {
+            if both {
+                out.add(Leaves(group, next, level, sizes[side]))
+                if side >= n {
+                    open.add((side, next))
+                }
+                next += 1
+            } else if sizes[side] >= least {
+                open.add((side, group))
+            } else {
+                var under = [side]
+                while under.count > 0 {
+                    let u = under[under.count - 1]
+                    under.removeLast()
+                    if u < n {
+                        out.add(Leaves(group, u, level, 1))
+                    } else {
+                        under.add(sides[u - n].1)
+                        under.add(sides[u - n].0)
+                    }
+                }
+            }
+        }
+    }
+    return out
+}
+
+// Orders samples so that each is near the ones before it, and keeps how
+// far: valleys of that plot are groups, whatever their densities. Groups
+// are cut where the plot falls or climbs by a share `xi`.
+pub class OPTICS(pub minSamples: AtLeastOne = 5, pub maxEps: f64 = 1.0 / 0.0, pub metric: Metric = Metric.Euclidean, pub xi: Share = 0.05, pub minClusterSize: Int? = null) : Clusterer {
+    pub var labels: List<Int> = []
+    pub var ordering: List<Int> = []
+    // How far each sample is from the ones before it, by sample.
+    pub var reachability: List<f64> = []
+    pub var coreDistances_: List<f64> = []
+    pub var predecessor: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "OPTICS")
+        if minSamples < 2 {
+            fail("OPTICS: minSamples must be at least 2")
+        }
+        let core = coreDistances(v, n, d, minSamples, metric).map { if it > maxEps { 1.0 / 0.0 } else { it } }
+        var reach = repeatedF(1.0 / 0.0, n)
+        var before = repeatedInt(-1, n)
+        var done = repeatedInt(0, n)
+        var order: List<Int> = []
+        for _ in 0..<n {
+            var at = -1
+            for j in 0..<n {
+                if done[j] == 0 and (at < 0 or reach[j] < reach[at]) {
+                    at = j
+                }
+            }
+            done[at] = 1
+            order.add(at)
+            if core[at] == 1.0 / 0.0 {
+                continue
+            }
+            for j in 0..<n {
+                if done[j] == 1 {
+                    continue
+                }
+                let e = distanceOf(metric, v, at, v, j, d)
+                let r = larger(e, core[at])
+                if e <= maxEps and r < reach[j] {
+                    reach[j] = r
+                    before[j] = at
+                }
+            }
+        }
+        ordering = order
+        reachability = reach
+        coreDistances_ = core
+        predecessor = before
+        let named = valleys(order.map { reach[it] }, order.map { before[it] }, order, xi, minSamples, minClusterSize ?? minSamples)
+        labels = repeatedInt(-1, n)
+        for (i, l) in named.indexed() {
+            labels[order[i]] = l
+        }
+    }
+
+    // The groups `DBSCAN` would give at the distance `eps`, without
+    // fitting again.
+    pub fun labelsAt(eps: f64): List<Int> {
+        var out = repeatedInt(-1, ordering.count)
+        var label = -1
+        for i in ordering {
+            let far = reachability[i] > eps
+            let core = coreDistances_[i] <= eps
+            if far and core {
+                label += 1
+            }
+            out[i] = if far and not core { -1 } else { label }
+        }
+        return out
+    }
+}
+
+// A steep fall of the plot, and the highest point since.
+internal value Fall(internal start: Int, internal end: Int, internal top: f64)
+
+internal fun stillSteep(steep: List<Bool>, other: List<Bool>, start: Int, least: Int): Int {
+    var flat = 0
+    var end = start
+    for i in start..<steep.count {
+        if steep[i] {
+            flat = 0
+            end = i
+        } else if not other[i] {
+            flat += 1
+            if flat > least {
+                break
+            }
+        } else {
+            return end
+        }
+    }
+    return end
+}
+
+// The group of each place of the plot, the smallest groups first.
+internal fun valleys(plot: List<f64>, before: List<Int>, order: List<Int>, xi: f64, least: Int, smallest: Int): List<Int> {
+    let n = plot.count
+    var r = plot
+    r.add(1.0 / 0.0)
+    let keep = 1.0 - xi
+    let ratio = allRows(n).map { r[it] / r[it + 1] }
+    let climbs = ratio.map { it <= keep }
+    let falls = ratio.map { it >= 1.0 / keep }
+    let down = ratio.map { it > 1.0 }
+    let up = ratio.map { it < 1.0 }
+    var open: List<Fall> = []
+    var found: List<(Int, Int)> = []
+    var index = 0
+    var top = 0.0
+    for s in 0..<n {
+        if not (climbs[s] or falls[s]) or s < index {
+            continue
+        }
+        for i in index..s {
+            top = larger(top, r[i])
+        }
+        open = if top == 1.0 / 0.0 { [] } else { open.filter({ top <= r[it.start] * keep }).map { Fall(it.start, it.end, larger(it.top, top)) } }
+        if falls[s] {
+            let end = stillSteep(falls, up, s, least)
+            open.add(Fall(s, end, 0.0))
+            index = end + 1
+            top = r[index]
+            continue
+        }
+        let end = stillSteep(climbs, down, s, least)
+        index = end + 1
+        top = r[index]
+        var here: List<(Int, Int)> = []
+        for f in open {
+            var a = f.start
+            var b = end
+            if r[b + 1] * keep < f.top {
+                continue
+            }
+            let high = r[f.start]
+            if high * keep >= r[b + 1] {
+                while r[a + 1] > r[b + 1] and a < f.end {
+                    a += 1
+                }
+            } else if r[b + 1] * keep >= high {
+                while r[b - 1] > high and b > s {
+                    b -= 1
+                }
+            }
+            // The last sample must have been reached from the group.
+            while a < b and r[a] <= r[b] and not order.slice(a, b).contains(before[b]) {
+                b -= 1
+            }
+            if a >= b or b - a + 1 < smallest or a > f.end or b < s {
+                continue
+            }
+            here.add((a, b))
+        }
+        found.addAll(here.reversed())
+    }
+    var out = repeatedInt(-1, n)
+    var label = 0
+    for (a, b) in found {
+        if (out.slice(a, b + 1).all { it == -1 }) {
+            for i in a..b {
+                out[i] = label
+            }
+            label += 1
+        }
+    }
+    return out
+}

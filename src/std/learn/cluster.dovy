@@ -7,7 +7,7 @@
 
 import tensor.{Tensor, tensor}
 
-pub class KMeans(pub clusters: AtLeastOne = 8, pub starts: AtLeastOne = 1, pub maxIter: Int = 300, pub tolerance: f64 = 1e-4, pub seed: Int = 0) {
+pub class KMeans(pub clusters: AtLeastOne = 8, pub starts: AtLeastOne = 1, pub maxIter: Int = 300, pub tolerance: f64 = 1e-4, pub seed: Int = 0) : Clusterer {
     // [clusters, features]
     pub var centres: Tensor<f64> = tensor([], [0, 0])
     // The cluster of each sample `fit` saw.
@@ -58,15 +58,6 @@ pub class KMeans(pub clusters: AtLeastOne = 8, pub starts: AtLeastOne = 1, pub m
             out.add(f64(nearest(v, i, d, c, clusters).0))
         }
         return tensor(out, [n])
-    }
-
-    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> {
-        fit(x)
-        var out: List<f64> = []
-        for l in labels {
-            out.add(f64(l))
-        }
-        return tensor(out, [out.count])
     }
 }
 
@@ -188,4 +179,543 @@ internal fun lloyd(v: List<f64>, n: Int, d: Int, k: Int, start: List<f64>, maxIt
         inertia += e
     }
     return (c, labels, inertia, its)
+}
+
+// k-means that moves the centres after each `batch` samples drawn at
+// random: nearly as good, and much quicker past ten thousand samples.
+pub class MiniBatchKMeans(pub clusters: AtLeastOne = 8, pub batch: AtLeastOne = 1024, pub maxIter: Int = 100, pub patience: Int = 10, pub starts: AtLeastOne = 3, pub seed: Int = 0) : Clusterer {
+    // [clusters, features]
+    pub var centres: Tensor<f64> = tensor([], [0, 0])
+    pub var labels: List<Int> = []
+    pub var inertia: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "MiniBatchKMeans")
+        if n < clusters {
+            fail("MiniBatchKMeans: ${clusters} clusters for ${n} samples")
+        }
+        var random = Random(seed = seed)
+        // The best start of a few, each from a small draw.
+        let few = if n < 3 * batch { n } else { 3 * batch }
+        var c: List<f64> = []
+        var least = 0.0
+        for s in 0..<starts {
+            let drawn = drawRows(v, n, d, if few < clusters { clusters } else { few }, &random)
+            let start = plusPlus(drawn, drawn.count / d, d, clusters, &random)
+            let cost = closestOf(drawn, d, start, clusters).1
+            if s == 0 or cost < least {
+                least = cost
+                c = start
+            }
+        }
+        var seen = repeatedF(0.0, clusters)
+        var smooth = -1.0
+        var best = 1.0 / 0.0
+        var without = 0
+        let steps = maxIter * n / batch
+        for step in 0..<(if steps < 1 { 1 } else { steps }) {
+            let part = drawRows(v, n, d, if batch < n { batch } else { n }, &random)
+            let (near, cost) = closestOf(part, d, c, clusters)
+            for (r, k) in near.indexed() {
+                seen[k] += 1.0
+                let rate = 1.0 / seen[k]
+                for q in 0..<d {
+                    c[k * d + q] += rate * (part[r * d + q] - c[k * d + q])
+                }
+            }
+            if step == 0 {
+                continue
+            }
+            let each = cost / f64(near.count)
+            let weight = smaller(1.0, 2.0 * f64(batch) / f64(n + 1))
+            smooth = if smooth < 0.0 { each } else { smooth * (1.0 - weight) + each * weight }
+            if smooth < best {
+                best = smooth
+                without = 0
+            } else {
+                without += 1
+                if without >= patience {
+                    break
+                }
+            }
+        }
+        centres = tensor(c, [clusters, d])
+        let (near, cost) = closestOf(v, d, c, clusters)
+        labels = near
+        inertia = cost
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "MiniBatchKMeans")
+        checkFitted(centres.shape[1], d, "MiniBatchKMeans")
+        return tensor(closestOf(v, d, centres.toList(), clusters).0.map { f64(it) }, [n])
+    }
+}
+
+// The nearest centre of each row, and the sum of the squared distances.
+internal fun closestOf(v: List<f64>, d: Int, c: List<f64>, k: Int): (List<Int>, f64) {
+    let found = eachRow(v.count / d, { r -> nearest(v, r, d, c, k) })
+    var total = 0.0
+    for (_, e) in found {
+        total += e
+    }
+    return (found.map { it.0 }, total)
+}
+
+internal fun drawRows(v: List<f64>, n: Int, d: Int, count: Int, random: inout Random): List<f64> {
+    if count >= n {
+        return v
+    }
+    var out: List<f64> = []
+    out.reserve(count * d)
+    for _ in 0..<count {
+        let r = random.below(n)
+        out.addAll(v.slice(r * d, r * d + d))
+    }
+    return out
+}
+
+// How the distance between two groups is measured.
+pub enum Linkage {
+    // Merges the groups whose union spreads the least.
+    Ward
+    // The farthest two samples.
+    Complete
+    // The mean over pairs of samples.
+    Average
+    // The nearest two samples.
+    Single
+}
+
+// Merges the two nearest groups, from one per sample, until `clusters`
+// are left or, with `distanceThreshold`, none are nearer than it.
+// Takes memory for the distance of every pair of samples.
+pub class AgglomerativeClustering(pub clusters: AtLeastOne = 2, pub linkage: Linkage = Linkage.Ward, pub metric: Metric = Metric.Euclidean, pub distanceThreshold: f64? = null) : Clusterer {
+    pub var labels: List<Int> = []
+    // Each merge in order: the two groups, numbered from the samples and
+    // then the merges before it, and their distance.
+    pub var children: List<(Int, Int)> = []
+    pub var distances: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "AgglomerativeClustering")
+        if linkage == Linkage.Ward and metric != Metric.Euclidean {
+            fail("AgglomerativeClustering: Ward's linkage needs Euclidean distances")
+        }
+        if n < clusters {
+            fail("AgglomerativeClustering: ${clusters} clusters for ${n} samples")
+        }
+        let merges = nearestChains(v, n, d, linkage, metric).sortedBy { it.2 }
+        var joined = allRows(2 * n)
+        children = []
+        distances = []
+        for (s, (a, b, e)) in merges.indexed() {
+            let ra = rootOf(&joined, a)
+            let rb = rootOf(&joined, b)
+            children.add(if ra < rb { (ra, rb) } else { (rb, ra) })
+            distances.add(e)
+            joined[ra] = n + s
+            joined[rb] = n + s
+        }
+        // Undo the last merges: those past the threshold, or enough of
+        // them to leave `clusters` groups.
+        var kept = n - clusters
+        let limit = distanceThreshold
+        if limit != null {
+            kept = distances.filter { it < limit }.count
+        }
+        joined = allRows(2 * n)
+        for s in 0..<kept {
+            joined[children[s].0] = n + s
+            joined[children[s].1] = n + s
+        }
+        var roots: List<Int> = []
+        for i in 0..<n {
+            roots.add(rootOf(&joined, i))
+        }
+        labels = numbered(roots)
+    }
+}
+
+internal fun rootOf(joined: inout List<Int>, of: Int): Int {
+    var root = of
+    while joined[root] != root {
+        root = joined[root]
+    }
+    var at = of
+    while joined[at] != root {
+        let next = joined[at]
+        joined[at] = root
+        at = next
+    }
+    return root
+}
+
+// Groups renamed 0, 1, 2 in the order they appear.
+internal fun numbered(groups: List<Int>): List<Int> {
+    var names: Map<Int, Int> = [:]
+    var out: List<Int> = []
+    for g in groups {
+        let known = names[g] ?? names.count
+        names[g] = known
+        out.add(known)
+    }
+    return out
+}
+
+// The merges of agglomerative clustering, unsorted, each naming a sample
+// of both groups: follows nearest neighbours until two groups are each
+// other's nearest.
+internal fun nearestChains(v: List<f64>, n: Int, d: Int, linkage: Linkage, metric: Metric): List<(Int, Int, f64)> {
+    var far = repeatedF(0.0, n * n)
+    for (i, row) in eachRow(n, { i -> allRows(n).map { distanceOf(metric, v, i, v, it, d) } }).indexed() {
+        for j in 0..<n {
+            far[i * n + j] = row[j]
+        }
+    }
+    var sizes = repeatedF(1.0, n)
+    var merges: List<(Int, Int, f64)> = []
+    var chain: List<Int> = []
+    while merges.count < n - 1 {
+        if chain.count == 0 {
+            var first = 0
+            while sizes[first] == 0.0 {
+                first += 1
+            }
+            chain.add(first)
+        }
+        var a = 0
+        var b = 0
+        var e = 0.0
+        while true {
+            a = chain[chain.count - 1]
+            b = -1
+            e = 1.0 / 0.0
+            if chain.count > 1 {
+                b = chain[chain.count - 2]
+                e = far[a * n + b]
+            }
+            for j in 0..<n {
+                if sizes[j] > 0.0 and j != a and far[a * n + j] < e {
+                    e = far[a * n + j]
+                    b = j
+                }
+            }
+            if chain.count > 1 and b == chain[chain.count - 2] {
+                break
+            }
+            chain.add(b)
+        }
+        chain.removeLast()
+        chain.removeLast()
+        merges.add((a, b, e))
+        let (na, nb) = (sizes[a], sizes[b])
+        for j in 0..<n {
+            if sizes[j] == 0.0 or j == a or j == b {
+                continue
+            }
+            let (p, q) = (far[a * n + j], far[b * n + j])
+            let new = match linkage {
+                Linkage.Ward -> {
+                    let nj = sizes[j]
+                    larger(((na + nj) * p * p + (nb + nj) * q * q - nj * e * e) / (na + nb + nj), 0.0).sqrt()
+                }
+                Linkage.Complete -> larger(p, q)
+                Linkage.Average -> (na * p + nb * q) / (na + nb)
+                Linkage.Single -> smaller(p, q)
+            }
+            far[b * n + j] = new
+            far[j * n + b] = new
+        }
+        sizes[a] = 0.0
+        sizes[b] = na + nb
+    }
+    return merges
+}
+
+// Moves each sample uphill, to the mean of the samples within
+// `bandwidth`, until it stops; samples that stop together are a group.
+pub class MeanShift(pub bandwidth: f64? = null, pub clusterAll: Bool = true, pub maxIter: Int = 300) : Clusterer {
+    pub var centres: Tensor<f64> = tensor([], [0, 0])
+    pub var labels: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "MeanShift")
+        let wide = bandwidth ?? estimateBandwidth(x)
+        if not (wide > 0.0) {
+            fail("MeanShift: the bandwidth must be above 0")
+        }
+        let most = maxIter
+        let ends = eachRow(n, { r -> uphill(v, n, d, v.slice(r * d, r * d + d), wide, most) })
+        let sorted = ends.sortedWith { a, b -> {
+            var order = b.1 - a.1
+            for q in 0..<d {
+                if order == 0 {
+                    order = if a.0[q] > b.0[q] { -1 } else if a.0[q] < b.0[q] { 1 } else { 0 }
+                }
+            }
+            order
+        } }
+        var kept: List<f64> = []
+        for (at, _) in sorted {
+            if (allRows(kept.count / d).all { squaredDistance(at, 0, kept, it, d).sqrt() > wide }) {
+                kept.addAll(at)
+            }
+        }
+        let k = kept.count / d
+        centres = tensor(kept, [k, d])
+        labels = []
+        for r in 0..<n {
+            let (near, e) = nearest(v, r, d, kept, k)
+            labels.add(if clusterAll or e.sqrt() <= wide { near } else { -1 })
+        }
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "MeanShift")
+        checkFitted(centres.shape[1], d, "MeanShift")
+        return tensor(closestOf(v, d, centres.toList(), centres.shape[0]).0.map { f64(it) }, [n])
+    }
+}
+
+internal fun uphill(v: List<f64>, n: Int, d: Int, from: List<f64>, wide: f64, most: Int): (List<f64>, Int) {
+    var at = from
+    var count = 0
+    for _ in 0..most {
+        var sum = repeatedF(0.0, d)
+        count = 0
+        for r in 0..<n {
+            if squaredDistance(v, r, at, 0, d) <= wide * wide {
+                count += 1
+                for q in 0..<d {
+                    sum[q] += v[r * d + q]
+                }
+            }
+        }
+        if count == 0 {
+            break
+        }
+        let next = sum.map { it / f64(count) }
+        let moved = squaredDistance(next, 0, at, 0, d).sqrt()
+        at = next
+        if moved <= 0.001 * wide {
+            break
+        }
+    }
+    return (at, count)
+}
+
+// A bandwidth for `MeanShift`: the mean distance of a sample to the
+// farthest of its nearest neighbours, a share `quantile` of the samples.
+pub fun estimateBandwidth(x: Tensor<f64>, quantile: Share = 0.3): f64 {
+    let (v, n, d) = matrix(x, "estimateBandwidth")
+    let k = atLeastOne(quantile, n)
+    return meanAndDeviation(eachRow(n, { r -> sortedFloats(allRows(n).map { distanceOf(Metric.Euclidean, v, r, v, it, d) })[k - 1] })).0
+}
+
+// How near two samples are, for `SpectralClustering`.
+pub enum Affinity {
+    Rbf(gamma: f64)
+    // One for the nearest `count` samples.
+    NearestNeighbors(count: Int)
+}
+
+// Groups samples linked by chains of near ones, whatever their shape:
+// k-means over the smoothest functions on the graph of the samples.
+pub class SpectralClustering(pub clusters: AtLeastOne = 8, pub affinity: Affinity = Affinity.Rbf(1.0), pub starts: AtLeastOne = 10, pub seed: Int = 0) : Clusterer {
+    pub var labels: List<Int> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "SpectralClustering")
+        if n < clusters {
+            fail("SpectralClustering: ${clusters} clusters for ${n} samples")
+        }
+        let maps = spectralMaps(affinities(v, n, d, affinity), n, clusters).0
+        let k = KMeans(clusters = clusters, starts = starts, seed = seed)
+        k.fit(tensor(transposedList(maps, clusters, n), [n, clusters]))
+        labels = k.labels
+    }
+}
+
+internal fun affinities(v: List<f64>, n: Int, d: Int, affinity: Affinity): List<f64> {
+    var a = repeatedF(0.0, n * n)
+    match affinity {
+        Affinity.Rbf(gamma) -> {
+            for i in 0..<n {
+                for j in 0..<n {
+                    a[i * n + j] = (-gamma * squaredDistance(v, i, v, j, d)).exp()
+                }
+            }
+        }
+        Affinity.NearestNeighbors(count) -> {
+            for i in 0..<n {
+                let e = allRows(n).map { squaredDistance(v, i, v, it, d) }
+                for j in allRows(n).sortedBy({ e[it] }).slice(0, if count < n { count } else { n }) {
+                    a[i * n + j] += 0.5
+                    a[j * n + i] += 0.5
+                }
+            }
+        }
+    }
+    return a
+}
+
+// The `k` smoothest functions on a graph of `n` samples whose links are
+// `a`, one per row, and how rough each is.
+internal fun spectralMaps(a: List<f64>, n: Int, k: Int): (List<f64>, List<f64>) {
+    var w = a
+    var root: List<f64> = []
+    for i in 0..<n {
+        w[i * n + i] = 0.0
+        var s = 0.0
+        for j in 0..<n {
+            s += w[i * n + j]
+        }
+        root.add(if s > 0.0 { s.sqrt() } else { 1.0 })
+    }
+    for i in 0..<n {
+        for j in 0..<n {
+            w[i * n + j] = w[i * n + j] / (root[i] * root[j])
+        }
+    }
+    let (values, vectors) = symmetricEigen(w, n)
+    var out: List<f64> = []
+    for c in 0..<k {
+        var row: List<f64> = []
+        for i in 0..<n {
+            row.add(vectors[c * n + i] / root[i])
+        }
+        out.addAll(upright(row))
+    }
+    return (out, values.slice(0, k).map { 1.0 - it })
+}
+
+// A vector or its opposite: the one whose largest entry is positive.
+internal fun upright(row: List<f64>): List<f64> {
+    var most = 0.0
+    for v in row {
+        if v.abs() > most.abs() {
+            most = v
+        }
+    }
+    return if most < 0.0 { row.map { -it } } else { row }
+}
+
+// Lets the samples choose among themselves the ones that stand for the
+// others, without being told how many. `preference`, lower for fewer
+// groups, is the middle similarity by default; a similarity is minus the
+// squared distance.
+pub class AffinityPropagation(pub damping: f64 = 0.5, pub maxIter: Int = 200, pub patience: Int = 15, pub preference: f64? = null) : Clusterer {
+    pub var labels: List<Int> = []
+    // The samples that stand for each group.
+    pub var centreIndices: List<Int> = []
+    pub var centres: Tensor<f64> = tensor([], [0, 0])
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "AffinityPropagation")
+        if damping < 0.5 or damping >= 1.0 {
+            fail("AffinityPropagation: the damping must be at least 0.5 and below 1")
+        }
+        var s: List<f64> = []
+        for i in 0..<n {
+            for j in 0..<n {
+                s.add(-squaredDistance(v, i, v, j, d))
+            }
+        }
+        let own = preference ?? percentile(s, 50.0)
+        for i in 0..<n {
+            s[i * n + i] = own
+        }
+        // A nudge, far below the distances, breaks ties.
+        var random = Random(seed = 0)
+        s = s.map { it + 1e-14 * it.abs() * (random.unit() - 0.5) }
+        var a = repeatedF(0.0, n * n)
+        var r = repeatedF(0.0, n * n)
+        var chosen: List<Int> = []
+        var same = 0
+        for _ in 0..<maxIter {
+            for i in 0..<n {
+                var first = -1
+                var top = -1.0 / 0.0
+                var next = -1.0 / 0.0
+                for j in 0..<n {
+                    let e = a[i * n + j] + s[i * n + j]
+                    if e > top {
+                        next = top
+                        top = e
+                        first = j
+                    } else if e > next {
+                        next = e
+                    }
+                }
+                for j in 0..<n {
+                    r[i * n + j] = damping * r[i * n + j] + (1.0 - damping) * (s[i * n + j] - (if j == first { next } else { top }))
+                }
+            }
+            for j in 0..<n {
+                var sum = r[j * n + j]
+                for i in 0..<n {
+                    if i != j {
+                        sum += larger(r[i * n + j], 0.0)
+                    }
+                }
+                for i in 0..<n {
+                    let new = if i == j { sum - r[j * n + j] } else { smaller(0.0, sum - larger(r[i * n + j], 0.0)) }
+                    a[i * n + j] = damping * a[i * n + j] + (1.0 - damping) * new
+                }
+            }
+            let now = allRows(n).filter { a[it * n + it] + r[it * n + it] > 0.0 }
+            same = if now == chosen { same + 1 } else { 0 }
+            chosen = now
+            if same >= patience and chosen.count > 0 {
+                break
+            }
+        }
+        if chosen.count == 0 {
+            fail("AffinityPropagation found no sample to stand for the others: raise maxIter or the damping")
+        }
+        // The best sample of each group stands for it.
+        let assign = { to: List<Int> -> allRows(n).map { i -> {
+            var best = 0
+            for c in 1..<to.count {
+                if s[i * n + to[c]] > s[i * n + to[best]] {
+                    best = c
+                }
+            }
+            for c in 0..<to.count {
+                if to[c] == i {
+                    best = c
+                }
+            }
+            best
+        } } }
+        let first = assign(chosen)
+        var better: List<Int> = []
+        for c in 0..<chosen.count {
+            let members = allRows(n).filter { first[it] == c }
+            var best = members[0]
+            var most = -1.0 / 0.0
+            for m in members {
+                var sum = 0.0
+                for o in members {
+                    sum += s[o * n + m]
+                }
+                if sum > most {
+                    most = sum
+                    best = m
+                }
+            }
+            better.add(best)
+        }
+        better = better.sortedBy { it }
+        centreIndices = better
+        labels = assign(better)
+        centres = rows(x, better)
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "AffinityPropagation")
+        checkFitted(centres.shape[1], d, "AffinityPropagation")
+        return tensor(closestOf(v, d, centres.toList(), centres.shape[0]).0.map { f64(it) }, [n])
+    }
 }

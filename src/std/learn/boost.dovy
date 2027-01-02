@@ -32,7 +32,7 @@ internal fun stageRows(n: Int, share: f64, random: inout Random): List<Int> {
     if share >= 1.0 {
         return allRows(n)
     }
-    let count = Int(share * f64(n))
+    let count = Int((share * f64(n)).floor())
     return random.permutation(n).slice(0, if count < 1 { 1 } else { count }).sortedBy { it }
 }
 
