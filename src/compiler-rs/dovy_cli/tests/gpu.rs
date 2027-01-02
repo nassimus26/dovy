@@ -998,10 +998,10 @@ fn what_one_backend_has_computes_what_the_portable_kernel_does() {
         }
     }
     let all = format!("{figures}320 of 320 lanes right\n");
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        if let Some((got, _)) = on_metal(dir.path(), &exe, false) {
-            assert_eq!(got, all, "on Metal");
-        }
+    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && let Some((got, _)) = on_metal(dir.path(), &exe, false)
+    {
+        assert_eq!(got, all, "on Metal");
     }
     if cfg!(windows) || cfg!(target_os = "macos") {
         return;
