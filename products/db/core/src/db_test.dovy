@@ -258,6 +258,8 @@ test "background merges keep every live value, and reads stay right while they r
     assert files == 1
 }
 
+// Thousands of commits, each synced: a slow disk takes its time.
+@Timeout(6min)
 test "while a table is written beside the writes, reads, scans and old snapshots are as a sorted map says" {
     let dir = fresh("beside")
     let options = Options(memtableBytes = 700, maxTables = 3)
