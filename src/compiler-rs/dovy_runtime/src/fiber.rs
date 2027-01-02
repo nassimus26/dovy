@@ -6762,16 +6762,18 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
     }
 }
 
-/// How many pauses a fiber waits for a short lock before it gives the
-/// processor to other threads between two looks: the one with the lock may
-/// have lost its processor.
-const SHORT_SPINS: usize = 4096;
-/// How many pauses a wait for a short lock takes before it is counted.
-const SHORT_COUNTED: usize = 200;
-/// The most pauses between two looks at a short lock. Longer than for other
-/// locks, which a fiber queues for after a while: with several fibers doing
-/// nothing but calling one object, each look costs the one that holds it.
-const SHORT_PAUSE: usize = 1024;
+/// How many pauses a fiber that finds a short lock taken waits before it
+/// looks again: about as long as the methods under such a lock take, so that
+/// one that merely met another call goes on at once.
+const SHORT_FIRST: usize = 16;
+/// How long it waits before each look after that one, in nanoseconds. A lock
+/// taken twice in a row is one that several fibers use all the time. Each
+/// look takes the line of the lock, and one that succeeds the fields, from
+/// the carrier that uses them, which calls the object some hundred times at
+/// a few nanoseconds each while it is left alone: with looks a few hundred
+/// nanoseconds apart, four fibers that did nothing but call one object took
+/// eight times as long.
+const SHORT_LOOK: u64 = 20_000;
 
 /// The lock of an object whose methods are a few instructions long, never
 /// wait and call nothing that takes a lock: the prelude's `ChannelItems`, and
@@ -6810,32 +6812,35 @@ pub unsafe extern "C" fn dovy_rt_short_enter(obj: *mut u8) {
 #[cold]
 #[inline(never)]
 unsafe fn short_wait(m: *mut Monitor, me: *mut Fiber) {
-    let (mut waited, mut pause) = (0, 4);
-    // When it became long enough to be counted (chapter 20.10).
-    let mut since = 0;
+    for _ in 0..SHORT_FIRST {
+        core::hint::spin_loop();
+    }
+    // SAFETY: guaranteed by the caller.
+    if unsafe { owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) } {
+        return;
+    }
+    // Long enough to be counted (chapter 20.10).
+    let since = sys::now();
+    let mut until = since;
     loop {
-        for _ in 0..pause {
-            core::hint::spin_loop();
-        }
-        waited += pause;
-        pause = (pause * 2).min(SHORT_PAUSE);
-        if since == 0 && waited >= SHORT_COUNTED {
-            since = sys::now();
-        }
-        if waited >= SHORT_SPINS {
-            sys::yield_thread();
+        until += SHORT_LOOK;
+        while sys::now() < until {
+            for _ in 0..32 {
+                core::hint::spin_loop();
+            }
         }
         // SAFETY: guaranteed by the caller.
         if unsafe { owner(m).load(Ordering::Relaxed).is_null() && try_take(m, me) } {
             break;
         }
+        // The one with the lock may have lost its processor.
+        sys::yield_thread();
+        until = sys::now();
     }
-    if since != 0 {
-        crate::counters::count(C::LockWaits);
-        let waited = sys::now().saturating_sub(since);
-        crate::counters::add(C::LockWaitNanos, waited);
-        crate::watch::waited(crate::watch::Kind::Lock, waited);
-    }
+    crate::counters::count(C::LockWaits);
+    let waited = sys::now().saturating_sub(since);
+    crate::counters::add(C::LockWaitNanos, waited);
+    crate::watch::waited(crate::watch::Kind::Lock, waited);
 }
 
 /// Gives back the lock that [`dovy_rt_short_enter`] took.
