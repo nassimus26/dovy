@@ -65,14 +65,15 @@ pub fun joinThread(thread: Int): Bool {
 /// program is busy, beside the window's own on `thread`. `read` gives
 /// `stage` what has come (`Stage.push`), and changes nothing of the window,
 /// whose program is in the middle of something. Runs in a task of its own
-/// until the window closes.
+/// until the window closes, or its fiber goes to another thread.
 pub fun readWhileBusy(stage: Stage, thread: Int, read: () -> Unit) {
+    let mine = stage.readerNow
     if not joinThread(thread) {
         stage.reader(false)
         return
     }
     stage.reader(true)
-    while stage.awaitAsk() {
+    while stage.awaitAsk(mine) {
         if stage.isOn(thread) {
             let done = catchFailure { read() }
             if done is Err {
