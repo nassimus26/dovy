@@ -72,12 +72,36 @@ def chapter_title(folder):
     return 999, words(folder)
 
 
-def example_title(kind, name):
-    m = re.match(r"(\d+)\.(\d+)-(.*)", name)
+def example_title(kind, name, folder=""):
+    """`7.3 Lists` for ch07-.../examples/03-lists.dovy: the number is the one of the
+    file in the books' code, so a reader finds the same program in both places."""
+    m = re.match(r"(\d+|[A-Z])\.(\d+)-(.*)", name)
     if kind == "solutions" and m:
-        return f"Exercise {int(m.group(1))}.{int(m.group(2))}: {words(m.group(3))}"
-    m = re.match(r"\d+-(.*)", name)
-    return words(m.group(1) if m else name)
+        return f"Exercise {m.group(1).lstrip('0') or '0'}.{int(m.group(2))}: {words(m.group(3))}"
+    m = re.match(r"(\d+)-(.*)", name)
+    if not m:
+        return words(name)
+    ch = re.match(r"ch(\d+)-", folder)
+    ap = re.match(r"appendix-([a-z])-", folder)
+    part = (str(int(ch.group(1))) if int(ch.group(1)) else "P") if ch else ap.group(1).upper() if ap else ""
+    return f"{part}.{int(m.group(1))} {words(m.group(2))}" if part else words(m.group(2))
+
+
+def package_files(base):
+    """The programs of a book of files, as from_package lists them: (chapter title, kind, folder, file)."""
+    out = []
+    for folder in sorted(os.listdir(base)):
+        if not os.path.isdir(os.path.join(base, folder)):
+            continue
+        order, ch_title = chapter_title(folder)
+        for kind in ("examples", "solutions"):
+            d = os.path.join(base, folder, kind)
+            if not os.path.isdir(d):
+                continue
+            for f in sorted(os.listdir(d)):
+                if f.endswith(".dovy") and os.path.exists(os.path.join(d, f[:-5] + ".expected.txt")):
+                    out.append((ch_title, kind, folder, f))
+    return out
 
 
 def item(url, name, source, want, stats):
@@ -122,7 +146,7 @@ def from_package(base, url, stats):
                 expected = os.path.join(d, f[:-5] + ".expected.txt")
                 if not f.endswith(".dovy") or not os.path.exists(expected):
                     continue
-                items.append(item(url, example_title(kind, f[:-5]), open(os.path.join(d, f), encoding="utf-8").read(),
+                items.append(item(url, example_title(kind, f[:-5], folder), open(os.path.join(d, f), encoding="utf-8").read(),
                                   open(expected, encoding="utf-8").read(), stats))
         if items:
             chapters.append((order, {"title": ch_title, "examples": items}))
@@ -191,14 +215,45 @@ def collect(books_dir, url):
 TITLES = ["Dovy from Zero", "Fluent in Dovy", "Advanced Dovy", "The Dovy Way"]
 
 
-def kept():
-    """The examples as the last run wrote them, without the window examples."""
+def kept(books_dir):
+    """The examples as the last run wrote them, without the window examples. The
+    books of files get their names again, from the files as they are now."""
     books, stats = [], [0, 0]
     for i, title in enumerate(TITLES):
         chapters = json.load(open(os.path.join(SITE, f"demo-book-{i + 1}.json"), encoding="utf-8"))["chapters"]
         for c in chapters:
             c["examples"] = [e for e in c["examples"] if not e.get("window")]
         chapters = [c for c in chapters if c["examples"]]
+        if i < len(BOOKS):
+            files = package_files(os.path.join(books_dir, "code", BOOKS[i][0]))
+            base, lost = os.path.join(books_dir, "code", BOOKS[i][0]), 0
+            for c in chapters:
+                mine = [(kind, folder, f) for ch_title, kind, folder, f in files if ch_title == c["title"]]
+                title_of = lambda x: example_title(x[0], x[2][:-5], x[1])
+                plain = lambda x: example_title(x[0], x[2][:-5])
+                # A kept example is the file that holds the same code; or, when the
+                # code changed since, the file at the same place under the same heading.
+                by_code = {}
+                for x in mine:
+                    code = open(os.path.join(base, x[1], x[0], x[2]), encoding="utf-8").read().rstrip() + "\n"
+                    by_code.setdefault(code, x)
+                for n, e in enumerate(c["examples"]):
+                    bare = lambda name: re.sub(r"^(\d+|[A-Z])\.\d+ | \(\d+\)$", "", name)
+                    old = bare(e["name"])
+                    same = [x for x in mine if plain(x) == old]
+                    kept_same = [k for k in c["examples"] if bare(k["name"]) == old]
+                    if e["code"] in by_code:
+                        e["new"] = title_of(by_code[e["code"]])
+                    elif len(mine) == len(c["examples"]):
+                        e["new"] = title_of(mine[n])
+                    elif len(same) == len(kept_same):
+                        e["new"] = title_of(same[[id(k) for k in kept_same].index(id(e))])
+                    else:
+                        lost += 1
+                for e in c["examples"]:
+                    e["name"] = e.pop("new", e["name"])
+            if lost:
+                print(f"  {title}: {lost} examples could not be matched to a file of the books' code: run without --keep")
         stats[0] += sum(len(c["examples"]) for c in chapters)
         stats[1] += sum(e["run"] for c in chapters for e in c["examples"])
         books.append({"title": title, "chapters": chapters})
@@ -224,6 +279,27 @@ def add_windows(books_dir, books, stats):
         chapter["examples"].append({"name": w["title"], "code": code, "out": "", "run": True, "window": True})
         stats[0] += 1
         stats[1] += 1
+
+
+def ranked(book):
+    """A book read from its chapters has no files to name its programs after: each
+    gets its chapter and its rank there, `11.5 Naive version`."""
+    for c in book["chapters"]:
+        n = re.match(r"(\d+)\.", c["title"])
+        for k, e in enumerate(c["examples"], 1):
+            base = re.sub(r"^\d+\.\d+ | \(\d+\)$", "", e["name"])
+            e["name"] = f"{n.group(1)}.{k} {base}" if n else base
+
+
+def distinct(books):
+    """Several programs of one section share its name: the second one on gets its rank."""
+    for b in books:
+        for c in b["chapters"]:
+            seen = {}
+            for e in c["examples"]:
+                base = re.sub(r" \(\d+\)$", "", e["name"])
+                seen[base] = seen.get(base, 0) + 1
+                e["name"] = base if seen[base] == 1 else f"{base} ({seen[base]})"
 
 
 def page(template, books, count, runnable):
@@ -254,8 +330,15 @@ def page(template, books, count, runnable):
       </div>
       <div class="code-card play-card">
         <div class="code-head"><span></span><span></span><span></span><em id="demo-file">example.dovy</em></div>
-        <textarea id="play-code" spellcheck="false" aria-label="Dovy code"></textarea>
+        <div class="play-edit"><pre class="play-paint" aria-hidden="true"><code class="dovy frag" id="play-paint"></code></pre><textarea id="play-code" wrap="off" spellcheck="false" aria-label="Dovy code"></textarea></div>
       </div>
+      <style>
+        /* The colours of the code: the text box is see-through, and a copy of its text, coloured, lies under it. */
+        .play-edit {{ position: relative; }}
+        .play-edit .play-paint {{ position: absolute; inset: 0; margin: 0; padding: 18px 20px; overflow: hidden; pointer-events: none; font: 13.5px/1.6 var(--mono); tab-size: 4; white-space: pre; color: var(--code-ink); }}
+        .play-edit .play-paint code {{ display: block; font: inherit; white-space: pre; }}
+        .play-edit textarea {{ position: relative; white-space: pre; overflow: auto; color: transparent; caret-color: var(--code-ink); }}
+      </style>
       <pre class="run-out play-out" id="play-out" aria-live="polite" hidden></pre>
       <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the <a href="books-code.html">code of the books</a>. An example that draws opens a window: it runs in your browser, with no files or network, and is stopped after one second.</p>
     </div>
@@ -276,12 +359,22 @@ def page(template, books, count, runnable):
   let BOOKS = [];
   const fill = (select, items) => { select.length = 0; items.forEach((x, i) => select.add(new Option(x.title || label(x), i))); };
   const current = () => BOOKS[book.value].chapters[chapter.value].examples[example.value];
+  // The coloured copy under the text box; common.js has the colours.
+  const paint = () => {
+    const under = $("play-paint");
+    under.textContent = code.value + "\\n";
+    if (typeof highlight === "function") highlight(under);
+    under.parentElement.scrollTop = code.scrollTop; under.parentElement.scrollLeft = code.scrollLeft;
+  };
+  code.addEventListener("input", paint);
+  code.addEventListener("scroll", () => { const under = $("play-paint").parentElement; under.scrollTop = code.scrollTop; under.scrollLeft = code.scrollLeft; });
+  window.addEventListener("load", paint);
   const show = () => {
     const e = current();
-    code.value = e.code; out.className = "run-out play-out";
+    code.value = e.code; paint(); out.className = "run-out play-out";
     run.disabled = !e.run; out.hidden = e.run; out.textContent = e.run ? "" : e.out || "(no output)";
     note.textContent = e.window ? "This program draws: Run opens its window." : e.run ? "" : "The book’s output is below. Use the Dovy command locally and include any earlier definitions or files the chapter specifies.";
-    file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title;
+    file.textContent = BOOKS[book.value].title + " · " + BOOKS[book.value].chapters[chapter.value].title + " · " + e.name;
     history.replaceState(null, "", "#" + [book.value, chapter.value, example.value].join("-"));
   };
   const pickChapter = () => { fill(example, BOOKS[book.value].chapters[chapter.value].examples); show(); };
@@ -337,7 +430,7 @@ def page(template, books, count, runnable):
   run.addEventListener("click", go);
   code.addEventListener("keydown", (e) => {
     if (e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "n" || e.key === "N" || e.key === "Enter")) { e.preventDefault(); go(); }
-    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end"); paint(); }
   });
   BOOKS = __BOOKS__.map((title) => ({ title }));
   fill(book, BOOKS);
@@ -362,9 +455,11 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     books_dir, url = sys.argv[1], sys.argv[2]
-    books, stats = kept() if url == "--keep" else collect(books_dir, url)
+    books, stats = kept(books_dir) if url == "--keep" else collect(books_dir, url)
     if stats[1] == 0:
         sys.exit(f"no example ran at {url}: is the playground up?")
+    ranked(books[3])
+    distinct(books)
     add_windows(books_dir, books, stats)
     count, runnable = stats
     version = 0
