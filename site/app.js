@@ -25,6 +25,9 @@ const state = { metric: "seconds", view: "overall", read: "words", group: "all",
 const programs = () => state.data.benchmarks.filter((b) =>
   state.group === "all" || (state.group === "apps") === (b.suite === "apps"));
 const chart = document.getElementById("chart");
+// A result file as the server has it now: a browser that kept the one of an
+// earlier visit would draw old figures with this page's words.
+const newest = (url) => fetch(url, { cache: "no-cache" });
 const tip = document.getElementById("tip");
 
 function el(name, attrs, parent, text) {
@@ -60,6 +63,13 @@ const DOES = { seconds: "Dovy is ", mib: "Dovy uses ", build: "Dovy builds " };
 const sentence = (r, metric, lang) => {
   const words = against(r, metric, lang);
   return (words.startsWith("same") ? "Dovy has the " : DOES[metric]) + words;
+};
+// What Dovy is on the programs it does better and worse on, and the three
+// counts together: in an average, a few large wins can hide the others.
+const TALLY = {
+  seconds: ["faster", "Dovy faster · same · slower", "slower"],
+  mib: ["less", "Dovy uses less · same · more", "more"],
+  build: ["faster", "Dovy builds faster · same · slower", "slower"],
 };
 const inPlainWords = () => state.read === "words";
 const shownAs = (r, metric) => (inPlainWords() ? inWords(r, metric) : fmtRatio(r));
@@ -219,21 +229,30 @@ function drawOverall() {
   const rows = [];
   for (const lang of charted()) {
     const rs = programs().map((b) => ratio(b, lang, metric)).filter((r) => r);
-    if (rs.length && rs.length >= COVERAGE * programs().length) rows.push({ lang, r: geomean(rs), n: rs.length });
+    if (rs.length && rs.length >= COVERAGE * programs().length) {
+      // Two figures within 2% of each other are level: runs differ by as much.
+      const won = rs.filter((r) => r > 1.02).length, lost = rs.filter((r) => r < 0.98).length;
+      rows.push({ lang, r: geomean(rs), n: rs.length, tally: [won, rs.length - won - lost, lost] });
+    }
   }
   rows.sort((a, b) => a.r - b.r);
   const width = Math.max(chart.clientWidth, 320);
   const narrow = width < 560;
-  const left = narrow ? 104 : 220, right = inPlainWords() ? (narrow ? (metric === "mib" ? 192 : 168) : 232) : 64, top = 30, rowH = 36, barH = 16;
+  // Room for the count of programs on the right.
+  const wide = width >= 860, count = wide ? 170 : 0;
+  const left = narrow ? 104 : 220, right = count + (inPlainWords() ? (narrow ? (metric === "mib" ? 192 : 168) : 232) : 64), top = 30, rowH = 36, barH = 16;
   const bottom = top + rowH * rows.length;
   const svg = frame(width, bottom + 46);
   const ax = axis(rows.map((r) => r.r), left, width - right);
   const base = drawAxis(svg, ax, top, bottom, sideLabels(metric));
+  const [better, tallied, worse] = TALLY[metric];
+  if (wide) el("text", { x: width, y: top - 8, "text-anchor": "end", class: "sublabel" }, svg, `programs: ${better} · same · ${worse}`);
   rows.forEach((row, i) => {
     const y = top + i * rowH + (rowH - barH) / 2;
     const cy = y + barH / 2 + 4;
     el("text", { x: 0, y: cy, class: "label" }, svg, row.lang);
     if (!narrow) el("text", { x: 92, y: cy, class: "sublabel" }, svg, version(row.lang));
+    if (wide) el("text", { x: width, y: cy, "text-anchor": "end", class: "sublabel" }, svg, row.tally.join(" · "));
     const x1 = ax.scale(1), x = ax.scale(row.r);
     const mark = bar(svg, x1, x, y, barH, row.lang);
     el("text", { x: Math.max(x, x1) + 6, y: cy, class: "value" }, svg, inPlainWords() ? (narrow ? against : sentence)(row.r, metric, row.lang) : fmtRatio(row.r));
@@ -242,7 +261,8 @@ function drawOverall() {
       return `<b>${row.lang} <span style="font-weight:400;color:var(--ink-2)">${version(row.lang)}</span></b>
         <div class="row"><span>Geometric mean vs Dovy</span><span>${fmtRatio(row.r)}</span></div>
         <div class="row"><span>In words</span><span>${sentence(row.r, metric, row.lang)}</span></div>
-        <div class="row"><span>Programs</span><span>${row.n}</span></div>`;
+        <div class="row"><span>Programs</span><span>${row.n}</span></div>
+        <div class="row"><span>${tallied}</span><span>${row.tally.join(" · ")}</span></div>`;
     });
   });
   base();
@@ -378,7 +398,7 @@ function machines(list) {
   if (!Array.isArray(list) || list.length < 2) return;
   const seg = document.getElementById("machines");
   const q = new URLSearchParams(location.search);
-  const pick = (m, b) => fetch("data/" + m.file).then((r) => r.json()).then((d) => {
+  const pick = (m, b) => newest("data/" + m.file).then((r) => r.json()).then((d) => {
     state.machine = m.id;
     seg.querySelectorAll("button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
     show(d);
@@ -443,7 +463,7 @@ function setup(data) {
     draw();
   }));
   show(data);
-  fetch("data/machines.json").then((r) => r.json()).then(machines).catch(() => {});
+  newest("data/machines.json").then((r) => r.json()).then(machines).catch(() => {});
   let pending = 0;
   window.addEventListener("resize", () => {
     cancelAnimationFrame(pending);
@@ -451,7 +471,7 @@ function setup(data) {
   });
 }
 
-if (chart) fetch("data/bench.json")
+if (chart) newest("data/bench.json")
   .then((r) => r.json())
   .then(setup)
   .catch(() => { document.getElementById("meta").textContent = "The benchmark results could not be loaded."; });
