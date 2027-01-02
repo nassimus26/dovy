@@ -134,8 +134,9 @@ fun pathsOf(unit: BuildUnit): List<String?> {
     return out
 }
 
-// The packages the program's files import (the standard library's come
-// with them).
+// The imports of the program's files, as they are written: the packages of
+// the standard library that come with them are chosen again when one
+// changes, and a name can choose one too.
 fun importedBy(unit: BuildUnit, texts: List<String>): List<String> {
     var found: Map<String, Bool> = [:]
     var i = 0
@@ -149,19 +150,7 @@ fun importedBy(unit: BuildUnit, texts: List<String>): List<String> {
                 if not l.startsWith("import ") {
                     continue
                 }
-                let rest = l.drop(7).trimStart()
-                var end = 0
-                while end < rest.byteCount {
-                    let b = rest.__byte(end)
-                    let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (
-                        b >= 97 and b <= 122
-                    ) or b == 95
-                    if not word {
-                        break
-                    }
-                    end += 1
-                }
-                found[rest.__slice(0, end)] = true
+                found[l.drop(7).trim()] = true
             }
         }
         i += 1

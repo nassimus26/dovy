@@ -2106,8 +2106,9 @@ fn restd(p: &mut Project, texts: &[String]) {
     p.paths = unit.files.iter().map(|f| (!f.display.starts_with('<')).then(|| canonical(&f.path))).collect();
 }
 
-/// The packages the program's files import (the standard library's come
-/// with them).
+/// The imports of the program's files, as they are written: the packages of
+/// the standard library that come with them are chosen again when one
+/// changes, and a name can choose one too.
 fn imported(unit: &crate::project::Unit, texts: &[String]) -> Vec<String> {
     let mut out: Vec<String> = unit
         .files
@@ -2118,9 +2119,7 @@ fn imported(unit: &crate::project::Unit, texts: &[String]) -> Vec<String> {
             t.lines().filter_map(|l| {
                 let l = l.trim_start();
                 let l = l.strip_prefix("pub ").map_or(l, str::trim_start);
-                let rest = l.strip_prefix("import ")?.trim_start();
-                let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
-                Some(rest[..end].to_string())
+                Some(l.strip_prefix("import ")?.trim().to_string())
             })
         })
         .collect();

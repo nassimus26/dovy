@@ -2260,6 +2260,19 @@ fn additional(item: &Value) -> Vec<(Value, String)> {
 }
 
 #[test]
+fn an_import_typed_in_an_open_file_brings_its_package() {
+    let text = "import dovy.math.{PI}\n\nfun main() {\n    print(PI)\n}\n";
+    let (_dir, mut c, doc) = writing(text);
+    let more = text.replace("import dovy.math.{PI}\n", "import dovy.math.{PI}\nimport dovy.format.json\n");
+    let more = more.replace("print(PI)", "print(json.encode([PI]))");
+    c.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": doc, "version": 2 }, "contentChanges": [{ "text": more }] }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new());
+}
+
+#[test]
 fn completion_imports_documents_and_fills_in() {
     let (_dir, mut c, doc) = writing(TYPED);
     let mut offered = |needle: &str| completed(&mut c, &doc, after(TYPED, needle));
