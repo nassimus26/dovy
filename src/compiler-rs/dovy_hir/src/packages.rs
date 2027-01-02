@@ -797,6 +797,7 @@ const PUBLISHED: &[&str] = &[
     "dovyflow",
     "dovystream",
     "dovy3d",
+    "plotly",
 ];
 
 /// The names whose parts are packages of their own: `dovy.db.sql` is
