@@ -324,7 +324,7 @@ internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int
 }
 
 // A decision tree classifier: Gini impurity, best split per node.
-pub class DecisionTreeClassifier(pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub seed: Int = 0) : Estimator {
+pub class DecisionTreeClassifier(pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub seed: Int = 0) : Probabilistic {
     pub var classes: List<Int> = []
     internal var tree: Tree = Tree()
 
@@ -382,7 +382,7 @@ pub class DecisionTreeRegressor(pub maxDepth: Int? = null, pub minSamplesSplit: 
 // Trees on bootstrap samples, each split choosing among `maxFeatures`
 // random features (the square root of the feature count by default);
 // probabilities are averaged over the trees.
-pub class RandomForestClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Estimator {
+pub class RandomForestClassifier(pub trees: AtLeastOne = 100, pub maxDepth: Int? = null, pub minSamplesSplit: Int = 2, pub minSamplesLeaf: Int = 1, pub maxFeatures: Int = 0, pub bootstrap: Bool = true, pub seed: Int = 0) : Probabilistic {
     pub var classes: List<Int> = []
     internal var forest: List<Tree> = []
 
