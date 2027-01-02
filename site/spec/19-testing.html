@@ -676,8 +676,8 @@ test "no lock waits under load" {
 <li>A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran:</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="out">FAIL test "the hot path does not allocate" (src/main_test.dovy, 4 ms)
-  failure: expected none, but the block allocated 10 heap blocks (3856 bytes)
-    squares (src/main.dovy:12): 10 (3856 bytes)</code></pre></div>
+  failure: expected none, but the block allocated 10 heap blocks (3672 bytes)
+    squares (src/main.dovy:12): 10 (3672 bytes)</code></pre></div>
 </details>
 <h3 id="profiling-in-tests">Profiling in tests</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Profile(cpu = true, memory = true)

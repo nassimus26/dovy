@@ -504,8 +504,8 @@ test "no lock waits under load" {
 
 ```text
 FAIL test "the hot path does not allocate" (src/main_test.dovy, 4 ms)
-  failure: expected none, but the block allocated 10 heap blocks (3856 bytes)
-    squares (src/main.dovy:12): 10 (3856 bytes)
+  failure: expected none, but the block allocated 10 heap blocks (3672 bytes)
+    squares (src/main.dovy:12): 10 (3672 bytes)
 ```
 
 ### Profiling in tests
