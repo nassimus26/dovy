@@ -1,0 +1,11 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Interactive charts drawn by plotly.js, built in Dovy: the figures of
+# Plotly with no Python. No dependency besides the standard library.
+[package]
+name = "plotly"
+version = "0.1.0"
+description = "Interactive charts for the browser and notebooks, drawn by plotly.js, with no Python"
+keywords = ["charts", "plot", "plotly", "visualization", "notebook"]
+license = "MIT OR Apache-2.0"

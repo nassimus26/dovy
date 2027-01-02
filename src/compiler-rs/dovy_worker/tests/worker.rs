@@ -49,6 +49,15 @@ fn a_program_with_traits_and_a_package_runs() {
     assert_eq!(a[1]["out"], "Rex 1\n", "{}", a[1]);
 }
 
+/// The names under the root `dovy` (17.2) are the packages' own names.
+#[test]
+fn packages_are_allowed_under_their_dovy_name() {
+    let source = "import dovy.collections.{Deque}\nimport dovy.format.json\nimport dovy.sync.{Counter}\n\nfun main() {\n    var q = Deque<Int>()\n    q.addLast(4)\n    let c = Counter()\n    c.add(2)\n    print(\"${q.count} ${c.sum()} ${json.encode([1, 2])}\")\n}\n";
+    let a = ask(&[compile(source, &["collections", "json", "sync"]), run(1, 5000, 64 << 20)]);
+    assert_eq!(a[0]["id"], 1, "{}", a[0]);
+    assert_eq!(a[1]["out"], "1 2 [1,2]\n", "{}", a[1]);
+}
+
 #[test]
 fn a_mistake_is_reported_as_dovy_check_does() {
     let a = ask(&[compile("fun main() {\n    print(1 + \"a\")\n}\n", &[])]);
@@ -62,6 +71,9 @@ fn what_reaches_the_machine_is_refused() {
     for (source, why) in [
         ("import fs\nfun main() {\n}\n", "a script cannot import `fs`"),
         ("import collections\nfun main() {\n}\n", "the host does not allow `collections`"),
+        ("import dovy.fs\nfun main() {\n}\n", "a script cannot import `fs`"),
+        ("import dovy.os.{env}\nfun main() {\n}\n", "a script cannot import `os`"),
+        ("import dovy.collections\nfun main() {\n}\n", "the host does not allow `collections`"),
         ("import c \"math.h\"\nfun main() {\n}\n", "a script cannot import code of another language"),
     ] {
         let a = ask(&[compile(source, &[])]);

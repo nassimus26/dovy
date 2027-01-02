@@ -23,6 +23,15 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var grouped: Bool = false
     internal var slots: List<any Slot> = []
     internal var slotNext: Int = 0
+    // What each of `slots` is called: the variable a state is kept in, or
+    // what made the slot. A program changed while it runs finds them again
+    // by it (30.8).
+    internal var labels: List<String> = []
+    // After such a change, until the component has run: its slots before
+    // it, those its run took back left out.
+    internal var reloading: Bool = false
+    internal var before: List<any Slot> = []
+    internal var beforeLabels: List<String> = []
     // Slots inside `key` blocks, by key, and those seen in this run.
     internal var keyed: Map<u64, any Slot> = [:]
     internal var keyedSeen: Set<u64> = []
@@ -198,14 +207,16 @@ internal fun keyed(k: Int, content: () -> Unit) {
 
 /// A value kept at this place in the tree across runs (30.2). Inside a
 /// `key` block it belongs to that key, so it follows its element when the
-/// order changes.
-pub fun state<T>(initial: T): State<T> {
+/// order changes. `name`, the variable it is given to, tells it from the
+/// component's other states when the program is changed while it runs
+/// (30.8).
+pub fun state<T>(initial: T, @BindingName name: String = ""): State<T> {
     comptime if T.name == "" {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`state` is called outside a component")
-    let at = w.claimSlot()
-    let old = w.slotAt(at)
+    let at = w.claimSlot(name)
+    let old = w.slotAt(at) { s -> (s as? State<T>) != null }
     if old != null {
         let r = old as? State<T>
         return r ?? fail(
@@ -222,13 +233,13 @@ pub fun state<T>(initial: T): State<T> {
 }
 
 /// A value computed from other state, recomputed only when they change.
-pub fun derived<T>(compute: () -> T): Derived<T> {
+pub fun derived<T>(compute: () -> T, @BindingName name: String = ""): Derived<T> {
     comptime if T.name == "" {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`derived` is called outside a component")
-    let at = w.claimSlot()
-    let old = w.slotAt(at)
+    let at = w.claimSlot(name)
+    let old = w.slotAt(at) { s -> (s as? Derived<T>) != null }
     if old != null {
         let r = old as? Derived<T>
         return r ?? fail(
@@ -243,12 +254,14 @@ pub fun derived<T>(compute: () -> T): Derived<T> {
 // A one-shot marker in a slot.
 internal class Flag(internal var on: Bool) : Slot {}
 
+internal fun isFlag(s: any Slot): Bool = (s as? Flag) != null
+
 /// Runs `action` once, after the frame in which the component first
 /// appears.
 pub fun onAppear(action: () -> Unit) {
     let w = currentWindow.get() ?? fail("`onAppear` is called outside a component")
-    let at = w.claimSlot()
-    if w.slotAt(at) != null {
+    let at = w.claimSlot("onAppear")
+    if w.slotAt(at, isFlag) != null {
         return
     }
     w.putSlot(at, Flag(true))
@@ -259,8 +272,8 @@ pub fun onAppear(action: () -> Unit) {
 /// the tree.
 pub fun onDispose(action: () -> Unit) {
     let w = currentWindow.get() ?? fail("`onDispose` is called outside a component")
-    let at = w.claimSlot()
-    if w.slotAt(at) != null {
+    let at = w.claimSlot("onDispose")
+    if w.slotAt(at, isFlag) != null {
         return
     }
     w.putSlot(at, Flag(true))
@@ -273,8 +286,8 @@ pub fun onChange<T>(of: T, action: (T) -> Unit) {
         fail("a type without a name")
     }
     let w = currentWindow.get() ?? fail("`onChange` is called outside a component")
-    let at = w.claimSlot()
-    let old = w.slotAt(at)
+    let at = w.claimSlot("onChange")
+    let old = w.slotAt(at) { s -> (s as? Held<T>) != null }
     if old != null {
         let b = (old as? Held<T>) ?? fail("`onChange` at this place changed its type")
         let same = sameFor<T>()
@@ -291,8 +304,8 @@ pub fun onChange<T>(of: T, action: (T) -> Unit) {
 /// between frames, and is dropped if the component leaves the tree first.
 pub fun task(work: () -> Unit) {
     let w = currentWindow.get() ?? fail("`task` is called outside a component")
-    let at = w.claimSlot()
-    if w.slotAt(at) != null {
+    let at = w.claimSlot("task")
+    if w.slotAt(at, isFlag) != null {
         return
     }
     let alive = Flag(true)
@@ -307,17 +320,21 @@ pub fun task(work: () -> Unit) {
 
 // Where a slot is: its place among the scope's positional slots, or its
 // key when it sits inside a `key` block.
-internal value SlotAddr(scope: u32, index: Int, key: u64) {}
+internal value SlotAddr(scope: u32, index: Int, key: u64, label: String) {}
+
+// What the slots inside `key` blocks are identified by, with their label.
+internal const SLOT_SITE: u64 = 7540113804746346429
 
 extend Window {
-    internal fun claimSlot(): SlotAddr {
+    // The next slot of the component that runs, called `label`.
+    internal fun claimSlot(label: String): SlotAddr {
         let sc = scopeAt(composing)
         if keyStack.isEmpty {
             let i = sc.slotNext
             sc.slotNext += 1
-            return SlotAddr(composing, i, 0)
+            return SlotAddr(composing, i, 0, label)
         }
-        let k = nextIdentity("\u{1}slot")
+        let k = nextIdentityAt(mix(SLOT_SITE, hashText(label)))
         sc.keyedSeen.add(k)
         if lazyDepth > 0 {
             retainable.add(k)
@@ -329,21 +346,40 @@ extend Window {
                 routeSlots[currentRoute] = set
             }
         }
-        return SlotAddr(composing, -1, k)
+        return SlotAddr(composing, -1, k, label)
     }
 
-    internal fun slotAt(a: SlotAddr): (any Slot)? {
+    // What is in the slot, or null when it is new. Once the program was
+    // changed while it runs (30.8), the component's code may ask for other
+    // slots than it did: the one of this label that `fits` is taken, where
+    // it was before, and one that does not fit is left for a new one.
+    internal fun slotAt(a: SlotAddr, fits: (any Slot) -> Bool): (any Slot)? {
         let sc = scopeAt(a.scope)
-        if a.index >= 0 {
-            return if a.index < sc.slots.count then sc.slots[a.index] else null
+        if a.index < 0 {
+            let s = sc.keyed[a.key] ?? return null
+            return if hotPatched > 0 and not fits(s) then null else s
         }
-        return sc.keyed[a.key]
+        if a.index < sc.slots.count {
+            return sc.slots[a.index]
+        }
+        if sc.reloading {
+            for (i, s) in sc.before.indexed() {
+                if sc.beforeLabels[i] == a.label and fits(s) {
+                    sc.before.removeAt(i)
+                    sc.beforeLabels.removeAt(i)
+                    self.putSlot(a, s)
+                    return s
+                }
+            }
+        }
+        return null
     }
 
     internal fun putSlot(a: SlotAddr, s: any Slot) {
         let sc = scopeAt(a.scope)
         if a.index >= 0 {
             sc.slots.add(s)
+            sc.labels.add(a.label)
         } else {
             sc.keyed[a.key] = s
         }

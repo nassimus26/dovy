@@ -4,8 +4,8 @@
 //! Live reload of changed functions (chapter 30.8): under `dovy run
 //! --watch`, a change to the body of a function of a Dovy-UI program is
 //! loaded into the running program, which runs its components again,
-//! instead of restarting it; a change no patch can carry restarts it. On
-//! Windows every change restarts it.
+//! instead of restarting it; so are new functions and types. A change no
+//! patch can carry restarts it. On Windows every change restarts it.
 
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
@@ -207,20 +207,49 @@ fn scenario(program: &str, target: Option<&str>, env: &[(&str, &str)]) {
     let again = until(&rx, "shown third", &mut seen, from);
     assert_eq!(again.rsplit(' ').next().unwrap(), pid, "{}", seen.join("\n"));
 
-    // A new type: no patch carries it, so the program starts again.
+    // New types behind a trait, a new generic instance and a closure that
+    // captures: in place too.
+    let fourth = third.replace(
+        "fun word(): String = \"third\"",
+        "trait Says { fun say(): String }\n\n\
+         class Word(pub w: String) : Says {\n    fun say(): String = w\n}\n\n\
+         value Loud(w: String) : Says {\n    fun say(): String = \"$w!\"\n}\n\n\
+         fun word(): String {\n    let all: List<any Says> = [Word(\"fourth\"), Loud(\"so\")]\n    \
+         let sep = \"-\"\n    return all.map { s -> s.say() + sep }.join(\"\")\n}",
+    );
     let from = seen.len();
-    std::fs::write(
-        &main,
-        third.replace(
-            "fun word(): String = \"third\"",
-            "class Word(pub w: String) {}\n\nfun word(): String = Word(\"fourth\").w",
-        ),
-    )
-    .unwrap();
+    std::fs::write(&main, &fourth).unwrap();
+    let again = until(&rx, "shown fourth-so!-", &mut seen, from);
+    assert_eq!(again.rsplit(' ').next().unwrap(), pid, "{}", seen.join("\n"));
+
+    // A state before the others, of another type, and another class of the
+    // types the last patch brought, tested for.
+    let fifth = fourth
+        .replace("    let runs = state(0)\n", "    let mode = state(\"fifth\")\n    let runs = state(0)\n")
+        .replace("shown ${label()}", "shown ${mode.value} ${label()}")
+        .replace("Loud(\"so\")]", "Loud(\"so\"), Word(\"on\")]")
+        .replace("s.say() + sep", "(if s is Word then \"w:\" else \"\") + s.say() + sep");
+    let from = seen.len();
+    std::fs::write(&main, &fifth).unwrap();
+    let again = until(&rx, "shown fifth w:fourth-so!-w:on-", &mut seen, from);
+    assert_eq!(again.rsplit(' ').next().unwrap(), pid, "{}", seen.join("\n"));
+
+    // A type of the running program with another field: its values are laid
+    // out otherwise, so the program starts again.
+    let from = seen.len();
+    std::fs::write(&main, fifth.replace("class Word(pub w: String)", "class Word(pub w: String, pub n: Int = 6)"))
+        .unwrap();
+    let why = until(&rx, "not reloaded in place", &mut seen, from);
+    assert!(why.contains("the type `Word` changed"), "{why}");
+    let sixth = until(&rx, "shown fifth", &mut seen, from);
+    let pid = sixth.rsplit(' ').next().unwrap().to_string();
+    assert_ne!(pid, again.rsplit(' ').next().unwrap(), "{}", seen.join("\n"));
+
+    // What `main` did when it started is done: it starts again for that.
+    let from = seen.len();
+    std::fs::write(&main, fifth.replace("Window(\"hot\")", "Window(\"hotter\")")).unwrap();
     let why = until(&rx, "not reloaded in place", &mut seen, from);
     assert!(why.contains("changed"), "{why}");
-    let fourth = until(&rx, "shown fourth", &mut seen, from);
-    assert_ne!(fourth.rsplit(' ').next().unwrap(), pid, "{}", seen.join("\n"));
 
     let _ = Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();
     let _ = child.wait();

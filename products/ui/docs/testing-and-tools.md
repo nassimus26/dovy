@@ -17,7 +17,7 @@ Both use the same finders, actions and expectations, the same as the application
 ## Component tests
 
 ```kotlin dovy preview
-import ui.test.*
+import dovy.ui.*
 
 @Variants(theme = [Theme.Light, Theme.Dark], textScale = [1.0, 2.0])
 test "the counter cannot go below zero" {
@@ -35,7 +35,7 @@ Component tests render headlessly on the CPU rasterizer with bundled fonts and a
 ## Application tests
 
 ```kotlin dovy preview
-import ui.test.*
+import dovy.ui.*
 
 test "a new user signs up and sees the welcome screen" {
     let app = launch(fakes = [test.http])
@@ -68,7 +68,13 @@ What Dovy-UI takes from Flutter's test APIs (`WidgetTester`, finders, matchers, 
 
 ## Live reload
 
-`dovy run --watch` builds the program again after each change and starts the new build in place of the old one. A Dovy-UI window keeps its state across that restart: each `state(...)` holding a number, a `Bool` or a `String` is saved under its identity (the path of call sites and keys of 30.2) after every change, and the new build takes the values back on its first frame, so adding a line or a component above a state does not move it. A state whose type changed starts again, and the window says which one, on standard error and in `window.resetOnReload`. `window.saveState()` and `window.restoreState(text)` do the same by hand, in tests for instance. The design's final form reloads only the changed functions into the running program, through the compiler's per-function machine-code reuse; until then the program restarts with its state.
+`dovy run --watch` puts each change into the running program when a file is saved. Changed and new functions, components, states, types and closures are loaded into it between two frames, and every component runs again with its state as it is: a counter keeps its count while the code around it changes. A state is found again by its component and by the name of the variable it is given to, `let count = state(0)`, so adding, moving or removing other states does not disturb it. One whose type changed starts again, and the window says which, on standard error and in `window.resetOnReload`.
+
+The program starts again when a change cannot be put into it: a type it already uses got other fields, or `main` itself changed, which has run already. The watch says why, and the window takes back each state that holds a number, a `Bool` or a `String`. `window.saveState()` and `window.restoreState(text)` do the same by hand, in tests for instance. A build with errors shows them and leaves the running program as it is.
+
+**On Android.** `dovy run --watch --target android-x64` installs the application on the running emulator and starts it there, and puts each change into it in the same way; a phone connected with USB debugging takes `--target android-arm64`. What the application prints is shown, and Ctrl-C ends it. It needs the Android SDK, its NDK and a JDK. The application is named `cc.dovy.<name of the package>`, or what `DOVY_ANDROID_APP` says, and `ANDROID_SERIAL` chooses among several devices. Without `--watch`, the application is installed and started once.
+
+Linux, macOS and Windows load changes this way, except a program Microsoft's linker links on Windows, which starts again after each change.
 
 ## Previews
 

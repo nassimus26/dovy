@@ -19,7 +19,7 @@ Dovy-UI is the `ui` package: one declarative toolkit that lays out and draws the
 ## A first look
 
 ```kotlin dovy preview
-import ui.*
+import dovy.ui.*
 
 @View
 fun Counter(start: Int = 0) {

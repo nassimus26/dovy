@@ -209,6 +209,7 @@ dovy --version</code></pre></div>
 <h3 id="requirements">Requirements</h3>
 <p><code>dovy</code> carries the standard library and the runtime. <code>dovy build</code> links native programs with your platform's C toolchain: Xcode's command line tools on macOS (<code>xcode-select --install</code>), <code>clang</code> or <code>gcc</code> on Linux, and the Visual Studio build tools or LLVM on Windows. Debugging needs LLVM's <code>lldb-dap</code>, which <code>dovy dap</code> finds through <code>DOVY_LLDB_DAP</code>, the <code>PATH</code>, or Xcode on macOS. Then follow <a href="01-getting-started.html">Getting started</a>.</p>
 <h2 id="vs-code">VS Code</h2>
+<p><a href="https://dovy.cc/ide-plugins.html">What the plugins do, in screenshots</a>.</p>
 <p>Search for <code>dovy</code> in the Extensions view and install the extension of <code>nmoualek</code>, or from a terminal:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">code --install-extension nmoualek.dovy</code></pre></div>
 <p>VS Code then updates it with each release. To install it from the file instead, download <code>dovy.vsix</code>, open the Extensions view, choose the <code>...</code> menu at its top, then <strong>Install from VSIX...</strong>, and pick the file. From a terminal:</p>

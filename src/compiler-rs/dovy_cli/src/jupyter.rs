@@ -403,6 +403,10 @@ mod tests {
             compose(&cells, "import json\nimport dovy.format.json\nimport dovy.cache\nimport dovy.caching\n").unwrap();
         assert!(s.starts_with("import jupyter\nimport dovy.json\nimport cache\nimport dovy.cache\n\n"), "{s}");
         assert!(split("let = \n", 1).is_err());
+        // A package imported with its root in one cell and without in another.
+        let s = compose(&["import dovy.fs\n".to_string()], "import fs\nimport dovy.jupyter\nimport dovy.math as m\n")
+            .unwrap();
+        assert!(s.starts_with("import jupyter\nimport dovy.fs\nimport dovy.math as m\n\n"), "{s}");
     }
 
     #[test]

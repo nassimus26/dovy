@@ -1,0 +1,492 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Interactive charts, drawn in the browser by plotly.js. A figure is a JSON
+// document (its traces and its layout) that plotly.js draws; Plotly for
+// Python builds that document, and so does this package, with no Python.
+//
+//     let fig = plotly.figure()
+//         .add(plotly.line(days, sales, name = "Sales"))
+//         .add(plotly.bar(days, returns, name = "Returns"))
+//         .title("The week").xaxis(title = "Day").yaxis(title = "Orders")
+//     fig.save("week.html")?
+//
+// - A chart is a `Trace`, made by a typed function: `line`, `scatter`,
+//   `bar`, `histogram`, `box`, `heatmap`, `surface`, `candlestick`, ...
+// - `Trace.set` and `Figure.set` reach every other attribute of plotly.js by
+//   its path (`"marker.line.width"`), and `trace` every other kind of chart.
+// - `subplots(rows, cols)` places charts of any kinds on a grid.
+// - `save` writes a page, `html` gives it as text or as a part of a page,
+//   `document` gives the JSON, and a notebook shows the figure under its cell.
+//
+// A number that is not finite is a gap, as in Plotly. An instant or a date
+// is written in ISO 8601, which plotly.js reads as a time.
+
+import fs
+import json
+import json.{JsonMember, JsonValue}
+import jupyter
+import uuid.{Uuid}
+
+// The version of plotly.js that `Script.Cdn` loads.
+pub const PLOTLYJS_VERSION: String = "4.4.0"
+
+const CDN: String = "https://cdn.plot.ly/plotly-4.4.0.min.js"
+// The browser refuses a file with another content.
+const CDN_HASH: String = "sha256-SykJdFShghKpPIB5RvR1cUu8GMVMraiuBiWJFWMwAT8="
+
+// Where a page finds plotly.js.
+pub enum Script {
+    // From Plotly's servers, checked against its hash: a small file, which
+    // needs a network when it is opened.
+    Cdn
+    // From an address of yours.
+    Url(address: String)
+    // Written in the page, which then needs no network: see `script`.
+    Inline(code: String)
+    // The page that holds the figure has loaded plotly.js itself.
+    Loaded
+}
+
+// plotly.js read from a file (`plotly.min.js`), to write in each page.
+pub fun script(path: String): Result<Script, fs.IoError> = Ok(Script.Inline(fs.readText(path)?))
+
+// An empty figure, `width` by `height` pixels; 0 fills the page's width, or
+// takes plotly.js's height.
+pub fun figure(width: Int = 0, height: Int = 0, theme: Theme = Theme.Plotly): Figure =
+    subplots(1, 1, width = width, height = height, theme = theme)
+
+// A figure of `rows` by `cols` charts, which `add` fills by row and column,
+// from 1. `titles` go row by row. With `sharedX` the charts of a column zoom
+// together, and with `sharedY` those of a row. `twoScales` leaves room for
+// the second y axes that `add(..., secondary = true)` makes.
+pub fun subplots(
+    rows: Int,
+    cols: Int,
+    titles: List<String> = [],
+    sharedX: Bool = false,
+    sharedY: Bool = false,
+    twoScales: Bool = false,
+    width: Int = 0,
+    height: Int = 0,
+    theme: Theme = Theme.Plotly,
+): Figure {
+    require(rows > 0 and cols > 0, "a figure has at least one row and one column")
+    require(titles.count <= rows * cols, "${titles.count} titles for ${rows * cols} charts")
+    let fig = Figure(rows, cols, sharedX, sharedY, not titles.isEmpty, twoScales)
+    _ = fig.set("template", themeOf(theme))
+    if width > 0 {
+        _ = fig.set("width", width)
+    }
+    if height > 0 {
+        _ = fig.set("height", height)
+    }
+    if sharedX or sharedY {
+        for row in 1..rows {
+            for col in 1..cols {
+                fig.take(row, col, Area.Axes)
+            }
+        }
+    }
+    for i in 0..<titles.count {
+        if not titles[i].isEmpty {
+            fig.head(titles[i], i / cols + 1, i % cols + 1)
+        }
+    }
+    return fig
+}
+
+// Charts and how they are laid out. Each method changes the figure and
+// returns it, so calls chain.
+pub class Figure(
+    rows: Int,
+    cols: Int,
+    sharedX: Bool,
+    sharedY: Bool,
+    titled: Bool,
+    twoScales: Bool,
+) : jupyter.Rich {
+    var charts: List<Trace> = []
+    var layout: JsonValue = JsonValue.Object([])
+    var areas: Map<Int, Area> = [:]
+
+    // The charts added so far, in order.
+    pub get traces: List<Trace> = charts
+
+    // `chart` drawn at `row` and `col`. `secondary` gives it a second y axis,
+    // on the right.
+    pub fun add(chart: Trace, row: Int = 1, col: Int = 1, secondary: Bool = false): Figure {
+        let area = areaOf(chart.kind)
+        take(row, col, area)
+        require(not secondary or area == Area.Axes, "a `${chart.kind}` chart has no y axis")
+        let n = suffix(row, col)
+        // The figure keeps a copy: the same chart can go to several places.
+        let placed = Trace(chart.kind, chart.body)
+        match area {
+            Area.Axes    -> {
+                let y = if secondary { second(row, col) } else { "y$n" }
+                if y != "y" {
+                    _ = placed.set("xaxis", "x$n").set("yaxis", y)
+                }
+            }
+            Area.Scene   -> if n != "" { _ = placed.set("scene", "scene$n") }
+            Area.Polar   -> if n != "" { _ = placed.set("subplot", "polar$n") }
+            Area.Ternary -> if n != "" { _ = placed.set("subplot", "ternary$n") }
+            Area.Map     -> if n != "" { _ = placed.set("subplot", "map$n") }
+            Area.Geo     -> if n != "" { _ = placed.set("geo", "geo$n") }
+            Area.Domain  -> if rows * cols > 1 { _ = placed.set("domain", domain(row, col)) }
+        }
+        // plotly.js puts a slider under prices, over the chart of the next row.
+        if rows > 1 and (
+            chart.kind == "candlestick" or chart.kind == "ohlc"
+        ) and layout.get("xaxis$n")?.get("rangeslider") == null {
+            _ = set("xaxis$n.rangeslider.visible", false)
+        }
+        charts.add(placed)
+        return self
+    }
+
+    // ------------------------------------------------------------- layout
+
+    pub fun title(text: String): Figure = set("title.text", text)
+
+    // The x axis of the chart at `row` and `col`. `range` is its two ends; on
+    // a logarithmic axis they are powers of ten, as in Plotly.
+    pub fun xaxis(
+        title: String = "",
+        scale: Scale = Scale.Auto,
+        range: (f64, f64)? = null,
+        format: String = "",
+        grid: Bool? = null,
+        row: Int = 1,
+        col: Int = 1,
+    ): Figure {
+        take(row, col, Area.Axes)
+        return axis("xaxis${suffix(row, col)}", title, scale, range, format, grid)
+    }
+
+    // The y axis of the chart at `row` and `col`, or its second one.
+    pub fun yaxis(
+        title: String = "",
+        scale: Scale = Scale.Auto,
+        range: (f64, f64)? = null,
+        format: String = "",
+        grid: Bool? = null,
+        row: Int = 1,
+        col: Int = 1,
+        secondary: Bool = false,
+    ): Figure {
+        take(row, col, Area.Axes)
+        let name =
+            if secondary { "yaxis${second(row, col).replace("y", "")}" } else { "yaxis${suffix(row, col)}" }
+        return axis(name, title, scale, range, format, grid)
+    }
+
+    // The titles of the three axes of the 3-D chart at `row` and `col`.
+    pub fun axes3d(x: String = "", y: String = "", z: String = "", row: Int = 1, col: Int = 1): Figure {
+        take(row, col, Area.Scene)
+        let scene = "scene${suffix(row, col)}"
+        for (name, text) in [("xaxis", x), ("yaxis", y), ("zaxis", z)] {
+            if not text.isEmpty {
+                _ = set("$scene.$name.title.text", text)
+            }
+        }
+        return self
+    }
+
+    // How the bars of several charts stand at one place.
+    pub fun bars(mode: BarMode): Figure = set("barmode", mode.wire)
+
+    pub fun legend(shown: Bool = true, horizontal: Bool = false): Figure {
+        _ = set("showlegend", shown)
+        if horizontal {
+            _ = set("legend.orientation", "h")
+        }
+        return self
+    }
+
+    // The room around the charts, in pixels.
+    pub fun margin(left: Int = 80, right: Int = 80, top: Int = 100, bottom: Int = 80): Figure =
+        set("margin", ["l": left, "r": right, "t": top, "b": bottom])
+
+    // A line across the chart at `y`.
+    pub fun hline(y: f64, color: String = "gray", dash: Dash = Dash.Dashed, width: f64 = 1.5, row: Int = 1, col: Int = 1): Figure {
+        take(row, col, Area.Axes)
+        let n = suffix(row, col)
+        return rule("x$n domain", "y$n", (0.0, y), (1.0, y), color, dash, width)
+    }
+
+    // A line up the chart at `x`.
+    pub fun vline(x: f64, color: String = "gray", dash: Dash = Dash.Dashed, width: f64 = 1.5, row: Int = 1, col: Int = 1): Figure {
+        take(row, col, Area.Axes)
+        let n = suffix(row, col)
+        return rule("x$n", "y$n domain", (x, 0.0), (x, 1.0), color, dash, width)
+    }
+
+    // `text` at the point (`x`, `y`), with an arrow to it.
+    pub fun annotate<X, Y>(text: String, x: X, y: Y, arrow: Bool = true, row: Int = 1, col: Int = 1): Figure {
+        take(row, col, Area.Axes)
+        let n = suffix(row, col)
+        let note = filled([
+            ("text", json.toJson(text)),
+            ("x", json.toJson(x)),
+            ("y", json.toJson(y)),
+            ("xref", json.toJson("x$n")),
+            ("yref", json.toJson("y$n")),
+            ("showarrow", json.toJson(arrow)),
+        ])
+        layout = append(layout, "annotations", note)
+        return self
+    }
+
+    // Any attribute of plotly.js's layout, by its path: `"hovermode"`,
+    // `"xaxis.rangeslider.visible"`. Names are those of Plotly's reference.
+    pub fun set<T>(path: String, x: T): Figure {
+        layout = put(layout, path, json.toJson(x))
+        return self
+    }
+
+    // ------------------------------------------------------------- output
+
+    // The figure's document, `{"data": [...], "layout": {...}}`, as
+    // Plotly for Python writes and reads it.
+    pub fun toJson(): JsonValue = JsonValue.Object([
+        JsonMember("data", JsonValue.Array(charts.map { it.toJson() })),
+        JsonMember("layout", layout),
+    ])
+
+    // The same, as text.
+    pub fun document(): String = toJson().show()
+
+    // A whole page that shows the figure.
+    pub fun html(script: Script = Script.Cdn): String {
+        let name = match layout.get("title")?.get("text") {
+            JsonValue.Str(text) -> text
+            else                -> "Figure"
+        }
+        return "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+            + "<title>${escaped(name)}</title>\n"
+            + "<style>html, body { height: 100%; margin: 0; }</style>\n</head>\n<body>\n"
+            + part(script, full = true)
+            + "</body>\n</html>\n"
+    }
+
+    // The figure as a part of a page of yours: a `div`, and the script that
+    // draws in it. Several figures in one page load plotly.js once.
+    pub fun fragment(script: Script = Script.Cdn): String = part(script, full = false)
+
+    // The page of `html` written to `path`.
+    pub fun save(path: String, script: Script = Script.Cdn): Result<Unit, fs.IoError> = fs.writeText(path, html(script))
+
+    // Shown under a notebook cell.
+    pub fun richDisplay(): Unit = jupyter.html(fragment())
+
+    // ------------------------------------------------------------- inside
+
+    fun part(script: Script, full: Bool): String {
+        let id = "plotly-${Uuid.v4()}"
+        // `<` is only ever inside a string of the document: written so, no
+        // text of the data can end the script or open a tag.
+        let text = document().replace("<", "\\u003c")
+        let fills = full and layout.get("height") == null
+        let style = if fills { " style=\"height: 100%\"" } else { "" }
+        let draw = "const f = $text;\nPlotly.newPlot(\"$id\", f.data, f.layout, {responsive: true});"
+        let div = "<div id=\"$id\"$style></div>\n"
+        return div + match script {
+            Script.Loaded       -> "<script>(() => {\n$draw\n})();</script>\n"
+            Script.Inline(code) -> "<script>${code.replace("</script", "<\\/script")}</script>\n<script>(() => {\n$draw\n})();</script>\n"
+            Script.Cdn          -> loading(CDN, CDN_HASH, draw)
+            Script.Url(address) -> loading(address, "", draw)
+        }
+    }
+
+    fun axis(name: String, title: String, scale: Scale, range: (f64, f64)?, format: String, grid: Bool?): Figure {
+        if not title.isEmpty {
+            _ = set("$name.title.text", title)
+        }
+        if scale != Scale.Auto {
+            _ = set("$name.type", scale.wire)
+        }
+        if range != null {
+            _ = set("$name.range", [range.0, range.1])
+        }
+        if not format.isEmpty {
+            _ = set("$name.tickformat", format)
+        }
+        if grid != null {
+            _ = set("$name.showgrid", grid)
+        }
+        return self
+    }
+
+    fun rule(xref: String, yref: String, from: (f64, f64), to: (f64, f64), color: String, dash: Dash, width: f64): Figure {
+        let shape = filled([
+            ("type", json.toJson("line")),
+            ("xref", json.toJson(xref)),
+            ("yref", json.toJson(yref)),
+            ("x0", json.toJson(from.0)),
+            ("x1", json.toJson(to.0)),
+            ("y0", json.toJson(from.1)),
+            ("y1", json.toJson(to.1)),
+            ("line.color", json.toJson(color)),
+            ("line.dash", json.toJson(dash.wire)),
+            ("line.width", json.toJson(width)),
+        ])
+        layout = append(layout, "shapes", shape)
+        return self
+    }
+
+    // What follows `x`, `y`, `scene`, ... in the names of a place: nothing
+    // for the first, then 2, 3, ...
+    fun suffix(row: Int, col: Int): String {
+        let n = (row - 1) * cols + col
+        return if n == 1 { "" } else { "$n" }
+    }
+
+    // The second y axis of a place, made at its first use. Its number comes
+    // after those of every place.
+    fun second(row: Int, col: Int): String {
+        let n = suffix(row, col)
+        let own = rows * cols + (row - 1) * cols + col
+        if layout.get("yaxis$own") == null {
+            _ = set("yaxis$own.overlaying", "y$n").set("yaxis$own.side", "right").set("yaxis$own.anchor", "x$n")
+            _ = set("yaxis$own.showgrid", false)
+        }
+        return "y$own"
+    }
+
+    // The place at `row` and `col` used for charts of the kind `area`.
+    internal fun take(row: Int, col: Int, area: Area) {
+        require(row >= 1 and row <= rows and col >= 1 and col <= cols, "row $row, column $col is outside a figure of $rows by $cols")
+        let place = (row - 1) * cols + col
+        let held = areas[place]
+        if held != null {
+            require(held == area, "row $row, column $col holds a chart drawn on ${held.words}, and this one is drawn on ${area.words}")
+            return
+        }
+        areas[place] = area
+        if rows * cols == 1 {
+            return
+        }
+        let n = suffix(row, col)
+        let d = domain(row, col)
+        match area {
+            Area.Axes    -> {
+                _ = set("xaxis$n.anchor", "y$n").set("xaxis$n.domain", d["x"] ?? [])
+                _ = set("yaxis$n.anchor", "x$n").set("yaxis$n.domain", d["y"] ?? [])
+                if sharedX and row < rows {
+                    _ = set("xaxis$n.matches", "x${suffix(rows, col)}").set("xaxis$n.showticklabels", false)
+                }
+                if sharedY and col > 1 {
+                    _ = set("yaxis$n.matches", "y${suffix(row, 1)}").set("yaxis$n.showticklabels", false)
+                }
+            }
+            Area.Scene   -> { _ = set("scene$n.domain", d) }
+            Area.Polar   -> { _ = set("polar$n.domain", d) }
+            Area.Ternary -> { _ = set("ternary$n.domain", d) }
+            Area.Map     -> { _ = set("map$n.domain", d) }
+            Area.Geo     -> { _ = set("geo$n.domain", d) }
+            Area.Domain  -> {}
+        }
+    }
+
+    // The part of the figure a place has, from 0 to 1, from the left and from
+    // the bottom, with the gaps of Plotly's `make_subplots`.
+    fun domain(row: Int, col: Int): Map<String, List<f64>> {
+        let gapX = (if twoScales { 0.4 } else { 0.2 }) / f64(cols)
+        let gapY = (if titled { 0.5 } else { 0.3 }) / f64(rows)
+        let w = ((if twoScales { 0.94 } else { 1.0 }) - gapX * f64(cols - 1)) / f64(cols)
+        let h = (1.0 - gapY * f64(rows - 1)) / f64(rows)
+        let x = f64(col - 1) * (w + gapX)
+        let y = f64(rows - row) * (h + gapY)
+        return ["x": [x, x + w], "y": [y, y + h]]
+    }
+
+    // The title over a place.
+    internal fun head(text: String, row: Int, col: Int) {
+        let d = domain(row, col)
+        let x = d["x"] ?? [0.0, 1.0]
+        let y = d["y"] ?? [0.0, 1.0]
+        let note = filled([
+            ("text", json.toJson(text)),
+            ("x", json.toJson((x[0] + x[1]) / 2.0)),
+            ("y", json.toJson(y[1])),
+            ("xref", json.toJson("paper")),
+            ("yref", json.toJson("paper")),
+            ("xanchor", json.toJson("center")),
+            ("yanchor", json.toJson("bottom")),
+            ("showarrow", json.toJson(false)),
+            ("font.size", json.toJson(16)),
+        ])
+        layout = append(layout, "annotations", note)
+    }
+}
+
+// --- Helpers ---
+
+// plotly.js loaded once for the page, then `draw`. A notebook may hold
+// RequireJS, under which plotly.js would not set `window.Plotly`: its
+// `define` is put aside while the file runs.
+fun loading(address: String, hash: String, draw: String): String {
+    let check = if hash.isEmpty { "" } else { "s.integrity = \"$hash\"; s.crossOrigin = \"anonymous\"; " }
+    let url = json.encode(address).replace("<", "\\u003c")
+    return "<script>(() => {\n"
+        + "window.dovyPlotly ??= window.Plotly ? Promise.resolve() : new Promise((done, failed) => {\n"
+        + "const s = document.createElement(\"script\"), define = window.define;\n"
+        + "window.define = undefined;\n"
+        + "s.src = $url; $check\n"
+        + "s.onload = () => { window.define = define; done(); };\n"
+        + "s.onerror = () => { window.define = define; failed(new Error(\"plotly.js could not be loaded from \" + s.src)); };\n"
+        + "document.head.append(s);\n});\n"
+        + "window.dovyPlotly.then(() => {\n$draw\n});\n})();</script>\n"
+}
+
+fun escaped(text: String): String = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+// The object `over`, or an empty one, with the attributes at these paths.
+internal fun filled(attributes: List<(String, JsonValue)>, over: JsonValue = JsonValue.Object([])): JsonValue {
+    var tree = over
+    for (path, x) in attributes {
+        tree = put(tree, path, x)
+    }
+    return tree
+}
+
+// `tree` with `x` at `path`, whose parts are between dots; the objects on the
+// way are made when they are missing.
+internal fun put(tree: JsonValue, path: String, x: JsonValue): JsonValue {
+    let dot = path.split(".")
+    for part in dot {
+        require(not part.isEmpty, "`$path` is not the path of an attribute")
+    }
+    return putAt(tree, dot, 0, x)
+}
+
+fun putAt(tree: JsonValue, parts: List<String>, i: Int, x: JsonValue): JsonValue {
+    if i == parts.count {
+        return x
+    }
+    var members: List<JsonMember> = match tree {
+        JsonValue.Object(m) -> m
+        else                -> []
+    }
+    for k in 0..<members.count {
+        if members[k].key == parts[i] {
+            members[k] = JsonMember(parts[i], putAt(members[k].value, parts, i + 1, x))
+            return JsonValue.Object(members)
+        }
+    }
+    members.add(JsonMember(parts[i], putAt(JsonValue.Object([]), parts, i + 1, x)))
+    return JsonValue.Object(members)
+}
+
+// `tree` with `x` at the end of its list `key`.
+fun append(tree: JsonValue, key: String, x: JsonValue): JsonValue {
+    var items: List<JsonValue> = match tree.get(key) {
+        JsonValue.Array(held) -> held
+        else                  -> []
+    }
+    items.add(x)
+    return put(tree, key, JsonValue.Array(items))
+}

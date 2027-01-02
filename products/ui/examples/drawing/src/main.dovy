@@ -1,0 +1,9 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovy.ui.shell
+
+fun main(): Result<Unit> {
+    uishell.run("Draw in a window", width = 640, height = 400) { Drawing() }?
+    return Ok(())
+}

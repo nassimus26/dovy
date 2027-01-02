@@ -345,6 +345,9 @@ pub class AppWindow(internal var ui: Window) {
             }
             Beat(time) -> {
                 beats += 1
+                // Live reload (30.8): a patch from `dovy run --watch`,
+                // loaded between two frames.
+                let _ = ui.takePatches()
                 for e in mapper.poll(time) {
                     self.send(e)
                 }

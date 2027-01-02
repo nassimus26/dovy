@@ -1128,6 +1128,10 @@ impl<'a> Lower<'a> {
         if self.session.is_some() {
             return hir::live::hash(hir::live::type_key(self.hir, &self.tys, ty).as_bytes()) >> 1 | 1;
         }
+        if crate::patched_build() {
+            // The same in the patches built after it (30.8).
+            return hir::live::hash(hir::live::type_name(self.hir, &self.tys, ty).as_bytes()) >> 1 | 1;
+        }
         let next = self.type_ids.len() as u64 + 1;
         *self.type_ids.entry(ty).or_insert(next)
     }

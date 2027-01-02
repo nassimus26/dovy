@@ -110,7 +110,7 @@ extend Window {
         }
         let path = hotPath ?? return false
         let now = Instant.now()
-        if now - hotLookedAt < 200ms {
+        if now - hotLookedAt < 40ms {
             return false
         }
         hotLookedAt = now
@@ -133,11 +133,7 @@ extend Window {
         match loadPatch(self, head[1], n, pairs) {
             Ok(_) -> {
                 hotPatched += pairs.count
-                for (i, s) in scopes.indexed() {
-                    if s != null and s.alive {
-                        markDirty(u32(i))
-                    }
-                }
+                self.runNewCode()
                 let _ = fs.writeText(done, "$n ok\n")
                 return true
             }
@@ -165,7 +161,7 @@ internal fun loadPatch(win: Window, lib: String, n: Int, pairs: List<(String, St
     var moves: List<HotMove> = []
     for (old, new) in pairs {
         let slots = win.hotSlots[old] ?? {
-            let s = hotSymbol(null, "$old\$slot") ?? return Err("`$old` is not in the program")
+            let s = hotFind(win, "$old\$slot") ?? return Err("`$old` is not in the program")
             [s]
         }
         let to = hotSymbol(handle, new) ?? return Err("`$new` is not in the patch")
@@ -184,8 +180,25 @@ internal fun loadPatch(win: Window, lib: String, n: Int, pairs: List<(String, St
         }
         win.hotSlots[m.old] = next
     }
+    win.hotLibs.add(handle)
     addTraceTable(handle, n)
     return Ok(())
+}
+
+// The address of `name` in the program, or in the patch that brought it:
+// Windows looks in one library at a time.
+internal fun hotFind(win: Window, name: String): Ptr<u8>? {
+    let own = hotSymbol(null, name)
+    if own != null {
+        return own
+    }
+    for lib in win.hotLibs {
+        let at = hotSymbol(lib, name)
+        if at != null {
+            return at
+        }
+    }
+    return null
 }
 
 // Puts patch `n`'s trace table in the first empty slot of the program's

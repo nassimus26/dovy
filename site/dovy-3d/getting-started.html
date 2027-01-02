@@ -153,8 +153,8 @@ fun main(): Result&lt;Unit&gt; {
 <p><code>Camera.of(mesh)</code> frames the whole mesh from a three-quarter view; <code>samples = 2</code> draws at twice the size and averages, which smooths the edges.</p>
 <h2 id="a-viewer-window">A viewer window</h2>
 <p>With <code>dovy3dui</code> and a shell, a mesh goes into a window that the person turns with the mouse, a finger or the keys:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.{state, Modifier}
-import uishell
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovy.ui.{state, Modifier}
+import dovy.ui.shell
 import dovy3d.{load}
 import dovy3dui.{Viewport3D, OrbitCamera}
 

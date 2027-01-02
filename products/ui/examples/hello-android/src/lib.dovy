@@ -59,8 +59,9 @@ fun Hello() {
 
 // The emulator check, in steps, one per beat: the GPU's frame against the
 // reference rasterizer's and a tap on the button; the field, the input
-// method's edits, the accessibility nodes and the gestures; then, once
-// emulator-check.sh has sent the app to the background and back, the
+// method's edits, the accessibility nodes and the gestures; a spinner while
+// the program is busy; then, once emulator-check.sh has sent the app to the
+// background and back, the
 // lifecycle counts.
 class Check(pub var step: Int = 0, pub var ok: Bool = true, pub var resumed: Int = 0, pub var lost: Int = 0) {
     // When the spinner began to turn, and the beats then.

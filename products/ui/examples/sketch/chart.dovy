@@ -1,0 +1,26 @@
+import window
+
+window.title("Sales, in thousands")
+let goal = window.slider("Goal", 5, 40, 25)
+let clicks = window.button("A better June")
+
+// Change the numbers, the colors or the months, then press Run.
+let sales = [12, 19, 9, 24, 31, 22 + 5 * clicks]
+let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+let green = Color(42, 157, 110)
+let blue = Color(56, 120, 230)
+let ink = Color(110, 120, 140)
+
+let slot = window.width() / f64(sales.count)
+let floor = window.height() - 24.0
+let top = sales.max() ?? 1
+
+for i in 0..<sales.count {
+    let n = sales[i]
+    let x = slot * f64(i) + 8.0
+    let tall = 210.0 * f64(n) / f64(top)
+    let color = if n >= goal then green else blue
+    window.rect(x, floor - tall, slot - 16.0, tall, color)
+    window.text(x + 2.0, floor - tall - 22.0, "$n", 15, ink)
+    window.text(x + 2.0, floor + 6.0, months[i], 14, ink)
+}

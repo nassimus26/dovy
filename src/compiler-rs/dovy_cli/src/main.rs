@@ -36,6 +36,7 @@ mod fused;
 mod gobridge;
 mod gpusources;
 mod hot;
+mod hotsum;
 mod java;
 mod jupyter;
 mod jupyter_live;
@@ -50,6 +51,7 @@ mod mirmutant;
 mod mirtext;
 mod openapi;
 mod pgclient;
+mod phone;
 mod probes;
 mod project;
 mod proto;
@@ -1573,7 +1575,9 @@ fn check_and_lower(
     let mut sources: Vec<diag::Source> =
         unit.files.iter().map(|f| diag::Source { path: &f.display, text: &f.text }).collect();
     sources.push(diag::Source { path: PRELUDE_NAME, text: dovy_hir::PRELUDE });
-    let parses = unit.parses();
+    // A watch's builds check again only what a change touched (30.8).
+    let again = tests.is_none() && cell.is_none() && hot::applies(unit);
+    let parses = if again { hot::parses(unit) } else { unit.parses() };
 
     let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
 
@@ -1590,6 +1594,9 @@ fn check_and_lower(
     let writes_generated = cell.is_none() && !PRINTS_MIR.load(std::sync::atomic::Ordering::Relaxed);
     dovy_hir::GENERATED_FILE.store(writes_generated, std::sync::atomic::Ordering::Relaxed);
     let (hir, diags) = timings::time("check", || {
+        if again {
+            return hot::check(unit);
+        }
         dovy_hir::check_view(
             &parses,
             &packages,
@@ -2239,7 +2246,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         let runs_here = hot::watching() && test::runner_program(&[]).is_ok_and(|r| !r.is_empty());
         // On a microcontroller, an emulator or a probe starts it, which is
         // known once the chip is.
-        if for_run && targets::cross() && !runs_here && !targets::board(targets::current()) {
+        if for_run && targets::cross() && !runs_here && !targets::board(targets::current()) && !phone::chosen() {
             return Err(format!(
                 "`dovy run` runs programs for this machine ({}); build for {name} with `dovy build --target {name}`, \
                  then run the program there",
@@ -2269,11 +2276,18 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
     set_cpu_features(args.release, args.cpu.as_deref());
     let mut unit = timings::time("load", || {
+        // A watch has just read it.
+        if let Some(unit) = hot::loaded() {
+            return Ok(unit);
+        }
         project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
     })?;
     board::select(targets::current(), args.chip.as_deref(), &unit.board)?;
     if for_run && targets::board(targets::current()) {
         let _ = STARTED_BY.set(test::runner_program(&unit.runners)?);
+    }
+    if for_run && phone::chosen() {
+        phone::prepare(&unit)?;
     }
     // A package without `src/main.dovy` is checked: it has nothing to
     // link (chapter 12.5).
@@ -2328,12 +2342,18 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         if matches!(extra.profile, dovy_codegen::Profile::Record(_)) {
             return Err("`--pgo record` records a program's runs; a C library has none of its own".to_string().into());
         }
-        if for_run {
+        if for_run && !phone::chosen() {
             return Err(format!(
                 "`{}` is a C library, which has nothing to run; build it with `dovy build`, or test it with `dovy test`",
                 unit.name
             )
             .into());
+        }
+        let out = args.output.clone().unwrap_or(unit.out_dir.clone());
+        // A change the application on a phone can take is built alone (30.8).
+        let hot = for_run && !args.release && hot::applies(&unit);
+        if hot && timings::time("patch", || hot::take(&unit, &program)) {
+            return Ok(vec![out.join(format!("lib{}.so", unit.name))]);
         }
         let (object, runtime, _held) = timings::time("codegen", || emit_object(&unit, &program, args.release, &extra))?;
         if let Some(path) = &extra.explain {
@@ -2353,8 +2373,12 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
         }
-        let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
+        let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs, hot)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+        if for_run {
+            // The shared library, the second file written.
+            return Ok(written.into_iter().skip(1).take(1).collect());
+        }
         if let Some(lib) = &unit.java_lib {
             // The jar holds the shared library, the second file written.
             let native = written
@@ -2397,6 +2421,9 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
     emit(&unit, &program, &exe, args.release, &extra)?;
+    if hot::small() {
+        return Ok(vec![exe]);
+    }
     if let Some(size) = &args.prerender {
         timings::time("prerender", || web::prerender(args.path.as_deref(), size, &unit.out_dir, &exe))?;
     }
@@ -2612,6 +2639,10 @@ fn emit(
     release: bool,
     extra: &Extra,
 ) -> Result<(), Failure> {
+    // A change the running program can take is built alone (30.8).
+    if !release && hot::applies(unit) && timings::time("patch", || hot::take(unit, program)) {
+        return Ok(());
+    }
     let (obj_path, runtime, _held) = timings::time("codegen", || emit_object(unit, program, release, extra))?;
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -2782,9 +2813,6 @@ fn emit_object(
         let object = backend.compile(program, &options).map_err(|e| format!("code generation failed: {e}"))?;
         held = lock();
         write(&obj_path, &object)?;
-        if hot {
-            hot::after_build(unit, program)?;
-        }
     }
     // Programs using `crypto` or `net.tls` get the runtime with AWS-LC, in a
     // file of its own: programs built in the same directory may differ.
@@ -2906,6 +2934,14 @@ static STARTED_BY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new()
 pub(crate) static BUILD_IDENTITY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn run(exe: &Path, args: &[String]) -> Result<ExitCode, Failure> {
+    if phone::chosen() {
+        if !args.is_empty() {
+            return Err("an application on a phone takes no arguments".to_string().into());
+        }
+        let mut child = phone::start(exe, 1)?;
+        child.wait().map_err(|e| format!("cannot wait for adb: {e}"))?;
+        return Ok(ExitCode::SUCCESS);
+    }
     run_with(exe, args, &[])
 }
 

@@ -77,8 +77,8 @@ fun main(): Result<Unit> {
 With `dovy3dui` and a shell, a mesh goes into a window that the person turns with the mouse, a finger or the keys:
 
 ```kotlin dovy
-import ui.{state, Modifier}
-import uishell
+import dovy.ui.{state, Modifier}
+import dovy.ui.shell
 import dovy3d.{load}
 import dovy3dui.{Viewport3D, OrbitCamera}
 

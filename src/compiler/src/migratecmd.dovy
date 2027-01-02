@@ -12,7 +12,8 @@
 // `dovy` carries the kit's files in itself. `dovyc` is given its standard
 // library as a directory (`--std`, `DOVY_STD`), and reads the kit from
 // the same place: the repository or the installation that holds `std`,
-// with `spec`, `docs` and `tests/porting` beside it. The tracer is
+// with `spec`, `docs` and `tests/porting` beside it (in the repository,
+// beside the `src` that holds it). The tracer is
 // `py_profile.py`, the same file as the one of src/compiler-rs/dovy_cli/src.
 
 import driver.stdModuleNames
@@ -129,6 +130,16 @@ fun migrateWrite(result: Result<Unit, fs.IoError>, what: String): Result<Unit, S
     Err(e) -> Err("$what: ${e.message}")
 }
 
+// The directory that holds the specification and the guides: the one of
+// `std` in an installation, the one above it in the repository, whose
+// `std` is in `src`.
+fun kitHome(std: String): String {
+    let parent = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
+    let beside = if parent == "" then "." else parent
+    let above = fs.join(beside, "..")
+    return if not fs.exists(fs.join(beside, "SPEC.md")) and fs.exists(fs.join(above, "SPEC.md")) then above else beside
+}
+
 // The files of a language's kit, with its index first: each one's path in
 // the kit and its text.
 internal fun kitFiles(language: String): Result<List<(String, String)>, String> {
@@ -165,18 +176,6 @@ internal fun kitFiles(language: String): Result<List<(String, String)>, String> 
         files.add((w.1, text))
     }
     return Ok(files)
-}
-
-// The directory that holds `spec` and `docs`: the one of the standard
-// library, or in a repository of Dovy, whose library is `src/std`, the one
-// above it.
-fun kitHome(std: String): String {
-    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
-    let beside = if home == "" then "." else home
-    if fs.exists(fs.join(beside, "spec")) {
-        return beside
-    }
-    return if home == "" then ".." else fs.join(home, "..")
 }
 
 fun kitListed(dir: String, shown: String): Result<List<String>, String> {

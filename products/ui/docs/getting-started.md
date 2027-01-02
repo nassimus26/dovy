@@ -23,8 +23,8 @@ On Ubuntu or Debian, install the system's window libraries too: `sudo apt instal
 `src/main.dovy`:
 
 ```kotlin
-import ui.*
-import uishell
+import dovy.ui.*
+import dovy.ui.shell
 
 @View
 fun Greeter() {

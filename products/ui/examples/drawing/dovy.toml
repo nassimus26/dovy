@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Graphics in a window: a flower and a bar chart drawn with `Canvas`, and
+# a select and a slider that change them. `dovy run` opens the window on
+# Linux; on Windows or macOS point `uishell` at `../../shell-windows` or
+# `../../shell-macos`. The website's demo page shows the same drawing,
+# built for the web by `tools/site/ui_demo.sh`.
+[package]
+name = "drawing"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../../core" }
+uishell = { path = "../../shell-linux" }
+
+# Each condition is proved, or its function says why it is checked.
+[lints]
+unproved-condition = "deny"

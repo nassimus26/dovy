@@ -309,7 +309,7 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc, internal k: Nati
             return
         }
         // A watched window looks for patches while it waits.
-        let most = if ui.hotWatched and d > 200ms then 200ms else d
+        let most = if ui.hotWatched and d > 50ms then 50ms else d
         self.inside {
             rt.pool {
                 let ev = self.nextEvent(f64(most.nanos) / 1e9)

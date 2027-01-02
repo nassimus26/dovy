@@ -25,7 +25,9 @@ assert "dovy add jobs" in P.ecosystem({"packages": [entry("jobs")]})
 # Every link of the home page has its entry, and every guide exists.
 ids = set(re.findall(r'id="([^"]+)"', eco))
 assert set(re.findall(r'ecosystem\.html#([^"]+)"', home)) <= ids
-for _, rows in P.GROUPS + [("", P.PARTS)]:
+assert "import dovy.learn" in eco and "dovy add learn" not in eco and "scikit-learn" in home
+assert set(P.INCLUDED) <= {title for title, _ in P.GROUPS}
+for _, rows in P.GROUPS + [("", P.PARTS)] + list(P.INCLUDED.items()):
     for name, _, _, guide in rows:
         if guide:
             path, _, anchor = guide.partition("#")

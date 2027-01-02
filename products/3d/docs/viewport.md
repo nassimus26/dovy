@@ -3,7 +3,7 @@
 `Viewport3D` is a Dovy-UI component in the `dovy3dui` package: a mesh in a window, turned, moved and zoomed by the person.
 
 ```kotlin dovy
-import ui.{state, Modifier}
+import dovy.ui.{state, Modifier}
 import dovy3dui.{Viewport3D, OrbitCamera}
 
 let camera = state(OrbitCamera.framing(mesh))

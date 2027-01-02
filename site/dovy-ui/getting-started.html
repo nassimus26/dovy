@@ -128,8 +128,8 @@ dovy add ui</code></pre></div>
 </table></div>
 <p>On Ubuntu or Debian, install the system's window libraries too: <code>sudo apt install libx11-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev</code>.</p>
 <p><code>src/main.dovy</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import ui.*
-import uishell
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy frag">import dovy.ui.*
+import dovy.ui.shell
 
 @View
 fun Greeter() {

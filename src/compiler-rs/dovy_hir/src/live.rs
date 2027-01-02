@@ -79,6 +79,17 @@ pub fn type_key(hir: &Hir, tys: &TyTable, ty: Ty) -> String {
     if k.defs.is_empty() { out } else { format!("{out}#{:016x}", hash(k.defs.as_bytes())) }
 }
 
+/// `ty`, with the package of each type it names, whatever their
+/// definitions: what live reload (chapter 30.8) knows a type by, which
+/// compares the definitions itself.
+pub fn type_name(hir: &Hir, tys: &TyTable, ty: Ty) -> String {
+    let mut out = String::new();
+    let seen = (0..hir.adts.len() as u32).map(AdtId).collect();
+    let traits = (0..hir.traits.len() as u32).map(TraitId).collect();
+    Key { hir, tys, seen, traits, defs: String::new() }.ty(ty, &mut out);
+    out
+}
+
 /// FNV-1a, 64 bits.
 pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))

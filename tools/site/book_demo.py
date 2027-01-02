@@ -179,6 +179,46 @@ def collect(books_dir, url):
     return books, stats
 
 
+def window():
+    """The section with a Dovy-UI window that runs in the page: the drawing of
+    products/ui/examples/drawing, built by tools/site/ui_demo.sh."""
+    path = os.path.join(ROOT, "products", "ui", "examples", "drawing", "src")
+    read = lambda name: open(os.path.join(path, name), encoding="utf-8").read().split("\n\n", 1)[1].strip()
+    code = html.escape(read("main.dovy"), quote=False), html.escape(read("drawing.dovy"), quote=False)
+    return f"""  <section class="band" id="window">
+    <div class="wrap">
+      <h2>A window with graphics</h2>
+      <p class="section-lead">This is a Dovy-UI program running in your browser. Choose a colour and move the slider. The same code opens a window on Linux, Windows and macOS.</p>
+      <div class="code-card demo-window">
+        <div class="code-head"><span></span><span></span><span></span><em>Draw in a window</em></div>
+        <div class="demo-screen"><img src="img/dovy-ui-drawing.png" alt="A window with a flower of eight petals, a bar chart, a list of colours and a slider" width="640" height="400" loading="lazy"><button id="demo-open" class="btn primary" type="button">&#9654; Run it here</button></div>
+      </div>
+      <p class="play-fine">It loads 0.8 to 3&nbsp;MB when you start it. Learn how it works in the <a href="tutorials/14-user-interfaces.html#graphics-in-a-window">tutorial on user interfaces</a>.</p>
+      <details class="demo-source"><summary>The code of this window</summary>
+      <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>main.dovy</em></div><pre><code class="dovy">{code[0]}</code></pre></div>
+      <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>drawing.dovy</em></div><pre><code class="dovy">{code[1]}</code></pre></div>
+      </details>
+    </div>
+    <style>
+      .demo-window {{ max-width: 640px; margin: 18px auto; }}
+      .demo-screen {{ position: relative; overflow-x: auto; background: #fff; }}
+      .demo-screen img, .demo-screen iframe {{ display: block; width: 640px; height: 400px; border: 0; max-width: none; }}
+      .demo-screen .btn {{ position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }}
+      .demo-source {{ margin-top: 14px; }} .demo-source summary {{ cursor: pointer; font-weight: 600; }} .demo-source .code-card {{ margin: 14px 0; }}
+      @media (max-width: 700px) {{ .demo-screen .btn {{ left: 160px; }} }}
+    </style>
+    <script>
+      document.getElementById("demo-open").addEventListener("click", () => {{
+        const frame = document.createElement("iframe");
+        frame.src = "ui-demo/index.html";
+        frame.title = "Draw in a window";
+        document.querySelector(".demo-screen").replaceChildren(frame);
+      }});
+    </script>
+  </section>
+"""
+
+
 def page(template, books, count, runnable):
     title = "Dovy book examples you can run"
     desc = f"{count} examples and exercise solutions from the four Dovy books, with the output each prints. {runnable} of them run on dovy.cc in Dovy's script sandbox."
@@ -213,7 +253,7 @@ def page(template, books, count, runnable):
       <p class="play-fine">A program with a Run button was run in this sandbox and printed what the book prints. Each run has no files, network or environment, 300&nbsp;ms and 8&nbsp;MB. The other programs use classes, files, tasks or packages the sandbox leaves out: they are shown with the book's output and run with the <code>dovy</code> command. Projects of several files are in the <a href="books-code.html">code of the books</a>.</p>
     </div>
   </section>
-</main>"""
+""" + window() + "</main>"
     t = t[:a] + main + t[b:]
     a = t.rindex("<script>\n{")
     b = t.index("</script>", a) + len("</script>")
