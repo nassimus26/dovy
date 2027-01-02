@@ -24,6 +24,13 @@ const BATCH: usize = 64;
 const FIRST_SLAB: usize = 16;
 const SLAB: usize = 256;
 
+/// After how many slabs a carrier takes its records from a large page, and
+/// the bytes of one. A program that starts tasks much faster than they end
+/// has hundreds of thousands of them, and each page of four kilobytes, ten
+/// records, costs a page fault of the carrier that starts them.
+const LARGE_FROM: usize = 9;
+const LARGE: usize = 2 << 20;
+
 /// The bytes of a cache line.
 const LINE: usize = 128;
 
@@ -94,13 +101,22 @@ impl Shelf {
     /// As for [`Shelf::pop`].
     unsafe fn carve(&mut self, size: usize) -> *mut u8 {
         if self.left == 0 {
-            let n = if self.slabs == 0 { FIRST_SLAB } else { SLAB };
-            // From the start of a cache line: records of whole lines then
-            // share none, so that a carrier that runs one task does not wait
-            // for the one that runs its neighbour.
-            let slab = crate::raw_alloc(n * size + LINE);
-            // SAFETY: at most `LINE` bytes on, which were asked for.
-            self.next = unsafe { slab.add(slab.align_offset(LINE)) };
+            let large = self.slabs >= LARGE_FROM && crate::pool::large_pages();
+            let big = if large { crate::sys::alloc_aligned(LARGE, LARGE) } else { null_mut() };
+            let n = if !big.is_null() {
+                crate::sys::advise_large(big, LARGE);
+                self.next = big;
+                LARGE / size
+            } else {
+                // From the start of a cache line: records of whole lines then
+                // share none, so that a carrier that runs one task does not
+                // wait for the one that runs its neighbour.
+                let n = if self.slabs == 0 { FIRST_SLAB } else { SLAB };
+                let slab = crate::raw_alloc(n * size + LINE);
+                // SAFETY: at most `LINE` bytes on, which were asked for.
+                self.next = unsafe { slab.add(slab.align_offset(LINE)) };
+                n
+            };
             self.left = n;
             self.slabs += 1;
         }

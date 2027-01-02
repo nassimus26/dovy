@@ -601,7 +601,9 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         let def = hir.funcs[f]
         let method = def.kind == FuncKind.Method or def.kind == FuncKind.MutMethod
         let list = method and (def.name == "List.set" or def.name == "List.__setSecond")
-        let stores = method and (list or ENTRY_STORES.contains(def.name))
+        // What `update` puts back in its entry, the key only being read.
+        let lowers = method and def.name == "Map.__lower"
+        let stores = method and (list or lowers or ENTRY_STORES.contains(def.name))
         if def.kind != FuncKind.Ctor and not (stores and cx.source(f).file == preludeFile) {
             return []
         }
@@ -616,11 +618,12 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
             }
         }
         var out: List<Bool> = []
-        for p in body.params {
+        for (i, p) in body.params.indexed() {
             let x = body.locals[p]
             let t = tys.subst(x.ty, subst)
             var owns = false
-            if not x.isSelf and not x.isInout and not x.boxed and managed(t) {
+            let read = lowers and i + 1 < body.params.count
+            if not read and not x.isSelf and not x.isInout and not x.boxed and managed(t) {
                 let refs = refsOf(t)
                 owns = not refs.isEmpty and refs.all { r -> r.kind != RcKind.Weak }
             }

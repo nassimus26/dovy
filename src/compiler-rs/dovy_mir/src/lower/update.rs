@@ -221,10 +221,11 @@ impl<'a> FnLower<'_, 'a> {
         let (mt, kt) = (self.ty(u.map), self.ty(u.key));
         let ty = self.local_tys[u.local.0 as usize];
         let targs = self.l.tys.adt_of(mt).expect("a map").1.to_vec();
-        let member = |f: &mut Self, name: &str| {
+        let named = |name: &str| {
             let at = hir.funcs.iter().position(|d| d.name == name && d.span.file == hir.prelude_file);
-            Callee::Func(f.l.func_id(hir::FuncId(at.expect("a member of the prelude") as u32), targs.clone()))
+            hir::FuncId(at.expect("a member of the prelude") as u32)
         };
+        let member = |f: &mut Self, name: &str| Callee::Func(f.l.func_id(named(name), targs.clone()));
         let key = self.expr(u.key);
         let key = if self.l.managed(kt) { self.pin(key, kt) } else { self.snapshot(key) };
         let key_mty = self.l.mty(kt).expect("a key");
@@ -272,8 +273,15 @@ impl<'a> FnLower<'_, 'a> {
             self.stmt(s);
         }
         self.stage_by_stage.truncate(early);
-        let value = self.arg(at(own), own.ty);
-        let callee = member(self, "Map.__lower");
+        // The entry takes the reference that the variable has.
+        let lower = named("Map.__lower");
+        let (v, callee) = if self.l.given(lower, &targs).is_empty() {
+            (at(own), Callee::Func(self.l.func_id(lower, targs)))
+        } else {
+            let v = self.pin(at(own), ty);
+            (self.take(v, ty), Callee::Func(self.l.given_id(lower, targs)))
+        };
+        let value = self.arg(v, own.ty);
         self.push(Stmt::Call { dest: None, callee, args: vec![Operand::Addr(map), Operand::Copy(i), key, value] });
     }
 }

@@ -330,7 +330,10 @@ extend FnLower {
             _ = stageExprs.removeLast()
             _ = stageVals.removeLast()
         }
-        let value = arg(at(own), own.ty)
-        push(Stmt.Call(null, Callee.Func(l.funcId(l.mapLower, targs)), [Operand.Addr(map), Operand.Copy(i), key, value]))
+        // The entry takes the reference that the variable has.
+        let gives = not l.givenTo(l.mapLower, targs).isEmpty
+        let lower = if gives then l.givenId(l.mapLower, targs) else l.funcId(l.mapLower, targs)
+        let value = arg(if gives then take(pin(at(own), t), t) else at(own), own.ty)
+        push(Stmt.Call(null, Callee.Func(lower), [Operand.Addr(map), Operand.Copy(i), key, value]))
     }
 }

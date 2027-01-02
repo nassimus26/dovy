@@ -462,11 +462,17 @@ extend FnLower {
             // unpredictable as with any other type.
             let x = widen(op(value, m), l.num(t))
             assign(acc, Rvalue.Use(x))
+            hashFinish(acc)
+        } else if m != null and t.kind == TypeKind.Str {
+            // A text's hash has the keys in it, and every bit depends on
+            // every byte: what is done to several put together would only
+            // mix it again.
+            push(Stmt.Call(acc, Callee.Runtime(runtimeSymbol(RuntimeFn.HashStr)), [Operand.Addr(mem(value, m))]))
         } else {
             hashStart(acc)
             hashInto(acc, value, t)
+            hashFinish(acc)
         }
-        hashFinish(acc)
         let r = func.retLocal
         if r != null {
             assign(localPlace(r, MTy.I64), Rvalue.Use(Operand.Copy(acc)))

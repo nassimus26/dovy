@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value that `update` takes out of its entry, adds to and puts back goes
+// back whole, with one owner (chapters 10.15 and 27.4): a list held
+// elsewhere too stays as it was there, and each object is closed once.
+
+class Item(let name: String) : Closeable {
+    pub fun close() {
+        print("closed $name")
+    }
+}
+
+fun add(groups: inout Map<Int, List<Item>>, key: Int, item: Item) {
+    groups.update(key) {
+        var items = it ?? []
+        items.add(item)
+        items
+    }
+}
+
+fun main() {
+    // Found, new, and past the keys in order, which have no index.
+    var byKey: Map<Int, List<Int>> = [:]
+    for i in 0..<40 {
+        byKey.update(i * 7 % 10) {
+            var l = it ?? []
+            l.add(i)
+            l
+        }
+    }
+    let held = byKey[3] ?? []
+    byKey.update(3) {
+        var l = it ?? []
+        l.add(-1)
+        l.add(-2)
+        l
+    }
+    print("$held ${byKey[3] ?? []} ${byKey.count}")
+
+    // Keys and values that are texts: the key is only read.
+    var texts: Map<String, String> = [:]
+    for i in 0..<30 {
+        let key = "a key that has a block of its own, number ${i % 3}"
+        texts.update(key) {
+            var t = it ?? ""
+            t += "$i,"
+            t
+        }
+        if i == 20 {
+            texts.remove(key)
+        }
+    }
+    for (k, t) in texts {
+        print("$k: $t")
+    }
+
+    // The three statements, and a set in the entry.
+    var sets: Map<String, Set<Int>> = [:]
+    for i in 0..<12 {
+        let name = "s${i % 2}"
+        var s = sets[name] ?? []
+        s.add(i / 4)
+        sets[name] = s
+    }
+    print("$sets")
+
+    // Objects that close: once each, when the map ends.
+    var groups: Map<Int, List<Item>> = [:]
+    for i in 0..<4 {
+        add(&groups, i % 2, Item("item $i"))
+    }
+    let first = groups[0] ?? []
+    add(&groups, 0, Item("item 4"))
+    print("${first.count} ${(groups[0] ?? []).count} ${(groups[1] ?? []).count}")
+    groups.remove(1)
+    print("end")
+}

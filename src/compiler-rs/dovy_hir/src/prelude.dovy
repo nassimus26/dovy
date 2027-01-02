@@ -3804,7 +3804,7 @@ fun halfNaming(tag: Int, at: Int, size: Int): Int = ((tag >> 3).wrappingMul(size
 // Integers further apart can meet a multiplier that puts them in clumps, so
 // the bits from the 30th up are hashed on their own and multiplied once more.
 // So is the hash of the other keys: a `hash()` that the program wrote may
-// leave its upper bits the same for every key. Those of a string are mixed already.
+// leave its upper bits the same for every key. That of a text is mixed already (`hash_intrinsic`).
 fun mapTag<K: Hash>(key: K): Int {
     let h = key.hash()
     if narrow<K>() {

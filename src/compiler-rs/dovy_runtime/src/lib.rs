@@ -1368,6 +1368,15 @@ pub unsafe extern "C" fn dovy_rt_list_reserve(
     }
 }
 
+/// How many elements of `size` bytes the block holds that a list with room
+/// for `cap` of them gets: what its size class has beyond that, the list
+/// uses rather than wastes, and is next moved that much later.
+fn whole_block(cap: usize, size: usize) -> usize {
+    let bytes = LIST_HEAD + cap * size;
+    let room = pool::block_size(bytes);
+    if size > 0 && room >= bytes + size { (room - LIST_HEAD) / size } else { cap }
+}
+
 /// `dovy_rt_list_reserve` for a list that has a block.
 ///
 /// # Safety
@@ -1399,7 +1408,7 @@ unsafe extern "C" fn reserve_more(
         if unique && need <= cap {
             return;
         }
-        let cap = if need > cap { need.max(cap + cap / 2).max(4) } else { cap };
+        let cap = if need > cap { whole_block(need.max(cap + cap / 2).max(4), size) } else { cap };
         if unique {
             let bytes = LIST_HEAD + cap * size;
             let new = if counts_live() { freed::grow(old, bytes) } else { pool::realloc(old, bytes) };
@@ -1796,7 +1805,18 @@ pub unsafe extern "C" fn dovy_rt_hash_str(s: *const Str) -> u64 {
         return fold_mul(HASHED ^ s.len as u64, fold_mul(unsafe { s.few() } ^ first, seed));
     }
     // SAFETY: guaranteed by the caller.
-    hash_bytes(unsafe { s.bytes() }, [seed, first, hash_key(1), hash_key(2)])
+    unsafe { hash_long(s) }
+}
+
+/// [`dovy_rt_hash_str`] for a text that is not one number. Out of line, and
+/// called last: the way of a short text then saves no registers.
+///
+/// # Safety
+/// `s` is a string.
+#[inline(never)]
+unsafe fn hash_long(s: &Str) -> u64 {
+    // SAFETY: guaranteed by the caller.
+    hash_bytes(unsafe { s.bytes() }, [hash_key(3), hash_key(0), hash_key(1), hash_key(2)])
 }
 
 const HASHED: u64 = 0x1d8e_4e27_c47d_124f;
@@ -2082,14 +2102,23 @@ pub(crate) fn string_block(room: usize) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dovy_rt_concat(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    let s = unsafe {
+    unsafe {
         match joined_words(&*a, &*b) {
-            Some(s) => s,
-            None => joined(&[&*a, &*b]),
+            Some(s) => put(out, s),
+            None => concat_long(out, a, b),
         }
-    };
+    }
+}
+
+/// [`dovy_rt_concat`] where the text gets a block, out of line for the sake
+/// of the one that gets none.
+///
+/// # Safety
+/// As for `dovy_rt_concat`.
+#[inline(never)]
+unsafe fn concat_long(out: *mut Str, a: *const Str, b: *const Str) {
     // SAFETY: guaranteed by the caller.
-    put(out, s);
+    put(out, unsafe { joined(&[&*a, &*b]) });
 }
 
 /// `a + b` where both are in their own words, or empty, and so is the

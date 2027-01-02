@@ -7,8 +7,8 @@
 //! A program that builds and drops many small objects, a tree for
 //! example, allocates and frees them in bursts. Each worker takes memory
 //! for blocks of up to `LARGEST` bytes in chunks of `CHUNK` bytes, each
-//! split into pages that hold blocks of one size class, sixteen bytes
-//! apart. A block costs exactly its size class: no allocator header, so
+//! split into pages that hold blocks of one size class: sixteen bytes
+//! apart up to `SMALL`, then four classes for each power of two. A block costs exactly its size class: no allocator header, so
 //! blocks of a tree sit closer together than `malloc` would place them,
 //! and freeing one finds its class from its address alone. Freed blocks
 //! go on the worker's list for their class and are reused first; the
@@ -34,9 +34,54 @@ use crate::sys;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 /// Blocks of up to this many bytes are carved from pages.
-const LARGEST: usize = 256;
+const LARGEST: usize = 2048;
+/// Up to here the classes are `STEP` bytes apart. Generated code takes and
+/// gives back blocks of these sizes itself.
+const SMALL: usize = 256;
 const STEP: usize = 16;
-const CLASSES: usize = LARGEST / STEP + 1;
+const SMALL_CLASSES: usize = SMALL / STEP + 1;
+/// Four classes for each power of two past `SMALL`: a list that grows by
+/// half then changes its class nearly each time, and a block wastes less
+/// than a fifth.
+const CLASSES: usize = SMALL_CLASSES + 4 * (LARGEST / SMALL).ilog2() as usize;
+
+/// The bytes of a block of each class.
+static SIZES: [u16; CLASSES] = {
+    let mut sizes = [0; CLASSES];
+    let mut c = 1;
+    while c < CLASSES {
+        sizes[c] = if c < SMALL_CLASSES {
+            (c * STEP) as u16
+        } else {
+            let past = c - SMALL_CLASSES;
+            ((5 + past % 4) << (past / 4 + 6)) as u16
+        };
+        c += 1;
+    }
+    sizes
+};
+const _: () = assert!(SIZES_END == LARGEST);
+const SIZES_END: usize = (5 + (CLASSES - 1 - SMALL_CLASSES) % 4) << ((CLASSES - 1 - SMALL_CLASSES) / 4 + 6);
+
+/// The bytes of a block of `class`.
+#[inline(always)]
+pub(crate) fn class_size(class: usize) -> usize {
+    debug_assert!(class < CLASSES);
+    // SAFETY: every class comes from `class_for`, a page's head (`class_of`)
+    // or the compiler, which names those of `SMALL_CLASSES` alone.
+    unsafe { *SIZES.get_unchecked(class) as usize }
+}
+
+/// The class of a block of `size` bytes, `LARGEST` at most.
+#[inline(always)]
+fn class_for(size: usize) -> usize {
+    if size <= SMALL {
+        return size.div_ceil(STEP).max(1);
+    }
+    // 257 to 512 bytes: 64 bytes apart; twice as far for each power of two.
+    let k = (size - 1).ilog2() as usize;
+    SMALL_CLASSES + 4 * (k - 8) + (((size - 1) >> (k - 2)) & 3)
+}
 const CHUNK_SHIFT: u32 = 22;
 /// The memory a worker takes at once, aligned to its size.
 const CHUNK: usize = 1 << CHUNK_SHIFT;
@@ -90,10 +135,10 @@ pub(crate) struct Totals {
 
 impl Totals {
     pub(crate) fn bytes(&self) -> u64 {
-        (1..CLASSES).map(|c| self.allocs[c] * (c * STEP) as u64).sum::<u64>() + self.large_bytes
+        (1..CLASSES).map(|c| self.allocs[c] * class_size(c) as u64).sum::<u64>() + self.large_bytes
     }
     pub(crate) fn freed_bytes(&self) -> u64 {
-        (1..CLASSES).map(|c| self.frees[c] * (c * STEP) as u64).sum::<u64>() + self.large_freed_bytes
+        (1..CLASSES).map(|c| self.frees[c] * class_size(c) as u64).sum::<u64>() + self.large_freed_bytes
     }
     pub(crate) fn blocks(&self) -> u64 {
         self.allocs.iter().sum()
@@ -103,7 +148,7 @@ impl Totals {
     }
     /// The bytes of a class's blocks.
     pub(crate) fn class_bytes(c: usize) -> u64 {
-        (c * STEP) as u64
+        class_size(c) as u64
     }
 }
 
@@ -164,7 +209,7 @@ pub(crate) fn stats(out: &mut impl FnMut(&[u8], i64)) {
     for (class, pages) in PAGES_OF.iter().enumerate() {
         let n = pages.load(Ordering::Relaxed);
         if n > 0 {
-            out(b"class ", (class * STEP) as i64);
+            out(b"class ", class_size(class) as i64);
             out(b" ", n as i64 * PAGE as i64);
         }
     }
@@ -219,12 +264,12 @@ struct Count {
 }
 
 // The layout generated code relies on.
-const _: () = assert!(CLASSES == 17 && STEP == 16);
+const _: () = assert!(CLASSES == 29 && STEP == 16);
 const _: () = assert!(core::mem::offset_of!(Pool, heads) == 0);
-const _: () = assert!(core::mem::offset_of!(Pool, next) == 17 * 8);
-const _: () = assert!(core::mem::offset_of!(Pool, end) == 34 * 8);
-const _: () = assert!(core::mem::offset_of!(Pool, allocs) == 51 * 8);
-const _: () = assert!(core::mem::offset_of!(Pool, frees) == 68 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, next) == 29 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, end) == 58 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, allocs) == 87 * 8);
+const _: () = assert!(core::mem::offset_of!(Pool, frees) == 116 * 8);
 
 impl Pool {
     pub(crate) const fn new() -> Self {
@@ -342,13 +387,16 @@ unsafe fn refill(pool: *mut Pool, class: usize) -> *mut u8 {
         (*pool).page += 1;
         PAGES_OF[class].fetch_add(1, Ordering::Relaxed);
         crate::fiber::charge(PAGE);
-        let size = class * STEP;
+        let size = class_size(class);
+        // Past `SMALL`, blocks lie as those from `malloc` do.
+        let lead = if class < SMALL_CLASSES { 0 } else { BIG_PHASE };
+        let first = page.add(lead);
         // The block given back here is counted as handed out by the caller.
-        (*pool).next[class] = page;
+        (*pool).next[class] = first;
         count_from(pool, class, 0);
-        (*pool).next[class] = page.add(size);
-        (*pool).end[class] = page.add(PAGE - PAGE % size);
-        page
+        (*pool).next[class] = first.add(size);
+        (*pool).end[class] = first.add((PAGE - lead) / size * size);
+        first
     }
 }
 
@@ -364,7 +412,7 @@ static SHARED_BUSY: AtomicBool = AtomicBool::new(false);
 #[inline(always)]
 unsafe fn take(pool: *mut Pool, class: usize) -> *mut u8 {
     // SAFETY: guaranteed by the caller; the blocks on the pool's lists are
-    // free and `class * STEP` bytes long, and `next..end` is unused memory
+    // free and `class_size(class)` bytes long, and `next..end` is unused memory
     // of a page of this class.
     unsafe {
         let head = (*pool).heads[class];
@@ -374,7 +422,7 @@ unsafe fn take(pool: *mut Pool, class: usize) -> *mut u8 {
         }
         let next = (*pool).next[class];
         if next < (*pool).end[class] {
-            (*pool).next[class] = next.add(class * STEP);
+            (*pool).next[class] = next.add(class_size(class));
             return next;
         }
         refill(pool, class)
@@ -429,7 +477,7 @@ pub(crate) fn alloc_at_hand(size: usize) -> *mut u8 {
     if pool.is_null() || size > LARGEST {
         return core::ptr::null_mut();
     }
-    let class = size.max(1).div_ceil(STEP);
+    let class = class_for(size);
     // SAFETY: this thread's own pool; its lists and `next..end` are as in
     // `take`.
     unsafe {
@@ -441,7 +489,7 @@ pub(crate) fn alloc_at_hand(size: usize) -> *mut u8 {
             if p >= (*pool).end[class] {
                 return core::ptr::null_mut();
             }
-            (*pool).next[class] = p.add(class * STEP);
+            (*pool).next[class] = p.add(class_size(class));
         }
         bump(&(*pool).allocs[class]);
         p
@@ -473,10 +521,16 @@ pub(crate) unsafe fn dealloc_at_hand(p: *mut u8) -> bool {
     true
 }
 
+/// The bytes of the block that `alloc` gives for `size` of them, as far as
+/// its class says it.
+pub(crate) fn block_size(size: usize) -> usize {
+    if size <= LARGEST { class_size(class_for(size)) } else { size }
+}
+
 /// A block of at least `size` bytes; null if no memory could be had.
 #[inline]
 pub(crate) fn alloc(size: usize) -> *mut u8 {
-    if size <= LARGEST { alloc_class(size.div_ceil(STEP).max(1)) } else { alloc_large(size) }
+    if size <= LARGEST { alloc_class(class_for(size)) } else { alloc_large(size) }
 }
 
 /// `alloc` past `LARGEST`. Out of line, as `free_large` is: the way of a
@@ -520,7 +574,7 @@ const LARGE_PAGE: usize = 2 << 20;
 
 /// Whether large blocks ask for large pages: yes unless the program runs
 /// with `DOVY_LARGE_PAGES=0`. Read once.
-fn large_pages() -> bool {
+pub(crate) fn large_pages() -> bool {
     static ASKED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
     match ASKED.load(Ordering::Relaxed) {
         1 => true,
@@ -1200,18 +1254,13 @@ fn huge_put(p: *mut u8, room: usize) -> *mut u8 {
 /// `p` came from `alloc` and is not freed.
 pub(crate) unsafe fn room(p: *mut u8) -> usize {
     match class_of(p) {
-        Some(class) => class * STEP,
+        Some(class) => class_size(class),
         // SAFETY: a block not carved from a chunk came from `big_alloc`.
         None => unsafe {
             let (raw, usable) = big_extent(p);
             usable - (p as usize - raw as usize)
         },
     }
-}
-
-/// The bytes of a block of `class`.
-pub(crate) fn class_size(class: usize) -> usize {
-    class * STEP
 }
 
 /// [`resize`], seen by the profiler of allocations.
@@ -1277,7 +1326,7 @@ unsafe fn resize(p: *mut u8, size: usize) -> *mut u8 {
             q
         };
     };
-    let old = class * STEP;
+    let old = class_size(class);
     if size <= old {
         return p;
     }
@@ -1328,7 +1377,7 @@ unsafe fn listed(pool: *mut Pool, class: usize) -> u64 {
         let from = (*pool).from[class];
         let allocs = (*(&raw const (*pool).allocs[class])).load(Ordering::Relaxed).wrapping_sub(from.allocs);
         let frees = (*(&raw const (*pool).frees[class])).load(Ordering::Relaxed).wrapping_sub(from.frees);
-        let carved = ((*pool).next[class] as usize - from.next as usize) / (class * STEP);
+        let carved = ((*pool).next[class] as usize - from.next as usize) / class_size(class);
         (from.blocks + frees + carved as u64).wrapping_sub(allocs)
     }
 }
@@ -1397,10 +1446,14 @@ fn accept(class: usize) -> (*mut u8, u64) {
 /// # Safety
 /// As for `count_from`.
 unsafe fn spill_class(pool: *mut Pool, class: usize, idle: bool) {
-    let size = (class * STEP) as u64;
+    let size = class_size(class) as u64;
     // SAFETY: guaranteed by the caller: the pool and its lists are this
     // thread's, and every block on them is free and of its class.
     unsafe {
+        // Nothing listed and nothing aside, as in most classes.
+        if (*pool).heads[class].is_null() && (!idle || (*pool).aside[class].is_null()) {
+            return;
+        }
         let blocks = listed(pool, class);
         let long = blocks * size > KEEP_BYTES as u64;
         if !long && !idle {

@@ -437,6 +437,7 @@ impl FnLower<'_, '_> {
             None => Val::None,
         };
         let acc = self.temp(MTy::I64);
+        let mut mixed = false;
         match (ty, self.l.mty(ty)) {
             // An integer is its own hash before the last step, a multiply
             // and add with random keys: keys that are close together then
@@ -448,12 +449,23 @@ impl FnLower<'_, '_> {
                 let x = self.widen(x, self.l.num(ty));
                 self.assign(acc, Rvalue::Use(x));
             }
+            // A text's hash has the keys in it, and every bit depends on
+            // every byte: what is done to several put together would only
+            // mix it again.
+            (Ty::Str, Some(mty)) => {
+                let p = self.mem(value, mty);
+                let callee = Callee::Runtime(RuntimeFn::HashStr);
+                self.push(Stmt::Call { dest: Some(acc), callee, args: vec![Operand::Addr(p)] });
+                mixed = true;
+            }
             _ => {
                 self.hash_start(acc);
                 self.hash_into(acc, value, ty);
             }
         }
-        self.hash_finish(acc);
+        if !mixed {
+            self.hash_finish(acc);
+        }
         if let Some(r) = self.func.ret_local {
             self.assign(Place::local(r, MTy::I64), Rvalue::Use(Operand::Copy(acc)));
         }

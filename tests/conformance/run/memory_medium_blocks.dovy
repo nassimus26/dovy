@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lists and texts of every size from a few bytes to some kilobytes, made,
+// grown, shrunk and freed in turns, by one task and by several (chapter
+// 10.4): each keeps its own elements, whatever its neighbours do.
+
+fun filled(n: Int, seed: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add(seed * 1000 + i)
+    }
+    return out
+}
+
+fun wrong(items: List<Int>, seed: Int): Int {
+    var bad = 0
+    for i in 0..<items.count {
+        if items[i] != seed * 1000 + i {
+            bad += 1
+        }
+    }
+    return bad
+}
+
+// Keeps some hundred lists of changing sizes; how many elements were wrong.
+fun churn(rounds: Int, start: Int): Int {
+    var kept: List<List<Int>> = []
+    var seeds: List<Int> = []
+    var bad = 0
+    var x = start
+    for round in 0..<rounds {
+        x = x * 48271 % 2147483647
+        let n = x % 400
+        let seed = round + 1
+        if kept.count < 120 {
+            kept.add(filled(n, seed))
+            seeds.add(seed)
+        } else {
+            let at = x / 400 % 120
+            bad += wrong(kept[at], seeds[at])
+            if x % 3 == 0 {
+                // Grown in place: the next class, or the one after.
+                let had = kept[at].count
+                for i in had..<had + n / 2 {
+                    kept[at].add(seeds[at] * 1000 + i)
+                }
+            } else {
+                kept[at] = filled(n, seed)
+                seeds[at] = seed
+            }
+        }
+    }
+    for i in 0..<kept.count {
+        bad += wrong(kept[i], seeds[i])
+    }
+    return bad
+}
+
+fun main() {
+    print("one task: ${churn(4000, 1)} wrong")
+
+    var tasks: List<Task<Int>> = []
+    for t in 0..<4 {
+        tasks.add(async { churn(1500, t + 2) })
+    }
+    var bad = 0
+    for t in tasks {
+        bad += await t
+    }
+    print("four tasks: $bad wrong")
+
+    // Each size of a text, one byte apart, across all the classes.
+    var texts: List<String> = []
+    for n in 0..<2200 {
+        texts.add("x".repeat(n))
+    }
+    var total = 0
+    for (n, text) in texts.indexed() {
+        if text.byteCount == n and (n == 0 or text.endsWith("x")) {
+            total += 1
+        }
+    }
+    print("$total texts")
+
+    // Made by one task, freed by another.
+    let made = Channel<List<Int>>(capacity = 64)
+    let maker = async {
+        for i in 0..<3000 {
+            made.send(filled(20 + i % 250, i))
+        }
+        made.close()
+    }
+    var count = 0
+    bad = 0
+    for items in made {
+        bad += wrong(items, count)
+        count += 1
+    }
+    await maker
+    print("$count lists from another task, $bad wrong")
+}

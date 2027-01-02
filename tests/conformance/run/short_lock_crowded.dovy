@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tasks that do nothing but call one object, and many that each send one
+// item on a full channel (chapters 11.1 and 11.6): every call counts once,
+// each sees what the one before it left, and every item comes.
+
+shared class Tally {
+    var calls = 0
+    var sum = 0
+    var broken = 0
+
+    pub fun add(n: Int) {
+        if sum != calls * 3 {
+            broken += 1
+        }
+        calls += 1
+        sum += n
+    }
+
+    pub get report: String = "$calls $sum $broken"
+}
+
+fun main() {
+    let tally = Tally()
+    var callers: List<Task<Unit>> = []
+    for _ in 0..<6 {
+        callers.add(async {
+            for _ in 0..<20000 {
+                tally.add(3)
+            }
+        })
+    }
+    for c in callers {
+        await c
+    }
+    print(tally.report)
+
+    let items = Channel<Int>(capacity = 2)
+    var senders: List<Task<Unit>> = []
+    for i in 0..<5000 {
+        senders.add(async { items.send(i) })
+    }
+    var seen: Set<Int> = []
+    var sum = 0
+    for _ in 0..<5000 {
+        let i = items.receive() ?? break
+        seen.add(i)
+        sum += i
+    }
+    for s in senders {
+        await s
+    }
+    print("${seen.count} $sum")
+}
