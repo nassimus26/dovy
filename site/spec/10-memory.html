@@ -327,7 +327,7 @@ root</div></div>
 <details class="deep"><summary>Read more</summary>
 <ul>
 <li>The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock. *Status: implemented for small blocks.<details class="more"><summary>Read more</summary>
-<p>Each worker carves blocks of up to 256 bytes from 4 MiB chunks of its own, split into 64 KiB pages of one size class each, 16 bytes apart: a block costs exactly its class, with no allocator header, and its class is found from its address.</p>
+<p>Each worker carves blocks of up to 2 KiB from 4 MiB chunks of its own, split into 64 KiB pages of one size class each, 16 bytes apart up to 256 bytes and four classes for each power of two from there: a block costs exactly its class, with no allocator header, and its class is found from its address.</p>
 <p>Freed blocks go on the worker's list for their class and are reused first; a block freed on another worker joins that worker's lists, and one freed on a thread with no worker joins lists that such threads share, under a lock; a worker's free takes none.</p>
 <p>A worker that frees more than it allocates (fibers on other workers build what its fibers drop, as a server's readers and writers do) hands its free blocks on: when it has nothing to run, and every 4,096 frees or fiber switches, a list of a class that holds more than 256 KiB leaves it as one batch, and a worker short of blocks takes one batch before it takes a new page.</p>
 <p>A busy worker keeps its last batch aside, up to 1 MiB, for itself. A batch is handed on without going through its blocks: the counts of blocks handed out and freed say how many it holds, so a look costs the same whatever the lists hold.</p>
@@ -435,9 +435,9 @@ root</div></div>
 <p>If the release was itself part of unwinding another failure, the first failure keeps unwinding and the second is attached to it as suppressed (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>).</p>
 </details></li>
 <li><strong>A <code>close()</code> that parks</strong> parks its fiber like any other code. Cancellation does not interrupt it (<a href="11-concurrency.html#114-cancellation-and-timeouts">11.4</a>).</li>
-<li><strong>Small blocks have a size class.</strong> A heap block of up to 256 bytes, header included, comes from pages the runtime carves into blocks of one size, in steps of 16 bytes, each worker thread with its own free lists.<details class="more"><summary>Read more</summary>
+<li><strong>Small blocks have a size class.</strong> A heap block of up to 2 KiB, header included, comes from pages the runtime carves into blocks of one size, in steps of 16 bytes up to 256 bytes and of a quarter to an eighth of the size above, each worker thread with its own free lists.<details class="more"><summary>Read more</summary>
 <p>A release build passes the class of a block whose size it knows, so allocating and freeing an instance of a class are a pop and a push on a list.</p>
-<p><em>Status: implemented (<code>dovy_rt_alloc_class</code>, <code>dovy_rt_free_class</code>), and inline in the generated code on x86-64 Linux, which reads the thread's pool from a thread-local slot; larger blocks come from the system's allocator.</em></p>
+<p><em>Status: implemented (<code>dovy_rt_alloc_class</code>, <code>dovy_rt_free_class</code>), and inline in the generated code on x86-64 Linux, which reads the thread's pool from a thread-local slot, for blocks of up to 256 bytes; blocks past 2 KiB come from the system's allocator.</em></p>
 </details></li>
 <li><strong>The end of <code>main</code> frees no memory by hand.</strong> When <code>main</code> reaches the end of its body, its variables are released as at the end of any block: every <code>close()</code> runs, in the order above, and every task is waited for.<details class="more"><summary>Read more</summary>
 <p>But while no live object has a <code>close()</code> to run and no task is left, an object that dies there is not destroyed: destroying it would only give memory back to an allocator that the operating system is about to discard whole.</p>

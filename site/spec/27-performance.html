@@ -293,6 +293,11 @@
 </details></li>
 <li><strong>A list that a loop goes through.</strong> <code>for x in list</code> and <code>for x in rows[i]</code> count no reference to the list or the row while the loop leaves the variable that has it as it is: a local variable that no lambda captures, <code>self</code> in a <code>mut fun</code>, an <code>inout</code> parameter, or a field of a value in one of these.<details class="more"><summary>Read more</summary>
 <p>The loop may read the list (<code>list[j]</code>, <code>list.contains(x)</code>) and change other variables and other fields. A loop that changes the list goes through it as it was when it started, as any <code>for</code> does.</p>
+<p>Where the loop over <code>rows[i]</code> changes other rows by an index that it leaves as it is, as <code>rows[w].add(x)</code> does, the two indices are compared once, before the loop, and the row is counted only when they are equal.</p>
+</details></li>
+<li><strong>Lists that always have the same length.</strong> The lists of one object or value that start empty and that the program only lengthens, shortens and empties together, in statements one after the other that give <code>add</code> what cannot fail, have one length…<details class="more"><summary>Read more</summary>
+<p>…one list for each field of a record, and the columns of an <code>@Soa</code> type. An index looked at in one of them is not looked at again in the others.</p>
+<p>Each still fails where it is read or written, and a program that changes one of them by itself has each looked at with its own length.</p>
 </details></li>
 <li><strong>A list that a loop fills with numbers.</strong> <code>for i in 0..&lt;n { xs.add(i) }</code>, and the same loop over a list, make room once for all the elements and write them without a check, several at a time.<details class="more"><summary>Read more</summary>
 <p>The body only adds, once to each list, and what it adds is a number that cannot fail to be computed: a literal, a variable, a field, <code>+</code>, <code>-</code>, <code>*</code> and <code>/</code> on floating-point numbers, or arithmetic on <code>Int</code> that the ranges of the function's own variables keep inside <code>Int</code>, such as <code>f64((i * 31 + j * 17) % 10)</code> in loops up to a constant.</p>
