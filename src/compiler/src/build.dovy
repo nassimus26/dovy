@@ -67,8 +67,9 @@ internal class BuildRequest(pub var path: String) {
     pub var explain = false
     // `--prerender[=WIDTHxHEIGHT]`: the first frame in the page (30.7).
     pub var prerender: String = ""
-    // `--pgo record` or `--pgo PATH` (release builds, chapter 27.3).
-    pub var pgo: String = ""
+    // `--pgo record` or `--pgo PATH` (release builds, chapter 27.3);
+    // several when they are recordings of `dovy profile cpu`.
+    pub var pgo: List<String> = []
     // `--sbom FORMAT` (chapter 18.12): `cyclonedx`, `spdx` or `none`;
     // empty when not given, and release builds then write CycloneDX.
     pub var sbom: String = ""
@@ -129,7 +130,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var offline = false
     var explain = false
     var prerender = ""
-    var pgo = ""
+    var pgo: List<String> = []
     var sbom = ""
     var provenance = false
     var sizeReport = false
@@ -193,7 +194,7 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             } else if a == "--target" {
                 target = targetTriple(value)?
             } else if a == "--pgo" {
-                pgo = value
+                pgo.add(value)
             } else if a == "--cpu" {
                 cpu = value
             } else if a == "--group" {
@@ -701,7 +702,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     let provenance = request.record and program_ and request.provenance
     let embed = program_ and unit.embedSbom and recording == null
     let billOptions = BillOptions(request.release, triple)
-    billOptions.pgo = request.pgo
+    billOptions.pgo = if request.pgo.isEmpty then "" else request.pgo[0]
     billOptions.cpu = request.cpu
     let cpu = if request.cpu != "" then request.cpu else null
     // The build cache: a build whose inputs are those of the last build
@@ -711,7 +712,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // A build that explains itself or follows a profile is made afresh:
     // the report is written by the build, and the profile is not part of
     // the cache's keys.
-    let cache = if wasm or os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(cacheDir(unit), "dovyc-cache"))
+    let cache = if wasm or os.env("DOVY_KEEP_LLVM") != null or explain != null or not request.pgo.isEmpty then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(cacheDir(unit), "dovyc-cache"))
     var fingerprint = ""
     var stampPath = ""
     if cache.on {
@@ -894,8 +895,16 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         return linked
     }
     let dot = dotFeatures(cpu, triple)
+    // Recordings of the profiler, as a profile of this program.
+    let samples = if profile.2.isEmpty then null else sampledProfile(program, profile.2)?
+    let samplesPath = absolutePath(fs.join(if unit.outDir != "" then unit.outDir else ".", "${unit.name}.samples.prof"))
+    if samples != null {
+        if fs.writeText(samplesPath, samples.text).ok() == null {
+            return Err("cannot write $samplesPath")
+        }
+    }
     // A profile and the report need the program whole, as in `dovy`.
-    let parts = if wasm or explain != null or profile.0 != null or profile.1 != null then null else releaseParts(program, os.cpuCount())
+    let parts = if wasm or explain != null or not request.pgo.isEmpty then null else releaseParts(program, os.cpuCount())
     if parts != null {
         // A large program: its parts compiled at once, one per core.
         var irs: List<String> = []
@@ -922,7 +931,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         }
         return linked
     }
-    let ir = emitIr(program, triple, dot)?
+    let ir = emitIr(program, triple, dot, sampled = samples != null)?
     times.mark("LLVM IR")
     let key = if cache.on then cacheKey(["whole", triple, request.cpu, "recorder ${program.recorder}", ir]) else ""
     let cached = cache.find(key)
@@ -937,6 +946,10 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         options.cpu = cpu
         options.profileRecord = profile.0
         options.profileUse = profile.1
+        if samples != null {
+            options.profileSamples = samplesPath
+            options.seen = samples.hot
+        }
         object = buildObject(program, ir, triple, options)?
         cache.put(key, object)
     }
@@ -2200,23 +2213,29 @@ fun spanEnd(tree: Tree, start: Int): Int {
 // What `--pgo` asks for, as `dovy` reads it: the directory a recording
 // program writes its profiles into (`target/pgo` in a project,
 // `NAME.pgo` beside a single file), or the merged profile to optimize
-// with (a recording or a raw profile merged into the build directory).
-fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?), String> {
-    if request.pgo == "" {
-        return Ok((null, null))
+// with (a recording or a raw profile merged into the build directory), or
+// the recordings of `dovy profile cpu`, mapped once there is a program.
+fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?, List<String>), String> {
+    if request.pgo.isEmpty {
+        return Ok((null, null, []))
     }
     if not request.release {
         return Err("`--pgo` is for release builds: add `--release`")
     }
-    if request.pgo == "record" {
+    let recordings = recordingsOf(request.pgo)?
+    if not recordings.isEmpty and isWasm(unit.target) {
+        return Err("`--pgo` with a recording is not supported for ${targetName(unit.target)}")
+    }
+    let pgo = request.pgo[0]
+    if pgo == "record" {
         let dir = absolutePath(if unit.root != "" then fs.join(unit.root, "target/pgo") else fs.join(parentOf(request.path), "${unit.name}.pgo"))
         match fs.createDir(dir, parents = true) {
             Ok(_)  -> {}
             Err(e) -> return Err("cannot create $dir: ${e.message}")
         }
-        return Ok((dir, null))
+        return Ok((dir, null, []))
     }
-    if request.pgo == "auto" {
+    if pgo == "auto" {
         return Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; until then, build with `--pgo record`, run the program on typical work, and build with the recording")
     }
     let out = if unit.outDir != "" then unit.outDir else "."
@@ -2224,8 +2243,11 @@ fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?)
         Ok(_)  -> {}
         Err(e) -> return Err("cannot create $out: ${e.message}")
     }
-    let merged = mergeProfiles(absolutePath(request.pgo), absolutePath(fs.join(out, "${unit.name}.profdata")))?
-    return Ok((null, merged))
+    if not recordings.isEmpty {
+        return Ok((null, null, recordings))
+    }
+    let merged = mergeProfiles(absolutePath(pgo), absolutePath(fs.join(out, "${unit.name}.profdata")))?
+    return Ok((null, merged, []))
 }
 
 // The profile to optimize with, from what `--pgo` names: a merged

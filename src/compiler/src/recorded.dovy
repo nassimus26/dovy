@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `--pgo prod.dovyrec`: a release build that follows recordings of `dovy
+// profile cpu` (chapters 20.9 and 27.3), as
+// src/compiler-rs/dovy_cli/src/pgo.rs reads them.
+
+import codegen.{mapped, Mapped, CpuRecording}
+import fs
+import mir.Program
+
+// Under this share of matched samples, in percent, the build warns.
+const FEW: Int = 50
+
+// The recordings that the values of `--pgo` name, files or directories of
+// `.dovyrec` files; none when the option names something else, of which
+// there can be only one.
+internal fun recordingsOf(values: List<String>): Result<List<String>, String> {
+    var files: List<String> = []
+    var others = false
+    for value in values {
+        let path = absolutePath(value)
+        if fs.isDirectory(path) {
+            var found: List<String> = []
+            var raw = false
+            for name in fs.list(path).ok() ?? [] {
+                if name.endsWith(".dovyrec") {
+                    found.add(fs.join(path, name))
+                }
+                raw = raw or name.endsWith(".profraw")
+            }
+            found.sort()
+            // What `--pgo record` left is exact where samples are not.
+            if not raw and not found.isEmpty {
+                files.addAll(found)
+                continue
+            }
+        } else if isRecording(path) {
+            files.add(path)
+            continue
+        }
+        others = true
+    }
+    if values.count > 1 and others {
+        return Err(
+            "`--pgo` is given more than once: only recordings of `dovy profile cpu` (`.dovyrec`) are merged so",
+        )
+    }
+    return Ok(if others then [] else files)
+}
+
+// Whether the file `path` is a recording, by its name or how it starts.
+fun isRecording(path: String): Bool {
+    if path.endsWith(".dovyrec") {
+        return true
+    }
+    // A merged profile is not text.
+    if path.endsWith(".profdata") or path.endsWith(".profraw") {
+        return false
+    }
+    let text = fs.readText(path).ok() ?? ""
+    return text.startsWith("dovyrec ") or text.startsWith("flight ")
+}
+
+// The profile of `program` that `files` give together, having said how much
+// of them it still is.
+internal fun sampledProfile(program: Program, files: List<String>): Result<Mapped, String> {
+    let all = CpuRecording()
+    for file in files {
+        let bytes = match fs.readBytes(file) {
+            Ok(b)  -> b
+            Err(e) -> return Err("cannot read $file: ${e.message}")
+        }
+        let wrong = all.add(textOfBytes(bytes), file)
+        if wrong != null {
+            return Err(wrong)
+        }
+    }
+    let found = mapped(program, all)
+    let from = if files.count == 1 then "1 recording" else "${files.count} recordings"
+    if found.matched == 0 {
+        return Err("none of the ${found.samples} samples of $from are of functions and lines of this program: is it a recording of another one?")
+    }
+    let share = found.matched * 100 / found.samples
+    printError("pgo: $share% of the samples matched (${found.matched} of ${found.samples}, $from)")
+    if share < FEW {
+        printError("warning: the sources have changed much since the recording, or it is of another program; the rest is optimized without a profile: record it again with `dovy profile cpu`")
+    }
+    return Ok(found)
+}

@@ -1,0 +1,778 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Optimizing with a recording of the CPU profiler (chapters 20.9 and
+// 27.3): `--pgo prod.dovyrec`, as
+// src/compiler-rs/dovy_codegen_llvm/src/sampled.rs does it, byte for byte. The
+// stacks of the recording become LLVM's text sample profile, which says of
+// each function how often each of its lines was seen, by the line's
+// distance from the function's first.
+//
+// A recording names functions as the source does, with absolute lines, and
+// the source may have changed since: a function is found by its name and
+// file, and its lines by the one distance at which most of them are lines
+// of it again (`findShifts`).
+//
+// A line is not a place of the code: a `for` is run once before its loop
+// and at every turn, and a failed check is on the line of what it checks.
+// The IR of a build that follows a recording therefore marks code with
+// DWARF discriminators (`CodeShape`): what is seen on a line counts for its
+// innermost loop, nothing for its failures, and by the function that ran
+// for a call through a method table.
+
+import mir.{Block, Callee, Function, Operand, Place, Program, Stmt, Terminator, VTABLE_HEADER_WORDS, textOf}
+
+// The code that runs when something failed, and a call no function seen was
+// reached by: never.
+internal const NEVER: Int = 1
+// The code of a line outside the line's innermost loop: not known.
+internal const ELSEWHERE: Int = 2
+// The direct call of the first function a call through a method table can
+// reach; the others follow.
+const TARGETS: Int = 3
+// The discriminators that LLVM writes in one piece end here.
+const LAST: Int = 31
+
+// The functions a call through the method table of the trait type `key` at
+// `slot` can reach, when they are few and take what it gives: those the
+// release build compares the address with (`FnGen.devirtualize`).
+internal fun tableTargets(p: Program, key: Int, slot: Place, dest: Place?, args: List<Operand>): List<Int>? {
+    let index = slot.offset / p.ptrBytes - VTABLE_HEADER_WORDS
+    if index < 0 {
+        return null
+    }
+    var targets: List<Int> = []
+    for vt in p.vtables {
+        if vt.dynKey == key {
+            if index >= vt.funcs.count {
+                return null
+            }
+            let f = vt.funcs[index]
+            if not targets.contains(f) {
+                targets.add(f)
+            }
+        }
+    }
+    if targets.isEmpty or targets.count > 4 {
+        return null
+    }
+    // The arguments must fit each function as they fit the call.
+    for f in targets {
+        let callee = p.functions[f]
+        if callee.params.count != args.count or not sameRet(callee.ret, if dest != null then dest.ty else null) {
+            return null
+        }
+    }
+    return targets
+}
+
+// What of a function its lines do not say.
+internal class CodeShape(program: Program, func: Function) {
+    // In how many loops each block is.
+    var depth: List<Int> = depths(func.blocks)
+    // Each line with code, and in how many loops its innermost code is.
+    internal var lines: Map<Int, Int> = [:]
+    // By line, the functions its calls through method tables can reach.
+    internal var targets: Map<Int, List<Int>> = [:]
+    // Each line with a function it calls, and the lines that call what an
+    // address says.
+    internal var calls: Set<(Int, Int)> = Set()
+    internal var indirect: Set<Int> = Set()
+    // The blocks only a failure leads to, and the lines with no other code.
+    var failed: List<Bool> = []
+    var handling: Set<Int> = Set()
+
+    internal fun read() {
+        for _ in func.blocks {
+            failed.add(true)
+        }
+        var left: List<Int> = if func.blocks.isEmpty then [] else [0]
+        while not left.isEmpty {
+            let b = left[left.count - 1]
+            left.removeLast()
+            if failed[b] {
+                failed[b] = false
+                left.addAll(goesOn(func.blocks[b]))
+            }
+        }
+        var tables: Map<Int, Int> = [:]
+        for x in func.vcalls {
+            tables[x.local] = x.number
+        }
+        lines[func.loc.line] = 0
+        var handled: Map<Int, Int> = [:]
+        for b in 0..<func.blocks.count {
+            let block = func.blocks[b]
+            var here: List<Int> = []
+            for s in block.stmts {
+                here.add(s.loc.line)
+                match s.kind {
+                    Stmt.Call(dest, callee, args) -> match callee {
+                        Callee.Func(f)        -> {
+                            _ = calls.add((s.loc.line, f))
+                        }
+                        Callee.Indirect(slot) -> {
+                            _ = indirect.add(s.loc.line)
+                            var all = targets.get(s.loc.line) ?? []
+                            let key = if slot.deref then tables.get(slot.local) else null
+                            if key != null {
+                                for f in tableTargets(program, key, slot, dest, args) ?? [] {
+                                    if not all.contains(f) {
+                                        all.add(f)
+                                    }
+                                }
+                            }
+                            targets[s.loc.line] = all
+                        }
+                        else                  -> {}
+                    }
+                    else                          -> {}
+                }
+            }
+            here.add(block.termLoc.line)
+            for line in here {
+                if line == 0 {
+                    continue
+                }
+                if failed[b] {
+                    handled[line] = larger(handled.get(line) ?? 0, depth[b])
+                } else {
+                    lines[line] = larger(lines.get(line) ?? 0, depth[b])
+                }
+            }
+        }
+        for (line, d) in handled {
+            if not lines.containsKey(line) {
+                _ = handling.add(line)
+                lines[line] = d
+            }
+        }
+    }
+
+    // The discriminator of the code of `line` in block `b`.
+    internal fun place(line: Int, b: Int): Int {
+        if b < failed.count and failed[b] and not handling.contains(line) {
+            return NEVER
+        }
+        let here = if b < depth.count then depth[b] else 0
+        return if here < (lines.get(line) ?? 0) then ELSEWHERE else 0
+    }
+
+    // The discriminator of the direct call of `f` on `line`.
+    internal fun target(line: Int, f: Int): Int {
+        let all = targets.get(line) ?? []
+        for i in 0..<all.count {
+            if all[i] == f and TARGETS + i <= LAST {
+                return TARGETS + i
+            }
+        }
+        return ELSEWHERE
+    }
+}
+
+internal fun shapeOf(program: Program, func: Function): CodeShape {
+    let shape = CodeShape(program, func)
+    shape.read()
+    return shape
+}
+
+fun larger(a: Int, b: Int): Int = if a > b then a else b
+
+// Where a block goes next when nothing fails.
+fun goesOn(block: Block): List<Int> = match block.term {
+    Terminator.Goto(b)            -> [b]
+    Terminator.Branch(_, yes, no) -> [yes, no]
+    else                          -> []
+}
+
+// Where a block goes next, its failures' handlers included.
+fun nexts(block: Block): List<Int> {
+    var out = goesOn(block)
+    for s in block.stmts {
+        let to = s.unwind
+        if to != null {
+            out.add(to)
+        }
+    }
+    let to = block.unwind
+    if to != null {
+        out.add(to)
+    }
+    return out
+}
+
+// In how many loops each block is: an edge back to a block on the way to it
+// makes a loop, of the blocks from which the edge is reached without
+// passing that one.
+fun depths(blocks: List<Block>): List<Int> {
+    var next: List<List<Int>> = []
+    var before: List<List<Int>> = []
+    // 0 not seen, 1 on the way, 2 done.
+    var state: List<Int> = []
+    var back: List<List<Int>> = []
+    var depth: List<Int> = []
+    for b in blocks {
+        next.add(nexts(b))
+        before.add([])
+        state.add(0)
+        back.add([])
+        depth.add(0)
+    }
+    var way: List<(Int, Int)> = []
+    if not blocks.isEmpty {
+        state[0] = 1
+        way.add((0, 0))
+    }
+    while not way.isEmpty {
+        let (b, i) = way[way.count - 1]
+        way.removeLast()
+        if i >= next[b].count {
+            state[b] = 2
+            continue
+        }
+        way.add((b, i + 1))
+        let to = next[b][i]
+        before[to].add(b)
+        if state[to] == 1 {
+            back[to].add(b)
+        } else if state[to] == 0 {
+            state[to] = 1
+            way.add((to, 0))
+        }
+    }
+    for head in 0..<blocks.count {
+        if back[head].isEmpty {
+            continue
+        }
+        var inside: Set<Int> = [head]
+        var left = back[head]
+        while not left.isEmpty {
+            let b = left[left.count - 1]
+            left.removeLast()
+            if inside.add(b) {
+                left.addAll(before[b])
+            }
+        }
+        for b in inside {
+            depth[b] += 1
+        }
+    }
+    return depth
+}
+
+// A frame of Dovy code: its function, file and line (0 when not known).
+value Frame(internal name: String, internal file: String, internal line: Int)
+
+class Stack(internal count: Int, internal frames: List<Frame>)
+
+// The processor's samples of recordings.
+pub class CpuRecording {
+    // How often each stack was seen, innermost frame first. Frames of C and
+    // of the runtime are left out: their time is that of the line that
+    // called them.
+    internal var stacks: List<Stack> = []
+    internal var samples: Int = 0
+
+    // Add the samples of `text`, the content of the `.dovyrec` file `path`;
+    // null, or why it cannot.
+    pub fun add(text: String, path: String): String? {
+        let lines = text.lines()
+        let words = (if lines.isEmpty then "" else lines[0]).split(" ")
+        let other = match words[0] {
+            "waits"  -> "waits"
+            "memory" -> "allocations"
+            "heap"   -> "the heap"
+            else     -> ""
+        }
+        if other != "" {
+            return "$path is a recording of $other, which does not say where the processor's time goes; record that with `dovy profile cpu`"
+        }
+        let before = samples
+        if words[0] == "flight" {
+            for line in lines.drop(1) {
+                let parts = splitOnce(line, "\t")
+                if parts != null and parts.0.startsWith("cpu ") {
+                    stack(1, parts.1)
+                }
+            }
+        } else {
+            if words[0] != "dovyrec" or words.count < 3 {
+                return "$path is not a recording of `dovy profile`"
+            }
+            let second = if lines.count > 1 then lines[1] else ""
+            if words[1] != "1" or not second.startsWith("cpu ") {
+                return "$path is not a recording this version reads"
+            }
+            for line in lines.drop(2) {
+                let parts = splitOnce(line, "\t")
+                if parts != null {
+                    stack(digitsOf(parts.0) ?? 0, parts.1)
+                }
+            }
+        }
+        if samples == before {
+            return "$path holds no samples of Dovy code that ran; record for longer"
+        }
+        return null
+    }
+
+    internal fun stack(count: Int, text: String) {
+        // `(sleeping)`: the fiber waited, and took no processor time.
+        if text.startsWith("(") and not text.startsWith("(native code)") {
+            return
+        }
+        var frames: List<Frame> = []
+        for part in text.split("\t") {
+            let f = frameOf(part)
+            if f != null {
+                frames.add(f)
+            }
+        }
+        if count > 0 and not frames.isEmpty {
+            stacks.add(Stack(count, frames))
+            samples += count
+        }
+    }
+}
+
+// The number `text` writes with digits alone, or null.
+fun digitsOf(text: String): Int? {
+    if text == "" {
+        return null
+    }
+    for i in 0..<text.byteCount {
+        let c = text.__byte(i)
+        if c < 48 or c > 57 {
+            return null
+        }
+    }
+    return text.toInt(10)
+}
+
+// Where the last byte `b` of `text` is, or -1.
+fun lastByte(text: String, b: Int): Int {
+    var i = text.byteCount - 1
+    while i >= 0 and text.__byte(i) != b {
+        i -= 1
+    }
+    return i
+}
+
+// `NAME FILE:LINE`; null for a function that is not Dovy's.
+fun frameOf(text: String): Frame? {
+    // The name holds spaces; one file does too, `<test runner>`.
+    var cut = lastByte(text, 32)
+    if cut >= 0 and tail(text, cut + 1).startsWith("runner>:") {
+        cut = lastByte(text.__slice(0, cut), 32)
+    }
+    if cut < 0 {
+        return null
+    }
+    let place = tail(text, cut + 1)
+    let colon = lastByte(place, 58)
+    if colon < 0 {
+        return null
+    }
+    let digits = tail(place, colon + 1)
+    let line = (if digits == "" then 0 else digitsOf(digits)) ?? return null
+    return Frame(unnumbered(text.__slice(0, cut)), place.__slice(0, colon).replace("\\", "/"), line)
+}
+
+// The name of a function without the lines of its lambdas:
+// `main.<lambda:34>` is at another line once the source has changed.
+fun unnumbered(name: String): String {
+    let mark = "<lambda:"
+    var out = ""
+    var from = 0
+    while true {
+        let found = name.__find(mark, from)
+        if found < 0 {
+            return out + tail(name, from)
+        }
+        var end = found + mark.byteCount
+        out += name.__slice(from, end)
+        while end < name.byteCount and name.__byte(end) >= 48 and name.__byte(end) <= 57 {
+            end += 1
+        }
+        from = end
+    }
+    return out
+}
+
+// A recording as a profile of a program.
+pub class Mapped {
+    // LLVM's text sample profile.
+    pub var text: String = ""
+    // How many samples were of a line the program still has, of how many.
+    pub var matched: Int = 0
+    pub var samples: Int = 0
+    // The lines, as `SYMBOL LINE` with their function's symbol, that were
+    // running or calling in one sample of a hundred or more.
+    pub var hot: Set<String> = Set()
+}
+
+// A function of the recording, and what it is in the program.
+class Recorded(internal file: String, internal functions: List<Int>) {
+    // `functions` are those of its name: the overloads, and the forms a
+    // function is compiled in. How often each of its lines was seen,
+    // running or calling:
+    internal var seen: Map<Int, Int> = [:]
+    // How often a line was seen calling a function of the recording.
+    internal var called: Map<(Int, Int), Int> = [:]
+    // What is added to a line of the recording to find it again.
+    internal var shift: Int = 0
+}
+
+// What was seen of a line: itself, and what it called.
+class Seen {
+    internal var own: Int = 0
+    internal var calls: List<Int> = []
+}
+
+// A function where it was called from: the samples of its lines, and of
+// what each called.
+class Node(internal recorded: Int) {
+    internal var lines: Map<Int, Seen> = [:]
+
+    internal fun at(line: Int): Seen {
+        let known = lines.get(line)
+        if known != null {
+            return known
+        }
+        let new = Seen()
+        lines[line] = new
+        return new
+    }
+}
+
+// What a function did on a line: how often it came there, and how often it
+// called each function.
+class Did {
+    internal var count: Int = 0
+    internal var calls: Map<Int, Int> = [:]
+}
+
+// What a function did: how often it was entered, and its lines.
+class Ran {
+    internal var head: Int = 0
+    internal var lines: Map<Int, Did> = [:]
+}
+
+// The profile `recording` is of `program`.
+pub fun mapped(program: Program, recording: CpuRecording): Mapped {
+    var shapes: List<CodeShape> = []
+    var byName: Map<String, List<Int>> = [:]
+    for i in 0..<program.functions.count {
+        let f = program.functions[i]
+        shapes.add(shapeOf(program, f))
+        let name = unnumbered(textOf(f.name))
+        var same = byName.get(name) ?? []
+        same.add(i)
+        byName[name] = same
+    }
+    // The functions of the recording, and the stacks with their numbers.
+    var numbers: Map<(String, String), Int> = [:]
+    var recorded: List<Recorded> = []
+    var stacks: List<List<(Int, Int)>> = []
+    for s in recording.stacks {
+        var stack: List<(Int, Int)> = []
+        for f in s.frames {
+            var n = numbers.get((f.name, f.file)) ?? -1
+            if n < 0 {
+                n = recorded.count
+                numbers[(f.name, f.file)] = n
+                recorded.add(Recorded(f.file, named(program, byName.get(f.name) ?? [], f.file)))
+            }
+            if f.line != 0 {
+                let r = recorded[n]
+                r.seen[f.line] = (r.seen.get(f.line) ?? 0) + s.count
+                if not stack.isEmpty {
+                    let key = (f.line, stack[stack.count - 1].0)
+                    r.called[key] = (r.called.get(key) ?? 0) + s.count
+                }
+            }
+            stack.add((n, f.line))
+        }
+        stacks.add(stack)
+    }
+    findShifts(recorded, shapes)
+
+    // The calls as a tree, each function under the line that called it.
+    let out = Mapped()
+    var nodes: List<Node> = [Node(0)]
+    var under: Map<(Int, Int, Int), Int> = [:]
+    var through: Map<(Int, Int), Int> = [:]
+    for k in 0..<stacks.count {
+        let count = recording.stacks[k].count
+        let stack = stacks[k]
+        out.samples += count
+        var at = 0
+        var line = 0
+        var once: Set<(Int, Int)> = Set()
+        var i = stack.count - 1
+        while i >= 0 {
+            let (n, place) = stack[i]
+            let r = recorded[n]
+            var node = under.get((at, line, n)) ?? -1
+            if node < 0 {
+                node = nodes.count
+                nodes.add(Node(n))
+                nodes[at].at(line).calls.add(node)
+                under[(at, line, n)] = node
+            }
+            at = node
+            line = place + r.shift
+            if place == 0 or line < 0 or not hasLine(r, shapes, line) {
+                line = 0
+            }
+            if line != 0 and once.add((n, line)) {
+                through[(n, line)] = (through.get((n, line)) ?? 0) + count
+            }
+            if i == 0 {
+                nodes[at].at(line).own += count
+                if line != 0 or (place == 0 and not r.functions.isEmpty) {
+                    out.matched += count
+                }
+            }
+            i -= 1
+        }
+    }
+
+    // How often each function was entered from where it was called, by what
+    // was seen of the lines it runs once: at least once. Called functions
+    // follow their callers.
+    var entered: List<Int> = []
+    for _ in nodes {
+        entered.add(1)
+    }
+    var i = nodes.count - 1
+    while i > 0 {
+        let r = recorded[nodes[i].recorded]
+        for (line, seen) in nodes[i].lines {
+            if line != 0 and r.functions.any({ shapes[it].lines.get(line) == 0 }) {
+                entered[i] = larger(entered[i], times(seen, entered))
+            }
+        }
+        i -= 1
+    }
+
+    // What each function of the program did, whoever called it.
+    let pointed = pointedAt(program)
+    var did: Map<Int, Ran> = [:]
+    for n in 1..<nodes.count {
+        for f in recorded[nodes[n].recorded].functions {
+            let to = did.get(f) ?? Ran()
+            did[f] = to
+            to.head += entered[n]
+            for (line, seen) in nodes[n].lines {
+                if not shapes[f].lines.containsKey(line) {
+                    continue
+                }
+                let l = to.lines.get(line) ?? Did()
+                to.lines[line] = l
+                l.count += times(seen, entered)
+                for c in seen.calls {
+                    for g in recorded[nodes[c].recorded].functions {
+                        l.calls[g] = (l.calls.get(g) ?? 0) + entered[c]
+                    }
+                }
+            }
+        }
+    }
+    var text = StringBuilder()
+    for f in 0..<program.functions.count {
+        let ran = did.get(f)
+        if ran != null {
+            writeFunction(text, program, f, shapes[f], ran, pointed)
+        }
+    }
+    out.text = text.build()
+    for (place, count) in through {
+        if count * 100 >= out.samples {
+            for f in recorded[place.0].functions {
+                if shapes[f].lines.containsKey(place.1) {
+                    _ = out.hot.add("${textOf(program.functions[f].symbol)} ${place.1}")
+                }
+            }
+        }
+    }
+    return out
+}
+
+// The profile of the function `f`.
+fun writeFunction(text: StringBuilder, program: Program, f: Int, shape: CodeShape, ran: Ran, pointed: Set<Int>) {
+    let func = program.functions[f]
+    var all = 0
+    for (_, l) in ran.lines {
+        all += l.count
+    }
+    // An instance none of whose lines were seen says nothing.
+    if all == 0 {
+        return
+    }
+    text.append("${textOf(func.symbol)}:$all:${ran.head}\n")
+    // By 64 times the line's distance, and the discriminator.
+    var rows: Map<Int, String> = [:]
+    for line in keysOf(shape.lines) {
+        let at = ((line - func.loc.line) & 65535) * 64
+        rows[at + NEVER] = "0"
+        let l = ran.lines.get(line)
+        if l == null {
+            continue
+        }
+        var row = "${l.count}"
+        for g in keysOf(l.calls) {
+            if pointed.contains(g) {
+                row += " ${textOf(program.functions[g].symbol)}:${l.calls.get(g) ?? 0}"
+            }
+        }
+        rows[at] = row
+        let targets = shape.targets.get(line) ?? []
+        if targets.any({ (l.calls.get(it) ?? 0) > 0 }) {
+            for t in targets {
+                let d = shape.target(line, t)
+                if d != ELSEWHERE {
+                    rows[at + d] = "${l.calls.get(t) ?? 0}"
+                }
+            }
+        }
+    }
+    var keys: List<Int> = []
+    for (k, _) in rows {
+        keys.add(k)
+    }
+    keys.sort()
+    for k in keys {
+        let d = k % 64
+        text.append(" ${k / 64}${if d == 0 then "" else ".$d"}: ${rows.get(k) ?? ""}\n")
+    }
+}
+
+// The keys of `map`, the smallest first.
+fun keysOf(map: Map<Int, Int>): List<Int> {
+    var out: List<Int> = []
+    for (k, _) in map {
+        out.add(k)
+    }
+    out.sort()
+    return out
+}
+
+fun hasLine(r: Recorded, shapes: List<CodeShape>, line: Int): Bool = r.functions.any({ shapes[it].lines.containsKey(line) })
+
+// How often a line ran: as often as it was seen, and as what it called was
+// entered.
+fun times(seen: Seen, entered: List<Int>): Int {
+    var all = 0
+    for c in seen.calls {
+        all += entered[c]
+    }
+    return larger(seen.own, all)
+}
+
+// Of the functions of one name, those of the file `file`: of a file of the
+// same name elsewhere if there is none, and of the only file that has one
+// otherwise.
+fun named(program: Program, functions: List<Int>, file: String): List<Int> {
+    let of = { f: Int ->
+        let at = program.functions[f].loc.file
+        if at < program.files.count then textOf(program.files[at].display).replace("\\", "/") else ""
+    }
+    let last = { path: String -> tail(path, lastByte(path, 47) + 1) }
+    let same = functions.filter { of(it) == file }
+    if not same.isEmpty {
+        return same
+    }
+    let moved = functions.filter { last(of(it)) == last(file) }
+    let found = if moved.isEmpty then functions else moved
+    for f in found {
+        if of(f) != of(found[0]) {
+            return []
+        }
+    }
+    return found
+}
+
+// Find how far each function's lines moved: the distance at which most of
+// what was seen of it is on lines of it, and its calls on lines that call
+// the same. When several do equally, the one that most of what was seen of
+// its file agrees with, then the shortest.
+fun findShifts(recorded: List<Recorded>, shapes: List<CodeShape>) {
+    var best: List<List<Int>> = []
+    var votes: Map<(String, Int), Int> = [:]
+    for r in recorded {
+        var lines: Set<Int> = Set()
+        for f in r.functions {
+            for (line, _) in shapes[f].lines {
+                if line != 0 {
+                    _ = lines.add(line)
+                }
+            }
+        }
+        var fits: Map<Int, Int> = [:]
+        for (line, count) in r.seen {
+            for l in lines {
+                fits[l - line] = (fits.get(l - line) ?? 0) + count
+            }
+        }
+        for (place, count) in r.called {
+            let same = recorded[place.1].functions
+            for l in lines {
+                if r.functions.any({ f -> shapes[f].indirect.contains(l) or same.any({ shapes[f].calls.contains((l, it)) }) }) {
+                    fits[l - place.0] = (fits.get(l - place.0) ?? 0) + count
+                }
+            }
+        }
+        var most = 0
+        for (_, n) in fits {
+            most = larger(most, n)
+        }
+        var good: List<Int> = []
+        for (d, n) in fits {
+            if n == most {
+                good.add(d)
+                votes[(r.file, d)] = (votes.get((r.file, d)) ?? 0) + most
+            }
+        }
+        good.sort()
+        best.add(good)
+    }
+    for i in 0..<recorded.count {
+        let r = recorded[i]
+        var found = false
+        var votesOf = 0
+        for d in best[i] {
+            let n = votes.get((r.file, d)) ?? 0
+            let away = if d < 0 then -d else d
+            let now = if r.shift < 0 then -r.shift else r.shift
+            // Of two as far, the one further down: the later of the sorted.
+            if not found or n > votesOf or (n == votesOf and away <= now) {
+                found = true
+                votesOf = n
+                r.shift = d
+            }
+        }
+    }
+}
+
+// The functions something else than a direct call can reach: those of
+// method tables, and those the program makes values of.
+fun pointedAt(program: Program): Set<Int> {
+    var out: Set<Int> = Set()
+    for v in program.vtables {
+        for f in v.funcs {
+            _ = out.add(f)
+        }
+    }
+    for f in program.functions {
+        for b in f.blocks {
+            for s in b.stmts {
+                let made = valueMade(s.kind)
+                if made >= 0 {
+                    _ = out.add(made)
+                }
+            }
+        }
+    }
+    return out
+}

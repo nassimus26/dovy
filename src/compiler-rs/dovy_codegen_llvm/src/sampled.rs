@@ -522,8 +522,8 @@ fn named(program: &Program, functions: &[usize], file: &str) -> Vec<usize> {
 
 /// Find how far each function's lines moved: the distance at which most of
 /// what was seen of it is on lines of it, and its calls on lines that call
-/// the same. When several do equally, the one
-/// that most of what was seen of its file agrees with, then the shortest.
+/// the same. When several do equally, the one that most of what was seen of
+/// its file agrees with, then the shortest.
 fn shifts(recorded: &mut [Recorded], files: &[&str], shapes: &[Shape]) {
     let mut best: Vec<BTreeSet<i64>> = Vec::new();
     let mut votes: HashMap<(&str, i64), u64> = HashMap::new();

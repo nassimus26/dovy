@@ -39,7 +39,7 @@ internal class Residue(
     pub function: String,
     pub via: String?,
     pub chain: List<String>,
-    pub hotInProfile: Bool
+    pub hotInProfile: Bool,
 )
 
 // What a call costs in a loop, by its callee; null for calls that are
@@ -531,7 +531,7 @@ fun cyclic(blocks: List<IrBlock>, index: Map<String, Int>): List<Int?> {
 
 // Every check, count and allocation left in a loop of the optimized
 // module `ir`. `programFile` says whether a file is the program's own.
-internal fun findResidues(ir: String, programFile: (String) -> Bool): List<Residue> {
+internal fun findResidues(ir: String, programFile: (String) -> Bool, seen: Set<String>?): List<Residue> {
     let lines = ir.lines()
     let debug = readDebugNodes(lines)
     // Branch-weight nodes: `!N = !{!"branch_weights", i32 a, i32 b}`;
@@ -691,7 +691,7 @@ internal fun findResidues(ir: String, programFile: (String) -> Bool): List<Resid
                 let kind = cost.0
                 let nest = match kind {
                     Kind.Check -> on[i] ?? predOn[i]
-                    else -> on[i]
+                    else       -> on[i]
                 }
                 if nest == null {
                     continue
@@ -705,8 +705,14 @@ internal fun findResidues(ir: String, programFile: (String) -> Bool): List<Resid
                 var placeFile: String? = null
                 var placeLine = 0
                 var placeSymbol = ""
+                var ran = false
+                var first = true
                 for (scope, lineNo) in debug.frames(loc) {
                     let sub = debug.subs[scope]
+                    if first and seen != null and sub != null {
+                        ran = seen.contains("${sub.symbol} $lineNo")
+                    }
+                    first = false
                     if sub == null {
                         continue
                     }
@@ -727,7 +733,7 @@ internal fun findResidues(ir: String, programFile: (String) -> Bool): List<Resid
                     continue
                 }
                 let h = debug.hotCount
-                let hot = h != null and h > 0 and (nestWeight[nest] ?? 0) >= h
+                let hot = if seen != null then ran else h != null and h > 0 and (nestWeight[nest] ?? 0) >= h
                 out.add(Residue(kind, cost.1, pf, placeLine, placeSymbol, via, chain, hot))
             }
             i += 1

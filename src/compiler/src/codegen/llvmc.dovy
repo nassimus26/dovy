@@ -529,7 +529,7 @@ internal fun buildWithC(llvm: LlvmC, program: Program, triple: String, options: 
                 own.add(textOf(f.path))
             }
         }
-        for w in hotLoopWarnings(program, findResidues(text, { f: String -> own.contains(f) })) {
+        for w in hotLoopWarnings(program, findResidues(text, { f: String -> own.contains(f) }, null)) {
             printError(w)
         }
     }

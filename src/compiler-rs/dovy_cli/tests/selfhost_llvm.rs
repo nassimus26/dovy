@@ -351,6 +351,118 @@ fn runtime_dir(dir: &Path) -> PathBuf {
     project.join(".dovy-build")
 }
 
+/// A program with what `--pgo` of a recording tells apart: a call through a
+/// method table, a function value, a loop on the line of its checks.
+const SAMPLED: &str = "trait Shape {
+    fun area(k: Int): Int
+}
+class A(let s: Int): Shape {
+    fun area(k: Int): Int = k * s % 7
+}
+class B(let s: Int): Shape {
+    fun area(k: Int): Int = k * s % 11
+}
+
+fun sum(shapes: List<any Shape>, n: Int): Int {
+    var t = 0
+    for i in 0..<n { t += shapes[i % shapes.count].area(i) }
+    return t
+}
+
+fun apply(n: Int, f: (Int) -> Int): Int {
+    var t = 0
+    for i in 0..<n {
+        t += f(i)
+    }
+    return t
+}
+
+fun main() {
+    let shapes: List<any Shape> = [A(1), B(2)]
+    print(sum(shapes, 1000))
+    print(apply(100) { it % 5 })
+}
+";
+
+/// A recording of it, from when it had two lines less above `sum`, and some
+/// samples of a function that is gone.
+const SAMPLES: &str = "dovyrec 1 99 cpu release/llvm/0.6.0
+cpu 1000000 100 0
+60\tB.area sampled.dovy:8\tsum sampled.dovy:11\tmain sampled.dovy:25
+15\tmemcpy\tsum sampled.dovy:11\tmain sampled.dovy:25
+5\tmain.<lambda:26> sampled.dovy:26\tapply sampled.dovy:18\tmain sampled.dovy:26
+10\t(sleeping)\tmain sampled.dovy:25
+20\tgone sampled.dovy:40\tmain sampled.dovy:25
+";
+
+/// `--pgo prod.dovyrec`: the sample profile made of a recording and the IR
+/// of the build that follows it are the same, byte for byte, and so is what
+/// both compilers say of it; the program runs as it did.
+#[test]
+fn the_dovy_compiler_follows_a_recording_as_the_rust_compiler_does() {
+    let kept = tempfile::tempdir().unwrap();
+    let dir = kept.path();
+    let exe = dovyc(dir);
+    std::fs::write(dir.join("sampled.dovy"), SAMPLED).unwrap();
+    std::fs::write(dir.join("prod.dovyrec"), SAMPLES).unwrap();
+    std::fs::write(dir.join("waits.dovyrec"), "waits 1 99\n").unwrap();
+    let text = |b: &[u8]| String::from_utf8_lossy(b).replace("\r\n", "\n");
+    let run = |command: &mut Command, args: &[&str]| {
+        let out = command.args(args).current_dir(dir).env("NO_COLOR", "1").output().expect("runs");
+        (out.status.success(), text(&out.stdout), text(&out.stderr))
+    };
+    let dovy = || Command::new(env!("CARGO_BIN_EXE_dovy"));
+    let (ok, mir, err) = run(&mut dovy(), &["mir-text", "sampled.dovy"]);
+    assert!(ok, "{err}");
+    std::fs::write(dir.join("sampled.mir"), mir).unwrap();
+    let (ok, want, said) = run(&mut dovy(), &["llvm-ir", "sampled.dovy", "--pgo", "prod.dovyrec"]);
+    assert!(ok, "{said}");
+    assert!(said.contains("pgo: 80% of the samples matched (80 of 100, 1 recording)"), "{said}");
+    let (first, want) = want.split_once('\n').unwrap();
+    let triple = want.lines().find_map(|l| l.strip_prefix("target triple = \"")?.strip_suffix('"')).unwrap();
+    let mut args = vec!["llvm-ir", "sampled.mir", triple];
+    args.extend(first.strip_prefix("; dot ").unwrap().split(' '));
+    args.push("--pgo=prod.dovyrec");
+    let (ok, got, err) = run(&mut Command::new(&exe), &args);
+    assert!(ok, "{got}{err}");
+    assert_eq!(err, said);
+    let differs = want.lines().zip(got.lines()).find(|(a, b)| a != b);
+    assert!(want == got, "the profile or the IR differs: {differs:?}");
+    assert!(want.contains("use-sample-profile") && want.contains("discriminator: 2"), "the IR is not marked");
+
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("selfhost recording: no build, clang is missing");
+        return;
+    }
+    let runtime = runtime_dir(dir);
+    let (std, prelude) = (root().join("src/std"), root().join("src/compiler-rs/dovy_hir/src"));
+    let output = format!("followed{}", std::env::consts::EXE_SUFFIX);
+    let build = |recording: &[&str]| {
+        let mut command = Command::new(&exe);
+        command.args(["build", "--release", "sampled.dovy", "-o", &output]);
+        command.arg("--std").arg(&std).arg("--prelude").arg(&prelude).arg("--runtime").arg(&runtime);
+        let mine = run(&mut command, recording);
+        let theirs = run(dovy().args(["build", "--release", "sampled.dovy"]), recording);
+        // Each names its own program last.
+        let said = |err: &str| err.lines().filter(|l| !l.starts_with("Built ")).collect::<Vec<_>>().join("\n");
+        assert_eq!((mine.0, said(&mine.2)), (theirs.0, said(&theirs.2)));
+        mine
+    };
+    let (ok, _, err) = build(&["--pgo", "prod.dovyrec", "--pgo", "prod.dovyrec"]);
+    assert!(ok && err.contains("(160 of 200, 2 recordings)"), "{err}");
+    assert!(err.contains("the profile says this loop is hot"), "{err}");
+    let program = run(&mut Command::new(dir.join(&output)), &[]);
+    assert_eq!(
+        program,
+        run(&mut Command::new(dir.join("release").join(format!("sampled{}", std::env::consts::EXE_SUFFIX))), &[])
+    );
+    assert!(program.0);
+    let (ok, _, err) = build(&["--pgo", "waits.dovyrec"]);
+    assert!(!ok && err.contains("is a recording of waits"), "{err}");
+    let (ok, _, err) = build(&["--pgo", "prod.dovyrec", "--pgo", "record"]);
+    assert!(!ok && err.contains("`--pgo` is given more than once"), "{err}");
+}
+
 /// What a conformance program printed, its status and its error output
 /// against the files beside it, as tests/conformance.rs compares them.
 fn behaves_as_specified(program: &Path, out: &std::process::Output) -> Result<(), String> {
