@@ -123,6 +123,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("runtime", "runtime/runtime.dovy"),
     StdFile("perf", "perf/assertions.dovy"),
     StdFile("perf", "perf/perf.dovy"),
+    StdFile("perf", "perf/profile.dovy"),
     StdFile("net.dns", "net/dns.dovy"),
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),

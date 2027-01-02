@@ -138,6 +138,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("runtime", "runtime/runtime.dovy", include_str!("../../../std/runtime/runtime.dovy")),
     ("perf", "perf/assertions.dovy", include_str!("../../../std/perf/assertions.dovy")),
     ("perf", "perf/perf.dovy", include_str!("../../../std/perf/perf.dovy")),
+    ("perf", "perf/profile.dovy", include_str!("../../../std/perf/profile.dovy")),
     ("net.dns", "net/dns.dovy", include_str!("../../../std/net/dns.dovy")),
     ("net", "net/net.dovy", include_str!("../../../std/net/net.dovy")),
     ("objectstore", "objectstore/objectstore.dovy", include_str!("../../../std/objectstore/objectstore.dovy")),
@@ -589,12 +590,16 @@ pub fn add(unit: &mut Unit) {
     let all: BTreeSet<&str> = modules().into_iter().collect();
     let first = |path: &str| path.split('.').next().unwrap_or(path).to_string();
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: Vec<&str> = Vec::new();
+    let mut queue: Vec<&str> = if unit.perf { vec!["perf"] } else { Vec::new() };
     for f in 0..unit.files.len() {
         let hides = unit.file_scope.get(f).and_then(|s| hidden.get(*s));
         let text = unit.scan_text(f);
         if constrains(&text) {
             queue.push("validation");
+        }
+        // The runner of the tests records this one (19.14).
+        if text.contains("@Profile") {
+            queue.push("perf");
         }
         let choices = unit.file_scope.get(f).and_then(|s| unit.scopes.get(*s)).map_or(&[][..], |s| &s.native);
         let deps = unit.file_scope.get(f).and_then(|s| unit.scopes.get(*s)).map_or(&[][..], |s| &s.deps);

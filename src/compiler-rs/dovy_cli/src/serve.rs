@@ -65,3 +65,13 @@ pub fn monitor(command: &str, args: &[String]) -> Result<ExitCode, String> {
     let args: Vec<&str> = std::iter::once(command).chain(args.iter().map(String::as_str)).collect();
     start(command, "dovy-monitor", "tools/monitor", "DOVY_MONITOR", &args)
 }
+
+/// Draw the page of a recording, `dovy profile export`; whether
+/// `dovy-monitor` is there and did.
+pub fn page(recording: &std::path::Path, page: &std::path::Path) -> bool {
+    let name = if cfg!(windows) { "dovy-monitor.exe" } else { "dovy-monitor" };
+    let Some(program) = find(name, "DOVY_MONITOR") else { return false };
+    let mut command = Command::new(program);
+    command.args(["profile", "export"]).arg(recording).args(["--format", "html", "-o"]).arg(page);
+    command.output().is_ok_and(|o| o.status.success())
+}

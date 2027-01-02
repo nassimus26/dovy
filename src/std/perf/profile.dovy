@@ -1,0 +1,358 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A program that records itself (chapters 19.14 and 20.9): where a block
+// spends the processor's time, what it allocates and where, and what its
+// fibers wait for.
+//
+//     let rec = profile(cpu = true) { repeat(500) { parse(text) } }
+//     assert(rec.share("Lexer.next") > 50.0)
+//     rec.save("parsing.dovyrec").orFail("the recording")
+
+import fs
+
+// A function, and the samples taken while it ran itself, not what it called.
+pub value HotFunction(pub name: String, pub samples: Int, pub share: f64)
+
+// Where the program allocated: how many blocks and how many bytes.
+pub value AllocationSite(pub place: String, pub blocks: Int, pub bytes: Int)
+
+// Where a fiber waited, for what (`lock`, `channel`, `condition`, `task`,
+// `foreign`), how many times and how long in all.
+pub value WaitSite(pub place: String, pub kind: String, pub count: Int, pub time: Duration)
+
+// One stack of a recording, innermost frame first: its words, how many times
+// it was seen, and the bytes or the nanoseconds.
+value Seen(let words: List<String>, let count: Int, let amount: Int, let frames: List<String>)
+
+// What `profile` recorded. What was not asked for is empty.
+pub value Recording(
+    let cpu: String = "",
+    let memory: String = "",
+    let locks: String = "",
+) {
+    // How many times the profiler looked at what the processor ran.
+    pub get samples: Int {
+        let head = (cpu.split("\n").first ?? "").split(" ")
+        return if head.count > 2 { head[2].toInt() ?? 0 } else { 0 }
+    }
+
+    // The percentage of the samples in which a function was running or had
+    // called what ran: `parse`, or `Lexer` for all the methods of a type.
+    // 0 without samples.
+    pub fun share(name: String): f64 {
+        var all = 0
+        var with = 0
+        for s in seen(cpu) {
+            all += s.count
+            if s.frames.any({ f -> isOf(nameOf(f), name) }) {
+                with += s.count
+            }
+        }
+        return if all == 0 { 0.0 } else { 100.0 * f64(with) / f64(all) }
+    }
+
+    // The functions that took the most of the processor's time themselves.
+    pub fun hottest(n: Int = 10): List<HotFunction> {
+        var counts: Map<String, Int> = Map()
+        var all = 0
+        for s in seen(cpu) {
+            let name = nameOf(s.frames.first ?? "")
+            counts[name] = (counts.get(name) ?? 0) + s.count
+            all += s.count
+        }
+        var out: List<HotFunction> = []
+        for (name, n) in counts {
+            out.add(HotFunction(name, n, 100.0 * f64(n) / f64(all)))
+        }
+        return out.sortedBy({ h -> h.name }).sortedBy({ h -> -h.samples }).take(n)
+    }
+
+    // The places that allocated the most bytes.
+    pub fun allocations(n: Int = 10): List<AllocationSite> {
+        var blocks: Map<String, Int> = Map()
+        var bytes: Map<String, Int> = Map()
+        for s in seen(memory) {
+            if s.words[0] == "made" {
+                let at = placeOf(s.frames)
+                blocks[at] = (blocks.get(at) ?? 0) + s.count
+                bytes[at] = (bytes.get(at) ?? 0) + s.amount
+            }
+        }
+        var out: List<AllocationSite> = []
+        for (at, n) in blocks {
+            out.add(AllocationSite(at, n, bytes.get(at) ?? 0))
+        }
+        return out.sortedBy({ a -> a.place }).sortedBy({ a -> -a.bytes }).take(n)
+    }
+
+    // The places that waited the longest.
+    pub fun waits(n: Int = 10): List<WaitSite> {
+        var counts: Map<(String, String), Int> = Map()
+        var times: Map<(String, String), Int> = Map()
+        for s in seen(locks) {
+            // `holder` says who held the lock that others waited for, and
+            // `carrier` that a fiber was ready before a thread was free.
+            if s.words[0] != "holder" and s.words[0] != "carrier" {
+                let at = (placeOf(s.frames), s.words[0])
+                counts[at] = (counts.get(at) ?? 0) + s.count
+                times[at] = (times.get(at) ?? 0) + s.amount
+            }
+        }
+        var out: List<WaitSite> = []
+        for (at, n) in counts {
+            out.add(WaitSite(at.0, at.1, n, Duration(times.get(at) ?? 0)))
+        }
+        return out.sortedBy({ w -> w.place }).sortedBy({ w -> -w.time.nanos }).take(n)
+    }
+
+    // Writes the recording for `dovy profile view` and `export`. A file holds
+    // one kind: with several, the first of processor, memory and locks is at
+    // `path`, and the others beside it, `name-memory.dovyrec` and
+    // `name-locks.dovyrec`. Gives the files written.
+    pub fun save(path: String): Result<List<String>, fs.IoError> {
+        var written: List<String> = []
+        for (at, text) in files(path) {
+            fs.writeText(at, text)?
+            written.add(at)
+        }
+        return Ok(written)
+    }
+
+    // The files `save` writes, each with its text.
+    internal fun files(path: String): List<(String, String)> {
+        let name = if path.endsWith(".dovyrec") { path.dropLast(8) } else { path }
+        var out: List<(String, String)> = []
+        for (kind, text) in [("cpu", cpu), ("memory", memory), ("locks", locks)] {
+            if not text.isEmpty {
+                let at = if out.isEmpty { name } else { "$name-$kind" }
+                out.add(("$at.dovyrec", headed(kind, text)))
+            }
+        }
+        return out
+    }
+}
+
+const HZ: Int = 999
+
+// What the program's own diagnostics thread answers to `request`.
+fun ask(request: String): String = __fs(83, request, "")
+
+// A recording's text with the line its file starts with, which says how the
+// program was built (`headed` of tools/monitor/src/main.dovy).
+fun headed(kind: String, text: String): String {
+    var build: Map<String, String> = Map()
+    for line in __fs(80, "", "").split("\n") {
+        let words = line.split(" ")
+        if words.count == 2 and words[0].startsWith("build.") {
+            build[words[0]] = words[1]
+        }
+    }
+    let built = "${build.get("build.profile") ?? ""}/${build.get("build.backend") ?? ""}/${build.get("build.version") ?? ""}"
+    if kind == "cpu" {
+        return "dovyrec 1 $HZ cpu $built\n$text"
+    }
+    let end = text.__find("\n", 0)
+    return "${text.__slice(0, end)} $built${text.__slice(end, text.byteCount)}"
+}
+
+// The stacks of what the runtime gives: `WORDS...\tframe\tframe...` a line,
+// after the first.
+fun seen(text: String): List<Seen> {
+    var out: List<Seen> = []
+    for line in text.split("\n").drop(1) {
+        let parts = line.split("\t")
+        let words = parts[0].split(" ")
+        if parts.count < 2 {
+            continue
+        }
+        // `COUNT`, `made COUNT BYTES`, `live SIZE BYTES TYPE` or `KIND COUNT NANOS`.
+        let count = (if words.count == 1 { words[0] } else { words[1] }).toInt() ?? continue
+        let amount = if words.count > 2 { words[2].toInt() ?? 0 } else { 0 }
+        let frames = parts.drop(1)
+        // What recording itself does is not the block's.
+        let own = frames.find({ f -> not f.contains(" <prelude>") }) ?? ""
+        if not own.contains(" <std>/perf/") {
+            out.add(Seen(words, count, amount, frames))
+        }
+    }
+    return out
+}
+
+// A frame is a function and, for Dovy code, its place: `total src/a.dovy:3`.
+fun nameOf(frame: String): String {
+    let space = frame.lastIndexOf(" ")?.byte ?? -1
+    return if space > 0 and frame.drop(space).contains(":") { frame.__slice(0, space) } else { frame }
+}
+
+// Whether the function `full` is `name`, or a method of the type `name`.
+fun isOf(full: String, name: String): Bool = full == name or full.startsWith("$name.")
+
+// Where in the program a stack is: past the functions of the prelude, which
+// every program shares.
+fun placeOf(frames: List<String>): String {
+    for f in frames {
+        if nameOf(f) != f and not f.contains(" <prelude>") {
+            return "${nameOf(f)} (${f.drop(nameOf(f).byteCount + 1)})"
+        }
+    }
+    return if frames.isEmpty { "(outside Dovy code)" } else { nameOf(frames[0]) }
+}
+
+// What a recording has in `after` and had not in `before`, a reading of it
+// some time earlier.
+fun since(before: String, after: String): String {
+    let had = amountsOf(before)
+    let out = StringBuilder()
+    var first = true
+    for (key, amounts) in amountsOf(after) {
+        let old = had.get(key) ?? []
+        var left: List<Int> = []
+        for i in 0..<amounts.count {
+            left.add(max(amounts[i] - (if i < old.count { old[i] } else { 0 }), 0))
+        }
+        // `WORDS|WORDS\tframe...`, with the amounts where the bar is. The
+        // first line stays, whatever it counts.
+        if first or left.any({ n -> n > 0 }) {
+            out.append(key.replace("|", left.map({ n -> "$n" }).join(" ")).trim() + "\n")
+        }
+        first = false
+    }
+    return out.build()
+}
+
+// The amounts of each line of a recording, added up for the lines that have
+// the same words and the same stack.
+fun amountsOf(text: String): Map<String, List<Int>> {
+    var out: Map<String, List<Int>> = Map()
+    for line in text.split("\n") {
+        let cut = line.__find("\t", 0)
+        let words = (if cut < 0 { line } else { line.__slice(0, cut) }).split(" ")
+        // `COUNT`, `KIND COUNT AMOUNT` or `live SIZE BYTES TYPE`.
+        let from = if words[0] == "live" { 2 } else if words[0].toInt() == null { 1 } else { 0 }
+        let until = if words[0] == "live" { 3 } else { words.count }
+        if until <= from {
+            continue
+        }
+        let start = words.take(from).join(" ")
+        let end = words.drop(until).join(" ")
+        let stack = if cut < 0 { "" } else { line.drop(cut) }
+        // Names of functions have no bar.
+        let key = "$start |${if end == "" { "" } else { " $end" }}$stack"
+        let sums = out.get(key) ?? []
+        var more: List<Int> = []
+        for i in from..<until {
+            more.add((words[i].toInt() ?? 0) + (if i - from < sums.count { sums[i - from] } else { 0 }))
+        }
+        out[key] = more
+    }
+    return out
+}
+
+// The recordings of one `profile`, which end when its block does, by a
+// failure too. Nothing is kept of one that was refused.
+internal class Profiler(let cpu: Bool, let memory: Bool, let locks: Bool) : Closeable {
+    var on: List<String> = []
+    // What was recorded before, where a recording of the whole test goes on
+    // around this one: what it has then is taken off.
+    var around: Map<String, String> = Map()
+    // Why one could not start, or "".
+    internal var refused = ""
+    var result = Recording()
+
+    internal fun start() {
+        // The processor last: it then sees the block alone.
+        for (asked, topic, request) in [(memory, "memory", "memory start 1"), (locks, "waits", "waits start"), (cpu, "cpu", "cpu start $HZ")] {
+            if asked {
+                let said = ask(request)
+                if said.startsWith("!the program records this") {
+                    around[topic] = ask("$topic read")
+                    on.add(topic)
+                } else if said.startsWith("!") or said == "?" {
+                    refused = said.replace("!", "").trim()
+                } else {
+                    on.add(topic)
+                }
+            }
+        }
+    }
+
+    // Ends them and gives what they recorded.
+    internal fun recording(): Recording {
+        close()
+        return result
+    }
+
+    pub fun close() {
+        var texts: Map<String, String> = Map()
+        for topic in on.reversed() {
+            let before = around.get(topic)
+            if before != null {
+                texts[topic] = since(before, ask("$topic read"))
+            } else if topic == "cpu" {
+                _ = ask("cpu stop")
+                texts[topic] = ask("cpu read")
+            } else {
+                // Read before it stops: afterwards blocks are freed unseen.
+                texts[topic] = ask("$topic read")
+                _ = ask("$topic stop")
+            }
+        }
+        if not on.isEmpty {
+            on = []
+            result = Recording(texts.get("cpu") ?? "", texts.get("memory") ?? "", texts.get("waits") ?? "")
+        }
+    }
+}
+
+// Runs `body` and records where it spends the processor's time and, when
+// asked, every allocation and every wait. What the other fibers do meanwhile
+// is recorded too. Fails where the program cannot record itself: interpreted,
+// for WebAssembly, or while `dovy profile` records the same.
+pub fun profile<T>(cpu: Bool = true, memory: Bool = false, locks: Bool = false, body: () -> T): Recording {
+    use p = Profiler(cpu, memory, locks)
+    p.start()
+    if p.refused != "" {
+        fail("this program cannot be profiled: ${p.refused}")
+    }
+    body()
+    return p.recording()
+}
+
+// Runs a test of `dovy test --cpu-profile` or `@Profile`, and writes what was
+// recorded of it at `path`, also when it fails.
+pub fun __profiled<T>(path: String, cpu: Bool, memory: Bool, locks: Bool, body: () -> T): T {
+    use _ = Kept(path, cpu, memory, locks)
+    return body()
+}
+
+class Kept(let path: String, cpu: Bool, memory: Bool, locks: Bool) : Closeable {
+    let profiler = Profiler(cpu, memory, locks)
+
+    init {
+        profiler.start()
+        if profiler.refused != "" {
+            printError("no profile is recorded: ${profiler.refused}")
+        }
+    }
+
+    pub fun close() {
+        // Past the disk a test may have put in the place of the real one.
+        for (at, text) in profiler.recording().files(path) {
+            _ = __fs(1, at, text)
+            if __fsStatus() != 0 {
+                printError("cannot write $at")
+            }
+        }
+    }
+}
+
+// The places that allocated while `p` recorded, for the message of a check
+// that fails; nothing when it could not record.
+internal fun allocatedAt(p: Profiler): String {
+    let text = StringBuilder()
+    for a in p.recording().allocations(5) {
+        text.append("\n  ${a.place}: ${a.blocks} (${a.bytes} bytes)")
+    }
+    return text.build()
+}

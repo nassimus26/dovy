@@ -64,6 +64,11 @@ pub struct Unit {
     /// `[test] timeout` and `grace` of the manifest, in nanoseconds (19.12).
     pub test_timeout: i64,
     pub test_grace: i64,
+    /// `[bench] regress` and `forks` of the manifest (19.14).
+    pub bench_regress: String,
+    pub bench_forks: u32,
+    /// The runner of the tests imports `perf`: they are measured or profiled.
+    pub perf: bool,
     /// `[target.NAME]` of the microcontroller built for (23.8).
     pub board: dovy_pkg::manifest::Board,
     /// `[profile.release] size-budget`, in bytes.
@@ -129,6 +134,9 @@ pub struct DepOptions {
     pub update: Option<Vec<String>>,
     /// Include `[dev-dependencies]`, for `dovy test`.
     pub dev: bool,
+    /// Include the `perf` package, which the runner of `dovy bench` and of
+    /// `dovy test --cpu-profile` imports.
+    pub perf: bool,
 }
 
 /// The project root above `path`: the nearest directory with `dovy.toml`
@@ -396,7 +404,7 @@ fn workspace_graph(
                 .and_then(|m| {
                     let mut preferred = first.to_vec();
                     preferred.extend(pinned.iter().cloned());
-                    let how = DepOptions { update: None, dev: true, offline: opts.offline };
+                    let how = DepOptions { update: None, dev: true, offline: opts.offline, perf: false };
                     pinned_graph(project, &m, &preferred, &how, false)
                 });
             match theirs {
@@ -578,6 +586,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             compared: String::new(),
             test_timeout: dovy_pkg::manifest::TEST_TIMEOUT,
             test_grace: dovy_pkg::manifest::TEST_GRACE,
+            bench_regress: String::new(),
+            bench_forks: 0,
+            perf: deps.perf,
             board: Default::default(),
             size_budget: None,
             embed_sbom: false,
@@ -716,6 +727,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         compared: graph.packages[0].manifest.compared.clone(),
         test_timeout: graph.packages[0].manifest.test_timeout,
         test_grace: graph.packages[0].manifest.test_grace,
+        bench_regress: graph.packages[0].manifest.bench_regress.clone(),
+        bench_forks: graph.packages[0].manifest.bench_forks,
+        perf: deps.perf,
         board,
         size_budget: graph.packages[0].manifest.size_budget,
         embed_sbom: graph.packages[0].manifest.embed_sbom,

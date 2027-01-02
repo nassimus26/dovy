@@ -2227,7 +2227,7 @@ impl<'p> Machine<'p> {
                     self.new_str(arg(0)?, b"0")?;
                     return Ok(None);
                 }
-                if (40..1000).contains(&op) && op != 56 && op != RUNTIME_STATS {
+                if (40..1000).contains(&op) && op != 56 && op != RUNTIME_STATS && op != 83 {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();

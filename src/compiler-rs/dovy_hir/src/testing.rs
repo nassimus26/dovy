@@ -40,6 +40,8 @@ pub struct TestDecl {
     pub table: bool,
     /// A `bench` block (19.11), which only `dovy bench` runs.
     pub bench: bool,
+    /// `@Profile(cpu = true)`: what is recorded of it (19.14).
+    pub profile: Option<Profile>,
     /// The parameters of a `bench` block, each with its values (19.14).
     pub params: Vec<BenchParam>,
     /// The `K` of the block's function, and what the runner calls it with.
@@ -49,6 +51,14 @@ pub struct TestDecl {
     pub of: String,
     /// Annotations that are not understood, with why.
     pub problems: Vec<(TextRange, String)>,
+}
+
+/// What a test is recorded with: the processor's time, allocations, waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Profile {
+    pub cpu: bool,
+    pub memory: bool,
+    pub locks: bool,
 }
 
 /// `{ size: Int -> ... }` with `@Param("size", [100, 10_000])`.
@@ -141,6 +151,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         tags: Vec::new(),
         table: decl.children_with_tokens().any(|e| e.kind() == FOR_KW),
         bench: decl.kind() == BENCH_DECL,
+        profile: None,
         params: Vec::new(),
         func: 0,
         args: String::new(),
@@ -174,6 +185,13 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
                 Some(n) if n > 0 => t.timeout_nanos = Some(n),
                 _ => t.problems.push((d.text_range(), "`@Timeout` takes a duration, such as `@Timeout(5s)`".into())),
             },
+            ("Profile", _) => match profile_of(&a) {
+                Some(p) => t.profile = Some(p),
+                None => t.problems.push((
+                    range,
+                    "`@Profile` says what to record: `@Profile(cpu = true, memory = true)`, or `locks = true`".into(),
+                )),
+            },
             ("Param", args) if t.bench => read_values(&mut t, &types, range, args),
             ("Param", _) => t.problems.push((
                 range,
@@ -187,7 +205,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             (other, _) => t.problems.push((
                 range,
                 format!(
-                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
+                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Profile`, `@Serial`, `@Softly`, `@Tag`, `@Timeout` and `@When`"
                 ),
             )),
         }
@@ -203,6 +221,31 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
         }
     }
     t
+}
+
+/// The arguments of `@Profile`; the processor's time without any.
+fn profile_of(a: &SyntaxNode) -> Option<Profile> {
+    let args: Vec<SyntaxNode> = a
+        .children()
+        .find(|n| n.kind() == ARG_LIST)
+        .map(|l| l.children().filter(|n| n.kind() == ARG).collect())
+        .unwrap_or_default();
+    let mut p = Profile { cpu: args.is_empty(), memory: false, locks: false };
+    for arg in &args {
+        let name = arg.children().find(|n| n.kind() == NAME)?.text().to_string();
+        let on = match arg.children().last()?.text().to_string().trim() {
+            "true" => true,
+            "false" => false,
+            _ => return None,
+        };
+        match name.trim() {
+            "cpu" => p.cpu = on,
+            "memory" => p.memory = on,
+            "locks" => p.locks = on,
+            _ => return None,
+        }
+    }
+    (p.cpu || p.memory || p.locks).then_some(p)
 }
 
 /// What a benchmark's parameter may be: its values are written out.
