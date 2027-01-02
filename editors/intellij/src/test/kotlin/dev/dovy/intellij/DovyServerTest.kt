@@ -42,6 +42,7 @@ class DovyServerTest : BasePlatformTestCase() {
     /** Opens a program on the disk, as the server reads it, and waits for the server. */
     private fun open(text: String): Boolean {
         val binary = dovy ?: return false
+        before = DovySettings.getInstance().dovyPath
         DovySettings.getInstance().dovyPath = binary.path
         val dir = FileUtil.createTempDirectory("dovy", "edited").canonicalFile
         VfsRootAccess.allowRootAccess(testRootDisposable, dir.path)
@@ -62,12 +63,14 @@ class DovyServerTest : BasePlatformTestCase() {
     }
 
     private var content: VirtualFile? = null
+    private var before: String? = null
 
     override fun tearDown() {
         try {
             content?.let { PsiTestUtil.removeContentEntry(module, it) }
             LspClientManager.getInstance(project).stopClients(DovyLspServerSupportProvider::class.java)
         } finally {
+            before?.let { DovySettings.getInstance().dovyPath = it }
             super.tearDown()
         }
     }
