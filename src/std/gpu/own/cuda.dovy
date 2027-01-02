@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What only CUDA has in a kernel (chapter 27.7): a block's threads run in
+// warps of 32, which read each other's values without shared memory.
+
+// Each is an instruction of the GPU, which the compiler writes in place of the
+// call (`dovy_codegen_gpu::own`); the body below is what a group of one thread
+// gives. They are called from a variant of a kernel for this backend, and a
+// call from anywhere else is a compile error (27.7).
+
+/// The place of this thread among those of its warp, from 0.
+@BackendOnly(on = "Cuda")
+pub fun lane(): Int = 0
+
+/// The threads of a warp: 32.
+@BackendOnly(on = "Cuda")
+pub fun laneCount(): Int = 1
+
+/// The warp of this thread in its block, from 0.
+@BackendOnly(on = "Cuda")
+pub fun warp(): Int = 0
+
+/// What `x` is in the thread at `lane` of this warp, which has to call it too.
+@BackendOnly(on = "Cuda")
+pub fun shuffle(x: f32, lane: Int): f32 = x
+
+/// What `x` is in the thread whose lane differs from this one's by the bits of
+/// `mask`, each thread exchanging with another.
+@BackendOnly(on = "Cuda")
+pub fun shuffleXor(x: f32, mask: Int): f32 = x
+
+/// Whether `condition` holds in a thread of the warp.
+@BackendOnly(on = "Cuda")
+pub fun any(condition: Bool): Bool = condition
+
+/// Whether `condition` holds in every thread of the warp.
+@BackendOnly(on = "Cuda")
+pub fun all(condition: Bool): Bool = condition
+
+/// Where `condition` holds in the warp: bit `n` for lane `n`.
+@BackendOnly(on = "Cuda")
+pub fun ballot(condition: Bool): Int = if condition then 1 else 0
+
+/// The threads of the warp in which `condition` holds.
+@BackendOnly(on = "Cuda")
+pub fun countIf(condition: Bool): Int = if condition then 1 else 0
+
+/// The cycles this thread's processor has counted, to time a part of a kernel
+/// by the difference of two.
+@BackendOnly(on = "Cuda")
+pub fun clock(): Int = 0
+
+/// The sum of `x` over the warp, in every thread of it. The warp must be whole:
+/// a block of a multiple of 32 threads, all of which call it.
+@BackendOnly(on = "Cuda")
+pub fun sum(x: f32): f32 {
+    var v = x
+    var step = 1
+    while step < 32 {
+        let other = shuffleXor(v, step)
+        v = v + other
+        step *= 2
+    }
+    return v
+}
+
+/// The greatest `x` of the warp, in every thread of it. The warp must be whole:
+/// a block of a multiple of 32 threads, all of which call it.
+@BackendOnly(on = "Cuda")
+pub fun max(x: f32): f32 {
+    var v = x
+    var step = 1
+    while step < 32 {
+        let other = shuffleXor(v, step)
+        v = if other > v then other else v
+        step *= 2
+    }
+    return v
+}
+
+/// The least `x` of the warp, in every thread of it. The warp must be whole: a
+/// block of a multiple of 32 threads, all of which call it.
+@BackendOnly(on = "Cuda")
+pub fun min(x: f32): f32 {
+    var v = x
+    var step = 1
+    while step < 32 {
+        let other = shuffleXor(v, step)
+        v = if other < v then other else v
+        step *= 2
+    }
+    return v
+}

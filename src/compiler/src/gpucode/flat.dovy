@@ -26,6 +26,8 @@ pub enum FStmt {
     // A call of one of the C library's mathematical functions, by its C
     // name, which each writer gives its GPU form.
     Math(dest: Place?, symbol: String, args: List<Operand>)
+    // A call of what only `backend` has (own.dovy).
+    Own(dest: Place?, backend: String, own: Own, args: List<Operand>)
     // `thread.sync()`: every thread of the block meets here.
     Barrier
     // `thread.shared<T>(count)`: the block's shared array `index` as a
@@ -136,9 +138,9 @@ pub fun kernelOf(program: Program, stub: Int, name: String): Int? {
 }
 
 // Read kernel `id` of `program`, named `name`, for the GPU writers.
-pub fun readKernel(program: Program, id: Int, name: String): Result<Kernel, Refusal> {
+pub fun readKernel(program: Program, id: Int, name: String, table: List<Own>): Result<Kernel, Refusal> {
     let f = program.functions[id]
-    let flat = flatten(program, id, name)?
+    let flat = flatten(program, id, name, table)?
     let threadTy = flat.locals[flat.params[0]]
     let tl = match threadTy {
         MTy.Agg(l) -> l
@@ -226,7 +228,7 @@ fun returnsOf(f: Function): List<Bool> {
 // and where `return` goes with the place the result is put in.
 class Instance(internal let locals: Int, internal let blocks: Int, internal let aliases: Map<Int, Place>, internal let retTo: Int, internal let retDest: Place?)
 
-class Flattener(let program: Program, let kernel: String) {
+class Flattener(let program: Program, let kernel: String, let table: List<Own>) {
     internal var locals: List<MTy> = []
     internal var blocks: List<FBlock> = []
     internal var stack: List<Int> = []
@@ -359,6 +361,18 @@ class Flattener(let program: Program, let kernel: String) {
                     if st != null {
                         blocks[cur].stmts.add(st)
                     }
+                    return Ok(cur)
+                }
+                // What only one backend has.
+                let g = program.functions[c]
+                let backend = ownBackend(textOf(g.symbol))
+                let own = if backend == "" then null else ownNamed(table, backend, textOf(g.name))
+                if own != null {
+                    var ops: List<Operand> = []
+                    for a in args {
+                        ops.add(operand(inst, a))
+                    }
+                    blocks[cur].stmts.add(FStmt.Own(d, backend, own, ops))
                     return Ok(cur)
                 }
                 return inlineCall(inst, cur, c, d, args, loc)
@@ -637,8 +651,8 @@ fun runtimeName(symbol: String): String {
 }
 
 // Make one function of kernel `id`, its calls inlined.
-pub fun flatten(program: Program, id: Int, name: String): Result<Flat, Refusal> {
-    let fl = Flattener(program, name)
+pub fun flatten(program: Program, id: Int, name: String, table: List<Own>): Result<Flat, Refusal> {
+    let fl = Flattener(program, name, table)
     let f = program.functions[id]
     let inst = fl.instance(id, [:], -1, null)?
     let flat = Flat(name)

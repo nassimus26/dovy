@@ -801,6 +801,14 @@ fn statements(w: &mut Writer, k: &Kernel, shared_at: &[u32], at: u32) -> Result<
                     None => w.line(&format!("_ = {call};")),
                 }
             }
+            FStmt::Own { dest, own, args, .. } => {
+                let vs: Vec<String> = args.iter().map(|a| w.operand(a)).collect();
+                let call = own.expression(&vs);
+                match dest {
+                    Some(p) => w.store(*p, &call),
+                    None => w.line(&format!("_ = {call};")),
+                }
+            }
             FStmt::Copy { dst, src } => {
                 if dst.ty.is_agg() {
                     if matches!(dst.base, Base::Deref(_)) || matches!(src.base, Base::Deref(_)) {
@@ -900,6 +908,10 @@ fn as_nested(w: &mut Writer, k: &Kernel, shared_at: &[u32], pieces: &[Piece]) ->
 /// The kernel as WGSL, or why it has none.
 pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
     let flat = &k.flat;
+    let own = crate::own::backend(flat);
+    if let Some(b) = own.filter(|b| !matches!(*b, "vulkan" | "webgpu")) {
+        return Err(crate::own::elsewhere(b));
+    }
     for t in &flat.locals {
         if *t == MTy::F64 {
             return Err("it uses `f64`, which WebGPU does not have".into());
@@ -1074,6 +1086,16 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
         return Err(format!("it uses the constant {v}, past the 32 bits WebGPU's integers have"));
     }
     let mut out = prelude(shared > 0, body.contains("(DOVY_PRIVATE +"));
+    if own == Some("webgpu") {
+        // The threads of a group need not all reach a call of the group's, as
+        // on the other backends; naga knows neither line, nor needs them.
+        out = format!("enable subgroups;\ndiagnostic(off, subgroup_uniformity);\n{out}");
+    }
+    let lanes = if own.is_some() {
+        ", @builtin(subgroup_invocation_id) dovy_lane: u32, @builtin(subgroup_size) dovy_lanes: u32"
+    } else {
+        ""
+    };
     let words = (private / 4).max(1);
     let _ = writeln!(out, "var<private> dovy_private: array<u32, {words}>;");
     let _ = writeln!(
@@ -1093,7 +1115,7 @@ pub fn write(k: &Kernel) -> Result<String, NoWgsl> {
     let _ = writeln!(out, "@compute @workgroup_size(dovy_block_size)");
     let _ = writeln!(
         out,
-        "fn {}(@builtin(global_invocation_id) dovy_global: vec3<u32>, @builtin(local_invocation_id) dovy_local: vec3<u32>, @builtin(workgroup_id) dovy_block: vec3<u32>, @builtin(num_workgroups) dovy_blocks: vec3<u32>) {{",
+        "fn {}(@builtin(global_invocation_id) dovy_global: vec3<u32>, @builtin(local_invocation_id) dovy_local: vec3<u32>, @builtin(workgroup_id) dovy_block: vec3<u32>, @builtin(num_workgroups) dovy_blocks: vec3<u32>{lanes}) {{",
         flat.name
     );
     let _ = writeln!(out, "    let dovy_index = i32(dovy_global.x);");

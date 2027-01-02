@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What WebGPU has in a kernel where the browser has its `subgroups` feature
+// (chapter 27.7): a block's threads run in subgroups, which compute over their
+// threads without shared memory.
+
+// Each is an instruction of the GPU, which the compiler writes in place of the
+// call (`dovy_codegen_gpu::own`); the body below is what a group of one thread
+// gives. They are called from a variant of a kernel for this backend, and a
+// call from anywhere else is a compile error (27.7).
+
+/// The place of this thread among those of its subgroup, from 0.
+@BackendOnly(on = "WebGpu")
+pub fun lane(): Int = 0
+
+/// The threads of a subgroup of this kernel on this GPU.
+@BackendOnly(on = "WebGpu")
+pub fun laneCount(): Int = 1
+
+/// The sum of `x` over the subgroup, in every thread of it.
+@BackendOnly(on = "WebGpu")
+pub fun sum(x: f32): f32 = x
+
+/// The product of `x` over the subgroup, in every thread of it.
+@BackendOnly(on = "WebGpu")
+pub fun product(x: f32): f32 = x
+
+/// The greatest `x` of the subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun max(x: f32): f32 = x
+
+/// The least `x` of the subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun min(x: f32): f32 = x
+
+/// The sum of `x` over the lanes of the subgroup before this one: 0 in the
+/// first.
+@BackendOnly(on = "WebGpu")
+pub fun prefixSum(x: f32): f32 = x - x
+
+/// What `x` is in the thread at `lane` of this subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun shuffle(x: f32, lane: Int): f32 = x
+
+/// What `x` is in the first thread of the subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun readFirst(x: f32): f32 = x
+
+/// Whether `condition` holds in a thread of the subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun any(condition: Bool): Bool = condition
+
+/// Whether `condition` holds in every thread of the subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun all(condition: Bool): Bool = condition
+
+/// The threads of the subgroup in which `condition` holds.
+@BackendOnly(on = "WebGpu")
+pub fun countIf(condition: Bool): Int = if condition then 1 else 0
+
+/// Whether this is the first thread of the subgroup.
+@BackendOnly(on = "WebGpu")
+pub fun isFirst(): Bool = true

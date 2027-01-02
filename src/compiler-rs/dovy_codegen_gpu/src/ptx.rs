@@ -540,6 +540,17 @@ pub fn llvm_ir(k: &Kernel) -> String {
                         w.store(*p, &v);
                     }
                 }
+                FStmt::Own { dest, own, args, .. } => {
+                    let ts = own.args.chars().map(crate::own::Own::llvm);
+                    let vs: Vec<String> =
+                        args.iter().zip(ts).map(|(a, t)| format!("{t} {}", w.operand(a, t))).collect();
+                    let t = crate::own::Own::llvm(own.ret);
+                    let v = w.ins(format!("call {t} @{}({})", own.symbol(), vs.join(", ")));
+                    if let Some(p) = dest {
+                        let v = w.coerce(v, t, ty(p.ty));
+                        w.store(*p, &v);
+                    }
+                }
                 FStmt::Copy { dst, src } => {
                     if dst.ty.is_agg() {
                         let n = w.size_of(dst.ty);

@@ -939,6 +939,80 @@ fn kernel_variants_run_on_metal() {
     assert_eq!(got, variants_on("metal"));
 }
 
+/// What only one backend has (`gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan`, `gpu.webgpu`): a
+/// kernel that calls it is compiled for that backend alone, to the GPU's instructions, and computes
+/// what the portable kernel does: on Metal and Vulkan where there is a device, and for CUDA and
+/// ROCm on threads of this machine that read each other as those of a warp or a wave do.
+#[test]
+fn what_one_backend_has_computes_what_the_portable_kernel_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let emit = dir.path().join("kernels");
+    let exe = built(dir.path(), "tests/gpu/groups.dovy", Some(&emit));
+    let cpu = text(&Command::new(&exe).output().unwrap().stdout);
+    let figures = cpu.strip_suffix("the portable kernel: 0\n").unwrap();
+    assert_eq!(figures.lines().count(), 5, "{cpu}");
+    let read = |file: &str| std::fs::read_to_string(emit.join(file)).unwrap_or_default();
+    for (kernel, form) in [
+        ("figuresCuda", "ll"),
+        ("figuresRocm", "amdgpu.ll"),
+        ("figuresMetal", "metal"),
+        ("lanesMetal", "metal"),
+        ("lanesVulkan", "spv"),
+        ("lanesWebGpu", "wgsl"),
+    ] {
+        for other in ["ll", "amdgpu.ll", "metal", "spv"] {
+            assert_eq!(emit.join(format!("{kernel}.{other}")).is_file(), other == form, "{kernel}.{other}");
+        }
+    }
+    assert!(read("lanesWebGpu.wgsl").starts_with("enable subgroups;\n"));
+    let ptx = read("figuresCuda.ptx");
+    if ptx.is_empty() {
+        skip("ptx", "no llc for the PTX");
+    } else {
+        for i in ["shfl.sync.bfly.b32", "vote.sync.any", "vote.sync.all", "vote.sync.ballot", "%laneid", "%warpid"] {
+            assert!(ptx.contains(i), "no `{i}` in the PTX of figuresCuda");
+        }
+    }
+    if emit.join("figures.gfx90a.hsaco").is_file() {
+        for arch in ["gfx906", "gfx90a", "gfx1030", "gfx1100"] {
+            assert!(emit.join(format!("figuresRocm.{arch}.hsaco")).is_file(), "no code for {arch}");
+        }
+    }
+    if cfg!(windows) || !have("clang", "--version") {
+        skip("clang", "no clang for the threads of a warp");
+    } else {
+        for (kernel, width) in [("figuresCuda", 32), ("figuresRocm", 32), ("figuresRocm", 64)] {
+            let harness = dir.path().join(format!("{kernel}{width}"));
+            let o = Command::new("clang")
+                .args(["-O1", "-Wno-override-module", "-pthread"])
+                .args([format!("-DKERNEL={kernel}"), format!("-DWIDTH={width}")])
+                .arg(root().join("tests/gpu/groups_harness.c"))
+                .arg(emit.join(format!("{kernel}.host.ll")))
+                .args(["-lm", "-o"])
+                .arg(&harness)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{kernel}:\n{}", text(&o.stderr));
+            let got = text(&Command::new(&harness).output().unwrap().stdout);
+            assert_eq!(got, format!("{figures}failed 0\n"), "{kernel} in groups of {width}");
+        }
+    }
+    let all = format!("{figures}320 of 320 lanes right\n");
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        if let Some((got, _)) = on_metal(dir.path(), &exe, false) {
+            assert_eq!(got, all, "on Metal");
+        }
+    }
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        return;
+    }
+    let run = Command::new(&exe).env("DOVY_TEST_DEVICE", "vulkan").output().expect("the program runs");
+    if !run.status.success() && text(&run.stderr).contains("no Vulkan") {
+        return skip("vulkan", text(&run.stderr).trim());
+    }
+    assert_eq!(text(&run.stdout), all, "on Vulkan: {}", text(&run.stderr));
+}
+
 /// Vulkan, which has no variant there, runs the portable kernels, and each
 /// of two packages its own of one name, on one device.
 #[test]

@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What only Metal has in a kernel (chapter 27.7): a block's threads run in
+// SIMD groups, which compute over their threads without shared memory.
+
+// Each is an instruction of the GPU, which the compiler writes in place of the
+// call (`dovy_codegen_gpu::own`); the body below is what a group of one thread
+// gives. They are called from a variant of a kernel for this backend, and a
+// call from anywhere else is a compile error (27.7).
+
+/// The place of this thread among those of its SIMD group, from 0.
+@BackendOnly(on = "Metal")
+pub fun lane(): Int = 0
+
+/// The threads of a SIMD group of this kernel on this GPU.
+@BackendOnly(on = "Metal")
+pub fun laneCount(): Int = 1
+
+/// The SIMD group of this thread in its block, from 0.
+@BackendOnly(on = "Metal")
+pub fun simdgroup(): Int = 0
+
+/// The SIMD groups of a block.
+@BackendOnly(on = "Metal")
+pub fun simdgroupCount(): Int = 1
+
+/// The sum of `x` over the SIMD group, in every thread of it.
+@BackendOnly(on = "Metal")
+pub fun sum(x: f32): f32 = x
+
+/// The product of `x` over the SIMD group, in every thread of it.
+@BackendOnly(on = "Metal")
+pub fun product(x: f32): f32 = x
+
+/// The greatest `x` of the SIMD group.
+@BackendOnly(on = "Metal")
+pub fun max(x: f32): f32 = x
+
+/// The least `x` of the SIMD group.
+@BackendOnly(on = "Metal")
+pub fun min(x: f32): f32 = x
+
+/// The sum of `x` over the lanes of the SIMD group before this one: 0 in the
+/// first.
+@BackendOnly(on = "Metal")
+pub fun prefixSum(x: f32): f32 = x - x
+
+/// What `x` is in the thread at `lane` of this SIMD group.
+@BackendOnly(on = "Metal")
+pub fun shuffle(x: f32, lane: Int): f32 = x
+
+/// What `x` is in the first thread of the SIMD group.
+@BackendOnly(on = "Metal")
+pub fun readFirst(x: f32): f32 = x
+
+/// Whether `condition` holds in a thread of the SIMD group.
+@BackendOnly(on = "Metal")
+pub fun any(condition: Bool): Bool = condition
+
+/// Whether `condition` holds in every thread of the SIMD group.
+@BackendOnly(on = "Metal")
+pub fun all(condition: Bool): Bool = condition
+
+/// The threads of the SIMD group in which `condition` holds.
+@BackendOnly(on = "Metal")
+pub fun countIf(condition: Bool): Int = if condition then 1 else 0
+
+/// Whether this is the first thread of the SIMD group.
+@BackendOnly(on = "Metal")
+pub fun isFirst(): Bool = true

@@ -23,7 +23,10 @@ pub fn from_wgsl(wgsl: &str, name: &str) -> Result<Vec<u32>, String> {
         wgsl.replace("override dovy_block_size: u32 = 256u;", &format!("const dovy_block_size: u32 = {BLOCK}u;"));
     let module =
         naga::front::wgsl::parse_str(&text).map_err(|e| format!("kernel `{name}`: {}", e.emit_to_string(&text)))?;
-    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+    // A kernel for Vulkan alone may compute over a subgroup (`gpu.vulkan`).
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::SUBGROUP)
+        .subgroup_stages(naga::valid::ShaderStages::COMPUTE)
+        .subgroup_operations(naga::valid::SubgroupOperationSet::all())
         .validate(&module)
         .map_err(|e| format!("kernel `{name}`: {}", e.emit_to_string(&text)))?;
     let mut options = naga::back::spv::Options { lang_version: (1, 3), ..Default::default() };

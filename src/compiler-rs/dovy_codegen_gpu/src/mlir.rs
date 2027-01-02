@@ -647,6 +647,8 @@ impl Writer<'_, '_> {
                     self.store(*p, &v);
                 }
             }
+            // Its kernel goes straight to LLVM IR.
+            FStmt::Own { .. } => {}
             FStmt::Copy { dst, src } => {
                 if let MTy::Agg(l) = dst.ty {
                     let n = self.k.program.layouts[l.0 as usize].size;

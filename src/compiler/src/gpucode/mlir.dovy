@@ -529,6 +529,8 @@ class MlirWriter(let k: Kernel, let form: MlirForm) {
                     store(dest, c)
                 }
             }
+            // Its kernel goes straight to LLVM IR.
+            FStmt.Own(_, _, _, _)            -> {}
             FStmt.Copy(dst, src)             -> match dst.ty {
                 MTy.Agg(l) -> {
                     let d = addr(dst)

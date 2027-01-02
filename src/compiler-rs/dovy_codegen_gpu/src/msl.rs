@@ -637,6 +637,14 @@ fn statements(w: &mut Writer, k: &Kernel, block: &crate::FBlock) -> Result<Strin
                     None => w.line(&format!("(void){call};")),
                 }
             }
+            FStmt::Own { dest, own, args, .. } => {
+                let vs: Vec<String> = args.iter().map(|a| w.operand(a)).collect();
+                let call = own.expression(&vs);
+                match dest {
+                    Some(p) => w.store(*p, &call),
+                    None => w.line(&format!("(void){call};")),
+                }
+            }
             FStmt::Copy { dst, src } => {
                 if dst.ty.is_agg() {
                     let n = match dst.ty {
@@ -704,6 +712,10 @@ fn as_nested(w: &mut Writer, k: &Kernel, pieces: &[Piece]) -> Result<String, NoM
 /// The kernel as Metal source, or why it has none.
 pub fn write(k: &Kernel) -> Result<String, NoMetal> {
     let flat = &k.flat;
+    let own = crate::own::backend(flat);
+    if let Some(b) = own.filter(|b| *b != "metal") {
+        return Err(crate::own::elsewhere(b));
+    }
     for t in &flat.locals {
         if *t == MTy::F64 {
             return Err("it uses `f64`, which Metal GPUs do not have".into());
@@ -825,6 +837,16 @@ pub fn write(k: &Kernel) -> Result<String, NoMetal> {
         ("dovy_grid_size", "threadgroups_per_grid"),
     ] {
         params.push(format!("uint3 {name} [[{attr}]]"));
+    }
+    if own.is_some() {
+        for (name, attr) in [
+            ("dovy_lane", "thread_index_in_simdgroup"),
+            ("dovy_lanes", "threads_per_simdgroup"),
+            ("dovy_group", "simdgroup_index_in_threadgroup"),
+            ("dovy_groups", "simdgroups_per_threadgroup"),
+        ] {
+            params.push(format!("uint {name} [[{attr}]]"));
+        }
     }
     // The thread and the parameters, into their variables.
     let mut setup = String::new();

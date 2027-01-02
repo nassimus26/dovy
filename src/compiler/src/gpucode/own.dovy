@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What one backend has and no other (chapter 27.7): the functions of the
+// packages `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` and `gpu.webgpu`
+// that are an instruction of the GPU, from `math/own.txt`. A kernel that calls
+// one has code for that backend alone. As the compiler written in Rust has it
+// (src/compiler-rs/dovy_codegen_gpu/src/own.rs).
+
+// The backends with a package, and what its name is in a symbol.
+const OWN_PACKAGES: List<(String, String)> = [
+    ("cuda", "3gpu4cuda"),
+    ("rocm", "3gpu4rocm"),
+    ("metal", "3gpu5metal"),
+    ("vulkan", "3gpu6vulkan"),
+    ("webgpu", "3gpu6webgpu"),
+]
+
+// A function of `math/own.txt`: `form` is the backend whose code this is,
+// `wgsl` for Vulkan and WebGPU; its parameters' types and its result's are in
+// `f`, `i` and `b`.
+pub class Own(pub form: String, pub name: String, pub args: String, pub ret: String) {
+    pub var code: List<String> = []
+
+    // The call in Metal's language or in WGSL, of these operands.
+    internal fun expression(args: List<String>): String {
+        var out = code.join("\n")
+        if args.count > 0 {
+            out = out.replace("\$a", args[0])
+        }
+        if args.count > 1 {
+            out = out.replace("\$b", args[1])
+        }
+        return out
+    }
+
+    // The LLVM function that holds it.
+    internal fun symbol(): String = "dovy_own_$name"
+}
+
+// The type of a value in LLVM IR.
+internal fun ownType(c: String): String = if c == "f" then "float" else if c == "i" then "i64" else "i8"
+
+pub fun ownTable(text: String): List<Own> {
+    var all: List<Own> = []
+    for line in text.lines() {
+        if line.startsWith("  ") {
+            if not all.isEmpty {
+                all[all.count - 1].code.add(line.drop(2))
+            }
+        } else if line != "" and not line.startsWith("#") {
+            let words = line.split(" ")
+            let named = words[0].split(".")
+            let types = (if words.count > 1 then words[1] else ">").split(">")
+            all.add(Own(named[0], named[1], types[0], types[1]))
+        }
+    }
+    return all
+}
+
+// The backend whose package the symbol is of, or "".
+pub fun ownBackend(symbol: String): String {
+    for (backend, part) in OWN_PACKAGES {
+        if symbol.contains(part) {
+            return backend
+        }
+    }
+    return ""
+}
+
+pub fun ownNamed(table: List<Own>, backend: String, name: String): Own? {
+    let form = if backend == "vulkan" or backend == "webgpu" then "wgsl" else backend
+    for o in table {
+        if o.form == form and o.name == name {
+            return o
+        }
+    }
+    return null
+}
+
+// The backend whose functions the kernel calls, or "".
+pub fun ownOf(flat: Flat): String {
+    for b in flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Own(_, backend, _, _) -> return backend
+                else -> {}
+            }
+        }
+    }
+    return ""
+}
+
+// Why a kernel has no form for a backend other than its own.
+internal fun ownElsewhere(backend: String): String = "it calls what only the package `gpu.$backend` has"
+
+// The functions the kernel calls, for a harness to define: what goes after
+// its IR made to run on the building machine (`hostIr`).
+internal fun ownDeclarations(flat: Flat): String {
+    var lines: List<String> = []
+    for b in flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Own(_, _, own, _) -> {
+                    var params: List<String> = []
+                    for i in 0..<own.args.byteCount {
+                        params.add(ownType(own.args.drop(i).take(1)))
+                    }
+                    let line = "declare ${ownType(own.ret)} @${own.symbol()}(${params.join(", ")})\n"
+                    if not lines.contains(line) {
+                        lines.add(line)
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+    return lines.join("")
+}
+
+// The LLVM functions of `form` the kernel calls, to go after its IR.
+internal fun ownDefinitions(flat: Flat, table: List<Own>, form: String): String {
+    var called: List<Own> = []
+    for b in flat.blocks {
+        for s in b.stmts {
+            match s {
+                FStmt.Own(_, _, own, _) -> {
+                    if own.form == form and not called.any({ o -> o.name == own.name }) {
+                        called.add(own)
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+    if called.isEmpty {
+        return ""
+    }
+    let out = StringBuilder()
+    for own in called {
+        var params: List<String> = []
+        for i in 0..<own.args.byteCount {
+            params.add("${ownType(own.args.drop(i).take(1))} ${["%a", "%b"][i]}")
+        }
+        // `convergent`: the threads of a group meet in it, so a branch that
+        // depends on the thread is not moved around it.
+        out.append("\ndefine internal ${ownType(own.ret)} @${own.symbol()}(${params.join(", ")}) alwaysinline convergent nounwind {\n")
+        for line in own.code {
+            out.append("  $line\n")
+        }
+        out.append("}\n")
+    }
+    let bodies = out.build()
+    let all = StringBuilder()
+    all.append(bodies)
+    all.append("\n")
+    for o in table {
+        if o.form == form and o.name == "declare" {
+            for line in o.code {
+                let name = line.split("@")[1].split("(")[0]
+                if bodies.contains("@$name(") {
+                    all.append("$line\n")
+                }
+            }
+        }
+    }
+    return all.build()
+}

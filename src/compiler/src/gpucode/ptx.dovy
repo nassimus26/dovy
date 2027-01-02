@@ -623,6 +623,20 @@ pub fun ptxIr(k: Kernel, mathLl: String): String {
                         w.store(dest, c)
                     }
                 }
+                FStmt.Own(dest, _, own, args) -> {
+                    var vs: List<String> = []
+                    for i in 0..<args.count {
+                        let t = ownType(own.args.drop(i).take(1))
+                        let v = w.operand(args[i], t)
+                        vs.add("$t $v")
+                    }
+                    let t = ownType(own.ret)
+                    let v = w.ins("call $t @${own.symbol()}(${vs.join(", ")})")
+                    if dest != null {
+                        let c = w.coerce(v, t, llTy(dest.ty))
+                        w.store(dest, c)
+                    }
+                }
                 FStmt.Copy(dst, src) -> {
                     if mtyIsAgg(dst.ty) {
                         let n = w.sizeOf(dst.ty)
