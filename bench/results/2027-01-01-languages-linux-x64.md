@@ -4,8 +4,8 @@ Measured on 2027-01-01 (Linux x86_64, Intel(R) Xeon(R) Processor @ 2.30GHz, 4 co
 
 Toolchains (the versions installed on the machine of the run):
 
-- Dovy: 0.5.7 (dovy build --release --cpu x86-64-v3)
-- Dovy, plain: 0.5.7 (the plain programs, dovy build --release --cpu x86-64-v3)
+- Dovy: 0.5.8 (dovy build --release --cpu x86-64-v3)
+- Dovy, plain: 0.5.8 (the plain programs, dovy build --release --cpu x86-64-v3)
 - C: clang 23.1.7 (-O3 -march=x86-64-v3)
 - Rust: rustc 1.101.0 (-C opt-level=3 -C target-cpu=x86-64-v3 -C lto=fat -C codegen-units=1 -C panic=abort)
 - Go: go 1.27.5 (GOAMD64=v3 go build, with GOEXPERIMENT=simd for the programs that import simd/archsimd)

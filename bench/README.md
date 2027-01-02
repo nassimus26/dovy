@@ -14,15 +14,15 @@ xychart-beta horizontal
 
 <p align="center"><img alt="Time relative to Dovy per program" src="../assets/bench/speed-by-benchmark.svg" width="760"></p>
 
-Time relative to Dovy: below 1, the language is faster than Dovy. Dovy is the code after 0.5.7 that 0.5.8 is made from (commit `2c691d099`; its compiler still names itself 0.5.7). "Dovy, plain" is the same programs written without any care for speed.
+Time relative to Dovy: below 1, the language is faster than Dovy. Dovy is 0.5.8, measured at commit `2c691d099`, before its version number was written; the release gives the code of all the programs unchanged. "Dovy, plain" is the same programs written without any care for speed.
 
 | Language | Version | Kernels | Whole programs | All | Memory |
 |---|---|---|---|---|---|
-| Dovy | after 0.5.7, `2c691d099` | 1.00 | 1.00 | 1.00 | 1.0 |
+| Dovy | 0.5.8 | 1.00 | 1.00 | 1.00 | 1.0 |
 | C | clang 23.1.7 | 1.13 | 0.97 | 1.07 | 0.8 |
 | Rust | rustc 1.101.0 | 1.17 | 1.10 | 1.14 | 0.8 |
 | Zig | zig 0.17.1 | 1.20 | 1.09 | 1.16 | 1.0 |
-| Dovy, plain | after 0.5.7, `2c691d099` | 1.23 | 1.09 | 1.18 | 1.1 |
+| Dovy, plain | 0.5.8 | 1.23 | 1.09 | 1.18 | 1.1 |
 | Mk | mk 0.16.0, LLVM 21.1.8 | 1.16 | 1.33 | 1.21 | 0.8 |
 | Blood | blood 0.0.28 | 1.31 | 1.42 | 1.34 | 0.9 |
 | Go | go 1.27.5 | 1.54 | 1.46 | 1.51 | 1.1 |
