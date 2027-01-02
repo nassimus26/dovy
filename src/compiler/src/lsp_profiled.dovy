@@ -1,0 +1,295 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the last recording says of each source line (chapter 20.9), for the
+// inlay hints of `dovyc lsp`, as `dovy lsp` has it
+// (src/compiler-rs/dovy_cli/src/lsp/profiled.rs): the editor names a
+// `.dovyrec` file with the command `dovy.profile.annotate`, `dovy-monitor`
+// reads it, and each line of the project that was seen gets its share of
+// the time, or of the bytes. A line that was changed since the program was
+// built gets nothing.
+
+import fs
+import json
+import json.JsonValue
+import os
+
+// The commands of `workspace/executeCommand`.
+internal const ANNOTATE: String = "dovy.profile.annotate"
+internal const UNANNOTATE: String = "dovy.profile.clear"
+
+// What is shown at the end of a line, and when the mouse is on it.
+internal value LineNote(internal line: Int, internal label: String, internal tooltip: String)
+
+// A source file as it was when the program was built, and its notes, by
+// line from 0.
+internal class NotedSource(internal path: String, internal text: String) {
+    internal var notes: List<LineNote> = []
+}
+
+// The lines of a recording.
+internal class Annotations {
+    internal var sources: List<NotedSource> = []
+    // Files of the recording that were written after the program was
+    // built: which line is which is not known.
+    internal var changed: List<String> = []
+
+    // How many lines have a note.
+    internal fun count(): Int {
+        var n = 0
+        for s in sources {
+            n += s.notes.count
+        }
+        return n
+    }
+
+    // The notes of the file at `path`, whose text is `text` now: those of
+    // the lines that are as they were, with the lines where they are now.
+    internal fun notes(path: String, text: String): List<LineNote> {
+        let source = sources.find { sameFile(it.path, path) } ?? return []
+        let now = unchangedLines(source.text, text)
+        var out: List<LineNote> = []
+        for note in source.notes {
+            let line = if note.line < now.count { now[note.line] } else { -1 }
+            if line >= 0 {
+                out.add(LineNote(line, note.label, note.tooltip))
+            }
+        }
+        return out
+    }
+}
+
+fun baseName(path: String): String {
+    let cut = max(path.lastIndexOf("/")?.byte ?? -1, path.lastIndexOf("\\")?.byte ?? -1)
+    return path.__slice(cut + 1, path.byteCount)
+}
+
+// Whether two paths are of one file, also through a link.
+fun sameFile(a: String, b: String): Bool {
+    if a == b {
+        return true
+    }
+    if baseName(a) != baseName(b) {
+        return false
+    }
+    let time = fs.modified(a).ok() ?? return false
+    return time == (fs.modified(b).ok() ?? -1) and fs.size(a).ok() == fs.size(b).ok()
+}
+
+// Reads the recording that `request` names: `path`, `built` (when the
+// program was built, in milliseconds since 1970; else the files must be
+// older than the recording's start) and `bases` (directories that its
+// places may be relative to, besides those above the recording).
+internal fun readAnnotations(request: JsonValue?): Result<Annotations, String> {
+    let path = asStr(jget(request, "path")) ?? return Err("`path` names no recording")
+    let written = match fs.modified(path) {
+        Ok(t)  -> t
+        Err(e) -> return Err("cannot read the recording $path: ${e.message}")
+    }
+    let recorder = findProgram("dovy-monitor", "DOVY_MONITOR") ?? return Err(
+        missingProgram("profile", "dovy-monitor", "tools/monitor", "DOVY_MONITOR"),
+    )
+    let out = match os.run(recorder, ["profile", "export", path, "--format", "json", "-o", "-"]) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run $recorder: ${e.message}")
+    }
+    if out.status != 0 {
+        let said = out.stderr.trim()
+        return Err(
+            "cannot read the recording $path: ${if said.startsWith("error: ") { said.drop(7) } else { said }}",
+        )
+    }
+    let view = match json.parse(out.stdout) {
+        Ok(v)  -> v
+        Err(e) -> return Err("cannot read what the recorder says of $path: ${e.message}")
+    }
+    let ms = asInt(jget(request, "built"))
+    let built = if ms != null { ms * 1000000 } else { written - (asInt(view.get("nanos")) ?? 0) }
+    var bases: List<String> = []
+    var dir = dirOf(path)
+    while dir != "" {
+        bases.add(dir)
+        let up = dirOf(dir)
+        if up == dir {
+            break
+        }
+        dir = up
+    }
+    for b in asList(jget(request, "bases")) {
+        bases.add(asStr(b) ?? continue)
+    }
+    return Ok(annotationsOf(view, bases, built, baseName(path)))
+}
+
+// The lines of `view`, the recorder's JSON; `built` in nanoseconds.
+fun annotationsOf(view: JsonValue, bases: List<String>, built: Int, name: String): Annotations {
+    let found = Annotations()
+    let graph = asList(view.get("graphs")).first ?? return found
+    let unit = asStr(graph.get("unit")) ?? ""
+    let total = asInt(graph.get("total")) ?? 0
+    // Where the source of each file of the recording is in `found`, or -1.
+    var files: Map<String, Int> = [:]
+    for line in asList(jpath(graph, ["own", "lines"])) {
+        let place = asStr(line.get("place")) ?? continue
+        let all = asInt(line.get("total")) ?? continue
+        let cut = place.lastIndexOf(":")?.byte ?? continue
+        let at = place.__slice(0, cut)
+        let number = place.__slice(cut + 1, place.byteCount).toInt() ?? continue
+        // A share that would read `0.0%` says nothing.
+        if number <= 0 or at.startsWith("<") or tenths(all, total) == 0 {
+            continue
+        }
+        if not files.containsKey(at) {
+            files[at] = sourceAt(found, at, bases, built)
+        }
+        let k = files[at] ?? -1
+        if k < 0 {
+            continue
+        }
+        let source = found.sources[k]
+        let share = percent(all, total)
+        let own = amount(asInt(line.get("own")) ?? 0, unit)
+        source.notes.add(
+            LineNote(
+                number - 1,
+                "$share · ${amount(all, unit)}",
+                "${asStr(graph.get("name")) ?? ""}: ${amount(all, unit)} of ${amount(total, unit)}, $share. The line itself: $own; the rest is in what it calls.\nFrom $name",
+            ),
+        )
+    }
+    for s in found.sources {
+        s.notes = s.notes.sortedBy { it.line }
+    }
+    found.changed = found.changed.sortedWith { a, b ->
+        if a < b { -1 } else if a > b { 1 } else { 0 }
+    }
+    return found
+}
+
+// Adds the file `at` of a recording, from one of `bases`, to the sources of
+// `found`, and gives its number there; -1 when it says nothing.
+fun sourceAt(found: Annotations, at: String, bases: List<String>, built: Int): Int {
+    let name = if WINDOWS { at.replace("/", "\\") } else { at }
+    let whole = name.startsWith("/") or name.startsWith("\\") or (WINDOWS and name.drop(1).startsWith(":"))
+    for base in if whole { [""] } else { bases } {
+        let path = fs.join(base, name)
+        if not fs.exists(path) or fs.isDirectory(path) {
+            continue
+        }
+        let written = fs.modified(path).ok() ?? return -1
+        // `built` has no more than milliseconds.
+        if written >= built + 1000000 {
+            found.changed.add(path)
+            return -1
+        }
+        found.sources.add(NotedSource(path, fs.readText(path).ok() ?? return -1))
+        return found.sources.count - 1
+    }
+    return -1
+}
+
+// Where each line of `before` is in `after`: -1 for a line that was
+// changed, and for one that cannot be told from another like it.
+fun unchangedLines(before: String, after: String): List<Int> {
+    let old = before.lines()
+    let new = after.lines()
+    let least = min(old.count, new.count)
+    var start = 0
+    while start < least and old[start] == new[start] {
+        start += 1
+    }
+    var end = 0
+    while end < least - start and old[old.count - 1 - end] == new[new.count - 1 - end] {
+        end += 1
+    }
+    var found: List<Int> = []
+    for i in 0..<old.count {
+        found.add(
+            if i < start { i } else if i >= old.count - end { i + new.count - old.count } else { -1 },
+        )
+    }
+    // Between the first change and the last one, a line that is there once
+    // in both is known by its text, as long as the order is kept.
+    let olds = onceIn(old, start, old.count - end)
+    let news = onceIn(new, start, new.count - end)
+    var next = start
+    for i in start..<(old.count - end) {
+        if old[i].trim() == "" or (olds[old[i]] ?? -1) < 0 {
+            continue
+        }
+        let j = news[old[i]] ?? -1
+        if j >= next {
+            found[i] = j
+            next = j + 1
+        }
+    }
+    // A line right after a known one, the same in both, is that line.
+    var taken: Map<Int, Bool> = [:]
+    for j in found {
+        taken[j] = true
+    }
+    for i in start..<(old.count - end) {
+        if i == 0 or found[i] >= 0 or found[i - 1] < 0 {
+            continue
+        }
+        let j = found[i - 1] + 1
+        if j < new.count and new[j] == old[i] and not taken.containsKey(j) {
+            found[i] = j
+            taken[j] = true
+        }
+    }
+    return found
+}
+
+// Where each text of the lines `from` to `to` is, or -1 when it is there
+// more than once.
+fun onceIn(lines: List<String>, from: Int, to: Int): Map<String, Int> {
+    var at: Map<String, Int> = [:]
+    for i in from..<to {
+        at[lines[i]] = if at.containsKey(lines[i]) { -1 } else { i }
+    }
+    return at
+}
+
+// `part` of `total` in tenths of a percent, rounded.
+fun tenths(part: Int, total: Int): Int =
+    if total <= 0 { 0 } else { (part * 1000 + total / 2) / total }
+
+fun percent(part: Int, total: Int): String {
+    let t = tenths(part, total)
+    return "${t / 10}.${t % 10}%"
+}
+
+fun withTenth(n: Int, of: Int, name: String): String {
+    let t = (n * 10 + of / 2) / of
+    return "${t / 10}.${t % 10} $name"
+}
+
+// A time or a size as the view of a recording writes it.
+fun amount(n: Int, unit: String): String {
+    if unit == "bytes" {
+        return if n < 1024 {
+            "$n B"
+        } else if n < 1048576 {
+            withTenth(n, 1024, "KiB")
+        } else if n < 1073741824 {
+            withTenth(n, 1048576, "MiB")
+        } else {
+            withTenth(n, 1073741824, "GiB")
+        }
+    }
+    if unit == "nanoseconds" {
+        if n < 1000 {
+            return "$n ns"
+        }
+        if n < 1000000 {
+            return withTenth(n, 1000, "µs")
+        }
+        if n < 1000000000 {
+            return withTenth(n, 1000000, "ms")
+        }
+        let h = (n + 5000000) / 10000000
+        return "${h / 100}.${h / 10 % 10}${h % 10} s"
+    }
+    return "$n"
+}

@@ -22,6 +22,7 @@ mod known;
 mod lines;
 mod migrated;
 mod names;
+mod profiled;
 pub mod trial;
 
 use std::collections::{HashMap, HashSet};
@@ -187,6 +188,10 @@ pub struct Server {
     initialized: bool,
     /// The editor watches files for the server.
     watch: bool,
+    /// The editor asks for the inlay hints again when told to.
+    refreshes_hints: bool,
+    /// The recording shown in the sources, if one is.
+    profile: Option<profiled::Annotations>,
 }
 
 impl Server {
@@ -202,6 +207,8 @@ impl Server {
             shut_down: false,
             initialized: false,
             watch: false,
+            refreshes_hints: false,
+            profile: None,
         }
     }
 
@@ -409,6 +416,8 @@ impl Server {
                 self.watch = params["capabilities"]["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"]
                     .as_bool()
                     .unwrap_or(false);
+                self.refreshes_hints =
+                    params["capabilities"]["workspace"]["inlayHint"]["refreshSupport"].as_bool().unwrap_or(false);
                 let offered = &params["capabilities"]["general"]["positionEncodings"];
                 let utf8 = offered.as_array().is_some_and(|a| a.iter().any(|e| e == "utf-8"));
                 self.enc = if utf8 { Encoding::Utf8 } else { Encoding::Utf16 };
@@ -421,6 +430,7 @@ impl Server {
                         "typeDefinitionProvider": true,
                         "implementationProvider": true,
                         "inlayHintProvider": true,
+                        "executeCommandProvider": { "commands": [profiled::ANNOTATE, profiled::CLEAR] },
                         "callHierarchyProvider": true,
                         "typeHierarchyProvider": true,
                         "codeActionProvider": {
@@ -460,6 +470,7 @@ impl Server {
             "textDocument/references" => self.references(params),
             "textDocument/implementation" => self.implementation(params),
             "textDocument/inlayHint" => self.inlay_hints(params),
+            "workspace/executeCommand" => self.execute_command(params),
             "textDocument/codeAction" => self.code_actions(params),
             "textDocument/prepareCallHierarchy" => self.prepare_hierarchy(params, false),
             "textDocument/prepareTypeHierarchy" => self.prepare_hierarchy(params, true),
@@ -1355,7 +1366,7 @@ impl Server {
             let end = offset_of(&f.lines, &f.text, &r["end"], self.enc).max(start);
             TextRange::new(TextSize::from(start as u32), TextSize::from(end as u32))
         };
-        let hints: Vec<Value> = a
+        let mut hints: Vec<Value> = a
             .inlay_hints(fi, range)
             .into_iter()
             .map(|(at, label, ty)| {
@@ -1368,7 +1379,48 @@ impl Server {
                 })
             })
             .collect();
+        // What the last recording says of the lines asked for.
+        if let (Some(profile), Some(path)) = (&self.profile, &self.projects[pi].paths[fi]) {
+            let (first, _) = f.lines.position(&f.text, range.start().into(), self.enc);
+            let (last, _) = f.lines.position(&f.text, range.end().into(), self.enc);
+            for (line, note) in profile.notes(path, &f.text) {
+                let line = line as u32;
+                if (first..=last).contains(&line) {
+                    let end = f.lines.offset(&f.text, line, u32::MAX, self.enc);
+                    let (_, character) = f.lines.position(&f.text, end, self.enc);
+                    hints.push(json!({
+                        "position": { "line": line, "character": character },
+                        "label": note.label,
+                        "tooltip": note.tooltip,
+                        "paddingLeft": true,
+                    }));
+                }
+            }
+        }
         Ok(Value::Array(hints))
+    }
+
+    /// `dovy.profile.annotate` shows a recording in the sources, in place
+    /// of the one before; `dovy.profile.clear` shows none.
+    fn execute_command(&mut self, params: &Value) -> Result<Value, (i64, String)> {
+        let answer = match params["command"].as_str().unwrap_or("") {
+            profiled::ANNOTATE => {
+                let found = profiled::Annotations::read(&params["arguments"][0]).map_err(|e| (REQUEST_FAILED, e))?;
+                let changed: Vec<String> = found.changed.iter().map(|p| path_to_uri(p)).collect();
+                let answer = json!({ "lines": found.count(), "changed": changed });
+                self.profile = Some(found);
+                answer
+            }
+            profiled::CLEAR => {
+                self.profile = None;
+                Value::Null
+            }
+            other => return Err((INVALID_PARAMS, format!("`{other}` is not a command of this server"))),
+        };
+        if self.refreshes_hints {
+            self.send(json!({ "jsonrpc": "2.0", "id": "refresh-hints", "method": "workspace/inlayHint/refresh" }));
+        }
+        Ok(answer)
     }
 
     fn references(&mut self, params: &Value) -> Result<Value, (i64, String)> {

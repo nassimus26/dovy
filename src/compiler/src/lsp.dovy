@@ -288,6 +288,10 @@ internal class Server(internal std: String, internal prelude: String) {
     internal var initialized: Bool = false
     // The editor watches files for the server.
     internal var watch: Bool = false
+    // The editor asks for the inlay hints again when told to.
+    internal var refreshesHints: Bool = false
+    // The recording shown in the sources, if one is.
+    internal var profile: Annotations? = null
 
     internal fun send(message: JsonValue) {
         if quiet {
@@ -496,6 +500,7 @@ internal class Server(internal std: String, internal prelude: String) {
         if method == "initialize" {
             initialized = true
             watch = asBool(jpath(params, ["capabilities", "workspace", "didChangeWatchedFiles", "dynamicRegistration"])) ?? false
+            refreshesHints = asBool(jpath(params, ["capabilities", "workspace", "inlayHint", "refreshSupport"])) ?? false
             var offered = false
             for e in asList(jpath(params, ["capabilities", "general", "positionEncodings"])) {
                 if asStr(e) == "utf-8" {
@@ -511,6 +516,7 @@ internal class Server(internal std: String, internal prelude: String) {
                 ("typeDefinitionProvider", jbool(true)),
                 ("implementationProvider", jbool(true)),
                 ("inlayHintProvider", jbool(true)),
+                ("executeCommandProvider", jobj([("commands", jstrs([ANNOTATE, UNANNOTATE]))])),
                 ("callHierarchyProvider", jbool(true)),
                 ("typeHierarchyProvider", jbool(true)),
                 ("codeActionProvider", jobj([("codeActionKinds", jstrs(["quickfix", "refactor.extract", "refactor.inline", "refactor.rewrite", "source.fixAll.dovy"]))])),
@@ -539,6 +545,7 @@ internal class Server(internal std: String, internal prelude: String) {
             "textDocument/references"           -> referencesOf(params)
             "textDocument/implementation"       -> implementation(params)
             "textDocument/inlayHint"            -> inlayHints(params)
+            "workspace/executeCommand"          -> executeCommand(params)
             "textDocument/codeAction"           -> codeActions(params)
             "textDocument/prepareCallHierarchy" -> prepareHierarchy(params, false)
             "textDocument/prepareTypeHierarchy" -> prepareHierarchy(params, true)
@@ -1656,7 +1663,43 @@ internal class Server(internal std: String, internal prelude: String) {
             let pos = f.lines.position(h.0, utf8)
             out.add(jobj([("position", jobj([("line", jint(pos.0)), ("character", jint(pos.1))])), ("label", jstr(h.1)), ("kind", jint(if h.2 then 1 else 2)), ("paddingRight", jbool(not h.2))]))
         }
+        // What the last recording says of the lines asked for.
+        let shown = profile
+        let path = projects[at.0].paths[at.1]
+        if shown != null and path != null {
+            let first = f.lines.position(s, utf8).0
+            let last = f.lines.position(e, utf8).0
+            for note in shown.notes(path, f.text) {
+                if note.line >= first and note.line <= last {
+                    let end = f.lines.position(f.lines.offset(note.line, 1000000000, utf8), utf8)
+                    out.add(jobj([("position", jobj([("line", jint(note.line)), ("character", jint(end.1))])), ("label", jstr(note.label)), ("tooltip", jstr(note.tooltip)), ("paddingLeft", jbool(true))]))
+                }
+            }
+        }
         return replied(jarr(out))
+    }
+
+    // `dovy.profile.annotate` shows a recording in the sources, in place of
+    // the one before; `dovy.profile.clear` shows none.
+    internal fun executeCommand(params: JsonValue): Reply {
+        let command = asStr(params.get("command")) ?? ""
+        var answer = JsonValue.Null
+        if command == ANNOTATE {
+            let found = match readAnnotations(asList(params.get("arguments")).first) {
+                Ok(a)  -> a
+                Err(e) -> return failed(REQUEST_FAILED, e)
+            }
+            answer = jobj([("lines", jint(found.count())), ("changed", jstrs(found.changed.map { p -> pathToUri(p) }))])
+            profile = found
+        } else if command == UNANNOTATE {
+            profile = null
+        } else {
+            return failed(INVALID_PARAMS, "`$command` is not a command of this server")
+        }
+        if refreshesHints {
+            send(jobj([("jsonrpc", jstr("2.0")), ("id", jstr("refresh-hints")), ("method", jstr("workspace/inlayHint/refresh"))]))
+        }
+        return replied(answer)
     }
 
     internal fun referencesOf(params: JsonValue): Reply {
