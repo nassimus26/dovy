@@ -10,8 +10,8 @@
 <div id="dovy-ui"></div>
 <script type="module">
 globalThis.dovyCode = String(parent.dovyCode ?? "");
-import { start } from "./sketch.js";
-globalThis.dovyProgram = await start();
+import { start } from "./sketch.js?v=613330970";
+globalThis.dovyProgram = await start({ source: new URL("sketch.wasm?v=613330970", location.href) });
 </script>
 </body>
 </html>

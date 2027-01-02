@@ -293,7 +293,7 @@ internal fun Drawing() {
 - `petals` and `colour` are states. Moving the slider runs again the card that reads `petals.value`, and only what changed is drawn.
 - The first argument of a `Canvas` is what a screen reader says, and what a test finds: `screen.find(byLabel("A flower with 8 petals"))`.
 
-Open it with the `main` above and `Drawing()` in place of `BookingForm`. Built for the web, the same drawing runs on the [demo page](https://dovy.cc/demo.html#window), where you can move the slider. The project is [products/ui/examples/drawing](../products/ui/examples/drawing).
+Open it with the `main` above and `Drawing()` in place of `BookingForm`. Two smaller drawings run in your browser on the [home page](https://dovy.cc/index.html#tab=ui), where you can edit their code. The project is [products/ui/examples/drawing](../products/ui/examples/drawing).
 
 ## Where next
 
