@@ -8,6 +8,7 @@
 import codegen.{mapped, Mapped, CpuRecording}
 import fs
 import mir.Program
+import os
 
 // Under this share of matched samples, in percent, the build warns.
 const FEW: Int = 50
@@ -62,9 +63,60 @@ fun isRecording(path: String): Bool {
     return text.startsWith("dovyrec ") or text.startsWith("flight ")
 }
 
+// Where `dovyc bench --cpu-profile` writes its recordings when `--pgo auto`
+// runs it, instead of `target/test/profiles`.
+internal const PROFILES: String = "DOVY_PROFILES_DIR"
+
+// The recordings in the directory `dir`.
+fun recordedIn(dir: String): List<String> {
+    var found: List<String> = []
+    for name in fs.list(dir).ok() ?? [] {
+        if name.endsWith(".dovyrec") {
+            found.add(fs.join(dir, name))
+        }
+    }
+    found.sort()
+    return found
+}
+
+// `--pgo auto`: runs the `bench` blocks of the project at `root`, with the
+// options `more` of this build, and gives the recordings of them.
+internal fun benchmarksOf(root: String, more: List<String>): Result<List<String>, String> {
+    let dir = fs.join(fs.join(root, "target"), "pgo-auto")
+    match fs.createDir(dir, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    for old in recordedIn(dir) {
+        match fs.remove(old) {
+            Ok(_)  -> {}
+            Err(e) -> return Err("cannot remove $old: ${e.message}")
+        }
+    }
+    printError("pgo: running the project's benchmarks")
+    let me = os.executablePath() ?? return Err("where this compiler is is not known")
+    var args = ["bench", "--cpu-profile"]
+    args.addAll(more)
+    let env: Map<String, String?> = [PROFILES: dir]
+    let out = match os.run(me, args, dir = root, env = env, err = os.Redirect.Inherit) {
+        Ok(o)  -> o
+        Err(e) -> return Err("cannot run the benchmarks: ${e.message}")
+    }
+    if not out.success {
+        printError(out.stdout.trimEnd())
+        return Err("`--pgo auto` needs the project's benchmarks to pass")
+    }
+    let found = recordedIn(dir)
+    if found.isEmpty {
+        return Err("`--pgo auto` records the project's `bench` blocks, and it has none: write one, or record the program with `dovy profile cpu` and build with `--pgo FILE.dovyrec`")
+    }
+    return Ok(found)
+}
+
 // The profile of `program` that `files` give together, having said how much
-// of them it still is.
-internal fun sampledProfile(program: Program, files: List<String>): Result<Mapped, String> {
+// of them it still is. `bench`: they are of its benchmarks, of which one may
+// have been too short to be seen, or asked for other recordings.
+internal fun sampledProfile(program: Program, files: List<String>, bench: Bool): Result<Mapped, String> {
     let all = CpuRecording()
     for file in files {
         let bytes = match fs.readBytes(file) {
@@ -72,18 +124,21 @@ internal fun sampledProfile(program: Program, files: List<String>): Result<Mappe
             Err(e) -> return Err("cannot read $file: ${e.message}")
         }
         let wrong = all.add(textOfBytes(bytes), file)
-        if wrong != null {
+        if wrong != null and not bench {
             return Err(wrong)
         }
     }
     let found = mapped(program, all)
     let from = if files.count == 1 then "1 recording" else "${files.count} recordings"
+    if found.matched == 0 and bench {
+        return Err("the benchmarks spent no time that was seen in functions of the program: give them more to do")
+    }
     if found.matched == 0 {
         return Err("none of the ${found.samples} samples of $from are of functions and lines of this program: is it a recording of another one?")
     }
     let share = found.matched * 100 / found.samples
     printError("pgo: $share% of the samples matched (${found.matched} of ${found.samples}, $from)")
-    if share < FEW {
+    if share < FEW and not bench {
         printError("warning: the sources have changed much since the recording, or it is of another program; the rest is optimized without a profile: record it again with `dovy profile cpu`")
     }
     return Ok(found)

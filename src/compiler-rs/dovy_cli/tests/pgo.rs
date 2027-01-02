@@ -440,3 +440,51 @@ fun main() {
     let weights = ir.lines().filter(|l| l.contains("!{!\"branch_weights\", ") && !l.contains("i32 2000"));
     assert!(weights.count() > 0, "no branch weights in the IR");
 }
+
+/// `--pgo auto`: the project's `bench` blocks are run and recorded, and the
+/// program is built for what they did.
+#[test]
+fn the_benchmarks_of_a_project_are_a_profile() {
+    if dovy_codegen_llvm::find_clang().is_err() {
+        eprintln!("skipped: no clang");
+        return;
+    }
+    let kept = tempfile::tempdir().unwrap();
+    let dir = kept.path();
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("dovy.toml"), "[package]\nname = \"mixer\"\nversion = \"0.1.0\"\n").unwrap();
+    let program = "fun mixed(n: Int): Int {
+    var t = 0
+    for i in 0..<n {
+        t = t * 31 % 1000003 + i % 7
+    }
+    return t
+}
+
+fun main() {
+    print(mixed(10))
+}
+";
+    std::fs::write(dir.join("src/main.dovy"), program).unwrap();
+    let build = || dovy(dir, &["build", "--release", "--pgo", "auto"]);
+    let out = build();
+    assert!(
+        !out.status.success() && text(&out.stderr).contains("`bench` blocks, and it has none"),
+        "{}",
+        text(&out.stderr)
+    );
+    let bench = "import perf.{measure, consume}\n\nbench \"mixing\" {\n    measure { consume(mixed(200000)) }\n}\n";
+    std::fs::write(dir.join("src/main_test.dovy"), bench).unwrap();
+    let out = build();
+    let err = text(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("pgo: running the project's benchmarks") && err.contains("% of the samples matched"), "{err}");
+    let profile = std::fs::read_to_string(dir.join("target/release/mixer.samples.prof")).unwrap();
+    assert!(profile.contains("5mixed:"), "{profile}");
+    let exe = dir.join(format!("target/release/mixer{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(text(&Command::new(exe).output().unwrap().stdout), "357609\n");
+    // Alone, a file has no benchmarks.
+    std::fs::write(dir.join("alone.dovy"), program).unwrap();
+    let out = dovy(dir, &["build", "--release", "--pgo", "auto", "alone.dovy"]);
+    assert!(text(&out.stderr).contains("a single file has none"), "{}", text(&out.stderr));
+}

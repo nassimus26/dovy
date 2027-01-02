@@ -896,9 +896,11 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     }
     let dot = dotFeatures(cpu, triple)
     // Recordings of the profiler, as a profile of this program.
-    let samples = if profile.2.isEmpty then null else sampledProfile(program, profile.2)?
-    let samplesPath = absolutePath(fs.join(if unit.outDir != "" then unit.outDir else ".", "${unit.name}.samples.prof"))
+    let samples = if profile.2.isEmpty then null else sampledProfile(program, profile.2, request.pgo == ["auto"])?
+    let samplesDir = absolutePath(if unit.outDir != "" then releaseDir(unit.outDir, request.release) else ".")
+    let samplesPath = fs.join(samplesDir, "${unit.name}.samples.prof")
     if samples != null {
+        _ = fs.createDir(samplesDir, parents = true)
         if fs.writeText(samplesPath, samples.text).ok() == null {
             return Err("cannot write $samplesPath")
         }
@@ -2222,9 +2224,23 @@ fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?,
     if not request.release {
         return Err("`--pgo` is for release builds: add `--release`")
     }
-    let recordings = recordingsOf(request.pgo)?
-    if not recordings.isEmpty and isWasm(unit.target) {
+    let auto = request.pgo == ["auto"]
+    var recordings = if auto then [] else recordingsOf(request.pgo)?
+    if (auto or not recordings.isEmpty) and isWasm(unit.target) {
         return Err("`--pgo` with a recording is not supported for ${targetName(unit.target)}")
+    }
+    if auto {
+        if unit.root == "" {
+            return Err("`--pgo auto` runs the `bench` blocks of a project, and a single file has none; give a recording of `dovy profile cpu` instead")
+        }
+        var more = ["--std", absolutePath(request.std), "--prelude", absolutePath(request.prelude)]
+        if request.runtime != "" {
+            more.addAll(["--runtime", absolutePath(request.runtime)])
+        }
+        if request.offline {
+            more.add("--offline")
+        }
+        recordings = benchmarksOf(absolutePath(unit.root), more)?
     }
     let pgo = request.pgo[0]
     if pgo == "record" {
@@ -2234,9 +2250,6 @@ fun profileOf(request: BuildRequest, unit: BuildUnit): Result<(String?, String?,
             Err(e) -> return Err("cannot create $dir: ${e.message}")
         }
         return Ok((dir, null, []))
-    }
-    if pgo == "auto" {
-        return Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; until then, build with `--pgo record`, run the program on typical work, and build with the recording")
     }
     let out = if unit.outDir != "" then unit.outDir else "."
     match fs.createDir(out, parents = true) {

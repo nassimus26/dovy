@@ -1238,6 +1238,7 @@ fun pageOf(recording: String): String = "${recording.dropLast(8)}.html"
 fun testProfiles(tests: List<TestDecl>, toRun: List<Int>, args: TestRequest, outDir: String): Map<Int, Profiled> {
     var out: Map<Int, Profiled> = [:]
     var names: List<String> = []
+    let dir = os.env(PROFILES) ?? fs.join(outDir, "profiles")
     for k in toRun {
         let all = if args.cpuProfile then TestProfile(true, false, false) else null
         let what = tests[k].profile ?? all ?? continue
@@ -1265,7 +1266,7 @@ fun testProfiles(tests: List<TestDecl>, toRun: List<Int>, args: TestRequest, out
         if same > 0 {
             name = "$name-${same + 1}"
         }
-        out[k] = Profiled(what, fs.join(fs.join(outDir, "profiles"), "$name.dovyrec"))
+        out[k] = Profiled(what, fs.join(dir, "$name.dovyrec"))
     }
     return out
 }

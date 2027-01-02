@@ -461,6 +461,29 @@ fn the_dovy_compiler_follows_a_recording_as_the_rust_compiler_does() {
     assert!(!ok && err.contains("is a recording of waits"), "{err}");
     let (ok, _, err) = build(&["--pgo", "prod.dovyrec", "--pgo", "record"]);
     assert!(!ok && err.contains("`--pgo` is given more than once"), "{err}");
+
+    // `--pgo auto`: the benchmarks of a project, run and recorded.
+    let project = dir.join("mixer");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("dovy.toml"), "[package]\nname = \"mixer\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        project.join("src/main.dovy"),
+        "fun mixed(n: Int): Int {\n    var t = 0\n    for i in 0..<n { t = t * 31 % 1000003 + i % 7 }\n    return t\n}\n\nfun main() {\n    print(mixed(10))\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main_test.dovy"),
+        "import perf.{measure, consume}\n\nbench \"mixing\" {\n    measure { consume(mixed(200000)) }\n}\n",
+    )
+    .unwrap();
+    let mut command = Command::new(&exe);
+    command.args(["build", "--release", "--pgo", "auto", "mixer"]);
+    command.arg("--std").arg(&std).arg("--prelude").arg(&prelude).arg("--runtime").arg(&runtime);
+    let (ok, _, err) = run(&mut command, &[]);
+    assert!(ok && err.contains("pgo: running the project's benchmarks"), "{err}");
+    assert!(err.contains("% of the samples matched"), "{err}");
+    let profile = std::fs::read_to_string(project.join("target/release/mixer.samples.prof")).unwrap();
+    assert!(profile.contains("5mixed:"), "{profile}");
 }
 
 /// What a conformance program printed, its status and its error output

@@ -646,8 +646,9 @@ struct BuildArgs {
     /// a path (the recorded directory, a `.profraw` or a `.profdata`)
     /// optimizes with that profile. So does a `.dovyrec` that `dovy profile
     /// cpu` made of any running build, or a directory of them (20.9): the
-    /// option may be repeated to merge several.
-    #[arg(long, value_name = "record|PATH")]
+    /// option may be repeated to merge several. `auto` runs the project's
+    /// `bench` blocks and optimizes for what they did.
+    #[arg(long, value_name = "record|auto|PATH")]
     pgo: Vec<String>,
     /// For `wasm32-web`: put the first frame of a Dovy-UI program in its
     /// page, as an image and static HTML, for search engines and until the
@@ -1093,7 +1094,7 @@ fn command(cli: Cli) -> ExitCode {
                 if !pgo.is_empty() {
                     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
                     let files = pgo::recordings(&pgo, &cwd)?.ok_or_else(|| "not a recording".to_string())?;
-                    print!("{}", pgo::sampled(&program, &files)?.text);
+                    print!("{}", pgo::sampled(&program, &files, false)?.text);
                     let mut options = dovy_codegen::Options::new("module");
                     options.profile = dovy_codegen::Profile::Samples { data: PathBuf::new(), hot: Default::default() };
                     let ir = dovy_codegen_llvm::emit_ir_with(&program, &triple, &options)
@@ -2498,12 +2499,20 @@ fn profile(
         return Err("`--pgo` is for release builds: add `--release`".to_string().into());
     }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    if let Some(files) = pgo::recordings(&args.pgo, &cwd)? {
+    let auto = args.pgo == ["auto"];
+    let given = if auto { Some(Vec::new()) } else { pgo::recordings(&args.pgo, &cwd)? };
+    if let Some(mut files) = given {
         let target = targets::current();
         if targets::small(target) || targets::board(target) {
             return Err(format!("`--pgo` with a recording is not supported for {}", targets::name_of(target)).into());
         }
-        let found = pgo::sampled(program, &files)?;
+        if auto {
+            let Some(root) = &unit.root else {
+                return Err("`--pgo auto` runs the `bench` blocks of a project, and a single file has none; give a recording of `dovy profile cpu` instead".to_string().into());
+            };
+            files = pgo::benchmarks(&cwd.join(root), deps_options().offline)?;
+        }
+        let found = pgo::sampled(program, &files, auto)?;
         let path = cwd.join(&unit.out_dir).join(format!("{}.samples.prof", unit.name));
         std::fs::create_dir_all(&unit.out_dir)
             .and_then(|()| std::fs::write(&path, &found.text))
@@ -2524,10 +2533,6 @@ fn profile(
             std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
             Ok(dovy_codegen::Profile::Record(dir))
         }
-        "auto" => Err("`--pgo auto` records the project's benchmarks, which arrive with `dovy bench`; \
-             until then, build with `--pgo record`, run the program on typical work, and build with the recording"
-            .to_string()
-            .into()),
         path => {
             std::fs::create_dir_all(&unit.out_dir)
                 .map_err(|e| format!("cannot create {}: {e}", unit.out_dir.display()))?;
