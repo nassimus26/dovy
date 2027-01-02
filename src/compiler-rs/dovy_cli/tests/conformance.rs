@@ -150,6 +150,15 @@ fn mixed_builds_run_as_specified() {
     run_suite(Mode::Mixed);
 }
 
+/// Held while `name` runs: the modes run beside each other, and a program
+/// names its files after the clock, which two processes on Windows may read
+/// at the same instant. Each would then change the other's files.
+fn alone(name: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    type Held = std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>;
+    static RUNNING: std::sync::LazyLock<std::sync::Mutex<Held>> = std::sync::LazyLock::new(Default::default);
+    RUNNING.lock().unwrap().entry(name.to_string()).or_default().clone()
+}
+
 fn run_suite(mode: Mode) {
     let release = mode == Mode::Release;
     // Mixed builds run beside the others: their programs are built in a
@@ -220,6 +229,8 @@ fn run_suite(mode: Mode) {
         // `dovy run` runs programs in the `dev` profile (24.3).
         let run_env = [("DOVY_PROFILE", "dev")];
         let linked = built.status.success();
+        let running = alone(name);
+        let running = running.lock().unwrap_or_else(|e| e.into_inner());
         let out = if linked {
             let mut out = execute(&exe, &dir, &args, input.clone(), &run_env);
             out.stderr = [build_err.as_bytes(), &out.stderr].concat();
@@ -241,6 +252,7 @@ fn run_suite(mode: Mode) {
                 ));
             }
         }
+        drop(running);
         let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
         // `name.status`: the exit status `main` gives, with what it wrote
         // on the standard error in `name.stderr`.
