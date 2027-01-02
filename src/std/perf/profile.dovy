@@ -382,11 +382,17 @@ class Kept(let path: String, cpu: Bool, memory: Bool, locks: Bool) : Closeable {
 }
 
 // The places that allocated while `p` recorded, for the message of a check
-// that fails; nothing when it could not record.
-internal fun allocatedAt(p: Profiler): String {
+// that fails, and the bytes that were asked for, which the counters round up
+// to what the system gave; nothing when it could not record.
+internal fun allocatedAt(p: Profiler): (bytes: Int?, sites: String) {
+    let all = p.recording().allocations(1000)
+    var bytes = 0
+    for a in all {
+        bytes += a.bytes
+    }
     let text = StringBuilder()
-    for a in p.recording().allocations(5) {
+    for a in all.take(5) {
         text.append("\n  ${a.place}: ${a.blocks} (${a.bytes} bytes)")
     }
-    return text.build()
+    return (if all.isEmpty { null } else { bytes }, text.build())
 }

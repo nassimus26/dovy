@@ -413,7 +413,8 @@ pub fun assertMaxAllocations<T>(n: Int, body: () -> T): T {
     if c.allocatedBlocks > n {
         let most = if n == 0 { "none" } else { "at most $n" }
         let blocks = if c.allocatedBlocks == 1 { "1 heap block" } else { "${c.allocatedBlocks} heap blocks" }
-        fail("expected $most, but the block allocated $blocks (${c.allocatedBytes} bytes)${allocatedAt(sites)}")
+        let at = allocatedAt(sites)
+        fail("expected $most, but the block allocated $blocks (${at.bytes ?? c.allocatedBytes} bytes)${at.sites}")
     }
     return result
 }
