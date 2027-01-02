@@ -236,7 +236,8 @@ def metrics():
     w = m.pairwise
     out["PAIRS"] = np.concatenate([f.ravel() for f in (
         w.euclidean_distances(q, x[:4]), w.manhattan_distances(q, x[:4]), w.cosine_distances(q, x[:4]),
-        w.cosine_similarity(q, x[:4]), w.linear_kernel(q, x[:4]), w.rbf_kernel(q, x[:4]), w.polynomial_kernel(q, x[:4]),
+        w.cosine_similarity(q, x[:4]), w.linear_kernel(q, x[:4]), w.rbf_kernel(q, x[:4]),
+        w.rbf_kernel(q, x[:4], gamma=0.3), w.polynomial_kernel(q, x[:4]),
         w.sigmoid_kernel(q, x[:4]), w.laplacian_kernel(q, x[:4]))])
     return out
 
@@ -522,6 +523,139 @@ def text():
     out["L1"], out["L1_START"] = m.coef_, m.intercept_
     m = lm.LogisticRegression(C=0.3, l1_ratio=0.5, solver="saga", tol=1e-12, max_iter=200000).fit(a, ya)
     out["ELASTIC"] = m.predict_proba(a)
+    return out
+
+
+@topic
+def general():
+    from sklearn import linear_model as lm, discriminant_analysis as da, kernel_ridge, isotonic, calibration, naive_bayes, svm
+    from scipy import sparse
+    x, y = line(40, 4, 71)
+    xc, yc = data(45, 3, 72, spread=1.5)
+    two = yc < 2
+    out = {"X": x, "Y": y, "XC": xc, "YC": yc, "XT": xc[two], "YT": yc[two]}
+    both = lambda m: np.append(m.coef_, m.intercept_)
+    kw = dict(shuffle=False, max_iter=30, tol=1e-3)
+    for loss in ("hinge", "squared_hinge", "log_loss", "modified_huber"):
+        # The squared losses take steps too large for the default rate here.
+        small = dict(learning_rate="constant", eta0=0.01) if loss in ("squared_hinge", "modified_huber") else {}
+        out["SGD_" + loss.upper()] = both(lm.SGDClassifier(loss=loss, alpha=0.01, **kw, **small).fit(xc, yc))
+    m = lm.SGDClassifier(loss="modified_huber", alpha=0.01, class_weight="balanced", learning_rate="constant", eta0=0.01, **kw).fit(xc[:40], yc[:40])
+    out["SGD_CHANCES"] = m.predict_proba(xc)
+    out["SGD_ELASTIC"] = both(lm.SGDClassifier(alpha=0.02, penalty="elasticnet", l1_ratio=0.4, **kw).fit(xc[two], yc[two]))
+    out["SGD_AVERAGE"] = both(lm.SGDClassifier(alpha=0.02, average=True, **kw).fit(xc[two], yc[two]))
+    out["SGD_SPARSE"] = both(lm.SGDClassifier(alpha=0.02, **kw).fit(sparse.csr_matrix(xc), yc))
+    out["SGD_ADAPTIVE"] = both(lm.SGDClassifier(alpha=0.02, learning_rate="adaptive", eta0=0.1, shuffle=False, max_iter=400).fit(xc[two], yc[two]))
+    out["PERCEPTRON"] = both(lm.Perceptron(**kw).fit(xc, yc))
+    out["SGD_SQUARED"] = both(lm.SGDRegressor(**kw).fit(x, y))
+    out["SGD_HUBER"] = both(lm.SGDRegressor(loss="huber", epsilon=0.5, **kw).fit(x, y))
+    out["SGD_EPSILON"] = both(lm.SGDRegressor(loss="epsilon_insensitive", epsilon=0.2, learning_rate="constant", eta0=0.02, penalty="l1", alpha=0.01, **kw).fit(x, y))
+    wild = y.copy()
+    wild[::9] += 40
+    out["WILD"] = wild
+    m = lm.HuberRegressor(tol=1e-9, max_iter=10000).fit(x, wild)
+    out["HUBER"] = np.append(both(m), m.scale_)
+    counts = np.round(np.exp(0.2 * y + 0.5))
+    amounts = np.round(np.exp(0.15 * y) + 0.05, 3)
+    out["N_EVENTS"], out["AMOUNTS"] = counts, amounts
+    for name, m, t in (
+        ("POISSON", lm.PoissonRegressor(alpha=0.1, tol=1e-9, max_iter=5000), counts),
+        ("GAMMA", lm.GammaRegressor(alpha=0.1, tol=1e-9, max_iter=5000), amounts),
+        ("TWEEDIE", lm.TweedieRegressor(power=1.5, alpha=0.1, tol=1e-9, max_iter=5000), counts),
+        ("TWEEDIE_0", lm.TweedieRegressor(power=0, alpha=0.1, tol=1e-9, max_iter=5000), y),
+    ):
+        m.fit(x, t)
+        out[name] = np.append(both(m), m.score(x, t))
+    m = lm.BayesianRidge().fit(x, y)
+    out["BAYESIAN"] = np.append(both(m), [m.alpha_, m.lambda_])
+    out["BAYESIAN_STD"] = m.predict(x[:8], return_std=True)[1]
+    out["KERNEL_RIDGE"] = kernel_ridge.KernelRidge(alpha=0.5, kernel="rbf", gamma=0.3).fit(x, y).predict(x[::3] + 0.1)
+    r = np.random.RandomState(73)
+    a = np.round(r.uniform(0, 5, 30), 1)
+    b = np.round(a + r.normal(size=30), 3)
+    at = np.linspace(-0.5, 5.5, 23)
+    out["ISO_X"], out["ISO_Y"], out["ISO_AT"] = a, b, at
+    out["ISOTONIC"] = isotonic.IsotonicRegression().fit(a, b).predict(at)
+    out["ISOTONIC_DOWN"] = isotonic.IsotonicRegression(increasing=False, out_of_bounds="clip", y_min=-4).fit(a, -b).predict(at)
+    m = da.LinearDiscriminantAnalysis().fit(xc, yc)
+    out["LDA"], out["LDA_MAP"], out["LDA_RATIO"] = m.predict_proba(xc), np.abs(m.transform(xc)), m.explained_variance_ratio_
+    m = da.LinearDiscriminantAnalysis(priors=[0.7, 0.3]).fit(xc[two], yc[two])
+    out["LDA_TWO"], out["LDA_TWO_COEF"] = m.predict_proba(xc), both(m)
+    out["QDA"] = da.QuadraticDiscriminantAnalysis().fit(xc, yc).predict_proba(xc)
+    out["QDA_TWO"] = da.QuadraticDiscriminantAnalysis(reg_param=0.2).fit(xc[two], yc[two]).decision_function(xc)
+    big, yb = data(90, 3, 74, spread=2.0)
+    out["XB"], out["YB"] = big, yb
+    out["CALIBRATED"] = calibration.CalibratedClassifierCV(naive_bayes.GaussianNB(), cv=3).fit(big, yb).predict_proba(big)
+    out["CALIBRATED_ISO"] = calibration.CalibratedClassifierCV(naive_bayes.GaussianNB(), cv=3, method="isotonic").fit(big, yb).predict_proba(big)
+    t = yb > 0
+    out["CALIBRATED_MARGIN"] = calibration.CalibratedClassifierCV(svm.LinearSVC(tol=1e-10, max_iter=10 ** 6), cv=3).fit(big, t).predict_proba(big)
+    p = naive_bayes.GaussianNB().fit(big, t).predict_proba(big)[:, 1]
+    out["CHANCE"] = p
+    p = np.array([float(f"{v:.10g}") for v in p])
+    out["CURVE"] = np.concatenate(calibration.calibration_curve(t, p, n_bins=5, strategy="uniform"))
+    out["CURVE_EVEN"] = np.concatenate(calibration.calibration_curve(t, p, n_bins=4, strategy="quantile"))
+    return out
+
+
+@topic
+def network():
+    from sklearn import neural_network as nn, manifold
+    from sklearn.datasets import load_iris
+    x, y = data(40, 4, 81, spread=1.5)
+    two = (y > 0).astype(float)
+    t = np.round(x[:, 0] - 0.5 * x[:, 1] * x[:, 2], 3)
+    out = {"X": x, "Y": y, "T": t}
+    flat = lambda m: np.concatenate([np.concatenate([c.ravel(), b]) for c, b in zip(m.coefs_, m.intercepts_)])
+
+    # One pass from scikit-learn's own start, then six more from there.
+    def steps(name, m, target):
+        m.set_params(warm_start=True, shuffle=False, max_iter=1, random_state=0)
+        m.fit(x, target)
+        out[name + "_FROM"] = flat(m)
+        m.set_params(max_iter=6)
+        m.fit(x, target)
+        out[name + "_TO"] = flat(m)
+        out[name + "_LOSS"] = m.loss_curve_[-6:]
+        out[name + "_SAID"] = m.predict_proba(x) if hasattr(m, "predict_proba") else m.predict(x)
+    steps("ADAM", nn.MLPClassifier((5, 3), batch_size=16, learning_rate_init=0.02), y)
+    steps("MOMENTUM", nn.MLPClassifier((4,), activation="tanh", solver="sgd", batch_size=15, learning_rate_init=0.05, alpha=0.01), two)
+    steps("REGRESSION", nn.MLPRegressor(hidden_layer_sizes=(4,), activation="logistic", learning_rate_init=0.05, alpha=0.1), t)
+    out["ISOMAP"] = manifold.Isomap(n_neighbors=8).fit_transform(x)
+    out["SPECTRAL"] = manifold.SpectralEmbedding(affinity="rbf", gamma=0.2, eigen_solver="arpack", random_state=0).fit_transform(x)
+    iris = load_iris()
+    some = iris.data[::3] + np.arange(50)[:, None] * 1e-4
+    m = manifold.TSNE(method="exact", perplexity=10, init="pca")
+    e = m.fit_transform(some)
+    out["TSNE_KL"] = [m.kl_divergence_]
+    out["TRUST"] = [manifold.trustworthiness(x, x[:, :2], n_neighbors=5)]
+    out["IRIS_SUMS"] = np.append(iris.data.sum(axis=0), [(iris.data[:, j] * iris.target).sum() for j in range(4)])
+    return out
+
+
+@topic
+def facade():
+    """The same calls as learn_facade.dovy, which writes them as scikit-learn does."""
+    from sklearn import svm, linear_model as lm, model_selection as ms, metrics as m, ensemble as e, preprocessing as p
+    from sklearn import neighbors, pipeline, impute, compose, decomposition
+    x, y = data(60, 3, 91, spread=1.5)
+    out = {"X": x, "Y": y}
+    out["SCORES"] = ms.cross_val_score(svm.SVC(C=2.0, kernel="poly", degree=2, tol=1e-8), x, y, cv=4)
+    out["MACRO"] = ms.cross_val_score(neighbors.KNeighborsClassifier(3, weights="distance", metric="manhattan"), x, y, scoring="f1_macro", cv=3)
+    g = ms.GridSearchCV(svm.SVC(tol=1e-8), {"C": [0.1, 1.0, 10.0], "gamma": [0.05, 0.5]}, cv=3).fit(x, y)
+    out["BEST"] = [g.best_params_["C"], g.best_params_["gamma"], g.best_score_]
+    out["HELD"] = ms.cross_val_predict(lm.RidgeClassifier(), x, y)
+    steps = pipeline.Pipeline([("fill", impute.SimpleImputer(strategy="median")), ("size", p.RobustScaler()), ("model", lm.LogisticRegression(C=0.5, tol=1e-10, max_iter=10000))])
+    out["CHANCES"] = steps.fit(x, y).predict_proba(x)
+    c = compose.ColumnTransformer([("a", p.StandardScaler(), [0, 2]), ("b", p.MinMaxScaler(), [1])])
+    out["COLUMNS"] = c.fit_transform(x)
+    said = neighbors.KNeighborsClassifier(5).fit(x, y).predict(x)
+    two = (y > 0).astype(float)
+    margin = x[:, 0] - x[:, 1]
+    out["METRICS"] = [m.f1_score(y, said, average="macro"), m.precision_score(y, said, average="weighted"), m.recall_score(y, said, average="micro"), m.cohen_kappa_score(y, said, weights="quadratic"), m.balanced_accuracy_score(y, said), m.roc_auc_score(two, margin), m.average_precision_score(two, margin), m.roc_auc_score(y, out["CHANCES"], multi_class="ovr"), m.adjusted_rand_score(y, said), m.silhouette_score(x, y)]
+    out["ROC"] = m.roc_curve(two, margin)[0]
+    out["BOOSTED"] = e.GradientBoostingRegressor(loss="huber", alpha=0.8, n_estimators=10, max_depth=2).fit(x[:, :1], margin).predict(x[:, :1])
+    out["SGD"] = np.append(*(lambda s: (s.coef_, s.intercept_))(lm.SGDRegressor(penalty="elasticnet", alpha=0.01, shuffle=False, max_iter=20).fit(x, margin)))
+    out["PCA"] = decomposition.PCA(n_components=2).fit(x).explained_variance_ratio_
     return out
 
 

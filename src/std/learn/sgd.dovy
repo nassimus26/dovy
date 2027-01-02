@@ -1,0 +1,320 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Linear models fitted one sample at a time, for more samples than the
+// exact solvers can take: scikit-learn's `SGDClassifier`, `SGDRegressor`
+// and `Perceptron`.
+
+import tensor.{Tensor, tensor}
+
+// What `SGDClassifier` lowers.
+pub enum SgdLoss {
+    // A linear support vector machine.
+    Hinge
+    SquaredHinge
+    // Logistic regression: gives probabilities.
+    Log
+    // As `Hinge`, smoother, and forgiving for samples far off.
+    ModifiedHuber
+    // Only the samples on the wrong side count.
+    Perceptron
+}
+
+// What `SGDRegressor` lowers.
+pub enum SgdRegressionLoss {
+    SquaredError
+    // Squared up to `epsilon`, absolute past it.
+    Huber(epsilon: f64)
+    // Nothing up to `epsilon`, absolute past it.
+    EpsilonInsensitive(epsilon: f64)
+}
+
+// How far each step goes, at step `t`.
+pub enum LearningRate {
+    // Falls with `t`, from the penalty alone.
+    Optimal
+    // `eta0 / t ^ power`.
+    InverseScaling(eta0: f64, power: f64)
+    Constant(eta0: f64)
+    // `eta0`, a fifth of it each time the loss no longer falls.
+    Adaptive(eta0: f64)
+}
+
+// How the samples are gone through, shared by the models.
+internal value Passes(internal alpha: f64, internal l1Ratio: f64, internal fitIntercept: Bool, internal maxIter: Int, internal tolerance: f64, internal patience: Int, internal rate: LearningRate, internal shuffle: Bool, internal seed: Int, internal average: Bool, internal biasDecay: f64)
+
+internal value Descent(internal coef: List<f64>, internal intercept: f64, internal passes: Int)
+
+// Descends over `x` and its targets; `of` gives the loss and its slope
+// for a target and a prediction. `weights` are those of the samples.
+internal fun descend(x: Sparse, y: List<f64>, weights: List<f64>, how: Passes, of: (f64, f64) -> (f64, f64)): Descent {
+    let (n, d) = (x.rows, x.columns)
+    // The weights are `scale` times `w`, so that the penalty costs no
+    // pass over the features.
+    var w = repeatedF(0.0, d)
+    var scale = 1.0
+    var squares = 0.0
+    var b = 0.0
+    var meanW = repeatedF(0.0, d)
+    var meanB = 0.0
+    var owed = repeatedF(0.0, d)
+    var due = 0.0
+    var t = 1.0
+    var eta = match how.rate {
+        LearningRate.Optimal -> 0.0
+        LearningRate.InverseScaling(eta0, _) -> eta0
+        LearningRate.Constant(eta0) -> eta0
+        LearningRate.Adaptive(eta0) -> eta0
+    }
+    var first = 0.0
+    if how.rate == LearningRate.Optimal {
+        if how.alpha <= 0.0 {
+            fail("the optimal learning rate needs a penalty alpha above 0")
+        }
+        let typical = (1.0 / how.alpha.sqrt()).sqrt()
+        first = larger(1.0, of(1.0, -typical).1) / (typical * how.alpha)
+    }
+    var random = Random(seed = how.seed)
+    var best = 1.0 / 0.0
+    var without = 0
+    var passes = 0
+    while passes < how.maxIter {
+        passes += 1
+        var total = 0.0
+        for i in if how.shuffle { random.permutation(n) } else { allRows(n) } {
+            let p = scale * x.dotRow(i, w) + b
+            match how.rate {
+                LearningRate.Optimal -> { eta = 1.0 / (how.alpha * (first + t - 1.0)) }
+                LearningRate.InverseScaling(eta0, power) -> { eta = eta0 / t.pow(power) }
+                else -> {}
+            }
+            let (loss, slope) = of(y[i], p)
+            total += loss
+            if how.alpha > 0.0 {
+                var size = 0.0
+                if how.l1Ratio > 0.0 {
+                    for e in w {
+                        size += e.abs()
+                    }
+                }
+                total += how.alpha * ((1.0 - how.l1Ratio) * 0.5 * squares + how.l1Ratio * size * scale)
+            }
+            let step = -eta * within(slope, -1e12, 1e12) * weights[i]
+            if how.alpha > 0.0 {
+                let shrink = larger(0.0, 1.0 - (1.0 - how.l1Ratio) * eta * how.alpha)
+                scale *= shrink
+                squares *= shrink * shrink
+                if scale < 1e-9 {
+                    for j in 0..<d {
+                        w[j] = w[j] * scale
+                    }
+                    scale = 1.0
+                }
+            }
+            if step != 0.0 {
+                var cross = 0.0
+                var own = 0.0
+                for q in x.starts[i]..<x.starts[i + 1] {
+                    let j = x.indices[q]
+                    cross += w[j] * x.values[q]
+                    own += x.values[q] * x.values[q]
+                    w[j] = w[j] + step * x.values[q] / scale
+                }
+                squares += own * step * step + 2.0 * cross * scale * step
+                if how.fitIntercept {
+                    b += step * how.biasDecay
+                }
+            }
+            if how.average {
+                for j in 0..<d {
+                    meanW[j] = meanW[j] + (scale * w[j] - meanW[j]) / t
+                }
+                meanB += (b - meanB) / t
+            }
+            if how.l1Ratio > 0.0 and how.alpha > 0.0 {
+                // What each weight owes of the L1 penalty, paid when its
+                // feature is seen.
+                due += how.l1Ratio * eta * how.alpha
+                for q in x.starts[i]..<x.starts[i + 1] {
+                    let j = x.indices[q]
+                    let before = w[j]
+                    if before > 0.0 {
+                        w[j] = larger(0.0, before - (due + owed[j]) / scale)
+                    } else if before < 0.0 {
+                        w[j] = smaller(0.0, before + (due - owed[j]) / scale)
+                    }
+                    owed[j] = owed[j] + scale * (w[j] - before)
+                }
+            }
+            t += 1.0
+        }
+        let mean = total / f64(n)
+        if not mean.isFinite {
+            fail("the weights grew without limit: scale the features or lower the learning rate")
+        }
+        without = if mean > best - how.tolerance { without + 1 } else { 0 }
+        best = smaller(best, mean)
+        if without >= how.patience {
+            match how.rate {
+                LearningRate.Adaptive(_) -> {
+                    if eta <= 1e-6 {
+                        break
+                    }
+                    eta /= 5.0
+                    without = 0
+                }
+                else -> { break }
+            }
+        }
+    }
+    return if how.average { Descent(meanW, meanB, passes) } else { Descent(w.map { it * scale }, b, passes) }
+}
+
+internal fun lossOf(loss: SgdLoss, y: f64, p: f64): (f64, f64) {
+    let z = p * y
+    return match loss {
+        SgdLoss.Hinge -> if z <= 1.0 { (1.0 - z, -y) } else { (0.0, 0.0) }
+        SgdLoss.Perceptron -> if z <= 0.0 { (-z, -y) } else { (0.0, 0.0) }
+        SgdLoss.SquaredHinge -> if z < 1.0 { ((1.0 - z) * (1.0 - z), -2.0 * y * (1.0 - z)) } else { (0.0, 0.0) }
+        SgdLoss.Log -> (softplus(-z), -y * sigmoid(-z))
+        SgdLoss.ModifiedHuber -> if z >= 1.0 { (0.0, 0.0) } else if z >= -1.0 { ((1.0 - z) * (1.0 - z), -2.0 * y * (1.0 - z)) } else { (-4.0 * z, -4.0 * y) }
+    }
+}
+
+// A linear classifier fitted by stochastic gradient descent, one against
+// the others for more than two classes. Scale the features first. Works
+// on sparse samples as they are.
+pub class SGDClassifier(pub loss: SgdLoss = SgdLoss.Hinge, pub alpha: Penalty = 1e-4, pub l1Ratio: Share = 0.0, pub fitIntercept: Bool = true, pub maxIter: AtLeastOne = 1000, pub tolerance: f64 = 1e-3, pub patience: AtLeastOne = 5, pub rate: LearningRate = LearningRate.Optimal, pub shuffle: Bool = true, pub balanced: Bool = false, pub average: Bool = false, pub seed: Int = 0) : Scored {
+    pub var classes: List<Int> = []
+    // `[classes, features]`, or `[1, features]` for two classes.
+    pub var coef: Tensor<f64> = tensor([], [0, 0])
+    pub var intercept: Tensor<f64> = tensor([], [0])
+    // The most passes over the samples a class took.
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { learn(sparse(x), y, 1.0) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) { learn(x, y, 0.01) }
+
+    fun learn(x: Sparse, y: Tensor<f64>, decay: f64) {
+        let labels = labelsOf(y, x.rows, "SGDClassifier")
+        classes = severalClasses(labels, "SGDClassifier")
+        let each = if balanced { balancedWeights(encoded(labels).0, classes.count) } else { repeatedF(1.0, x.rows) }
+        let how = Passes(alpha, l1Ratio, fitIntercept, maxIter, tolerance, patience, rate, shuffle, seed, average, decay)
+        var w: List<f64> = []
+        var b: List<f64> = []
+        iterations = 0
+        for cl in againstTheRest(classes) {
+            // Against several others, only the class's own weight counts.
+            let weights = if classes.count == 2 { each } else { allRows(x.rows).map { if labels[it] == cl { each[it] } else { 1.0 } } }
+            let fitted = descend(x, labels.map { if it == cl { 1.0 } else { -1.0 } }, weights, how, { t, p -> lossOf(loss, t, p) })
+            w.addAll(fitted.coef)
+            b.add(fitted.intercept)
+            iterations = if fitted.passes > iterations { fitted.passes } else { iterations }
+        }
+        coef = tensor(w, [b.count, x.columns])
+        intercept = tensor(b, [b.count])
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef, intercept, "SGDClassifier")
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+
+    pub override fun marginsSparse(x: Sparse): Tensor<f64>? = sparseScores(x, coef, intercept.toList(), "SGDClassifier")
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = highestScore(sparseScores(x, coef, intercept.toList(), "SGDClassifier"), classes)
+
+    // Under `Log` and `ModifiedHuber` only.
+    pub override fun chances(x: Tensor<f64>): Chances? = probabilities(decisionFunction(x))
+
+    pub override fun chancesSparse(x: Sparse): Chances? = probabilities(sparseScores(x, coef, intercept.toList(), "SGDClassifier"))
+
+    fun probabilities(scores: Tensor<f64>): Chances? {
+        let each = match loss {
+            SgdLoss.Log -> scores.toList().map { sigmoid(it) }
+            SgdLoss.ModifiedHuber -> scores.toList().map { (within(it, -1.0, 1.0) + 1.0) / 2.0 }
+            else -> { return null }
+        }
+        let n = scores.shape[0]
+        let k = classes.count
+        var out: List<f64> = []
+        for r in 0..<n {
+            if k == 2 {
+                out.add(1.0 - each[r])
+                out.add(each[r])
+                continue
+            }
+            let row = each.slice(r * k, r * k + k)
+            var total = 0.0
+            for e in row {
+                total += e
+            }
+            out.addAll(if total > 0.0 { row.map { it / total } } else { repeatedF(1.0 / f64(k), k) })
+        }
+        return Chances(classes, tensor(out, [n, k]))
+    }
+}
+
+// Moves the boundary only for the samples on its wrong side.
+pub class Perceptron(pub maxIter: AtLeastOne = 1000, pub tolerance: f64 = 1e-3, pub shuffle: Bool = true, pub eta0: f64 = 1.0, pub seed: Int = 0) : Scored {
+    let model = SGDClassifier(SgdLoss.Perceptron, alpha = 0.0, maxIter = maxIter, tolerance = tolerance, rate = LearningRate.Constant(eta0), shuffle = shuffle, seed = seed)
+
+    pub get classes: List<Int> = model.classes
+    pub get coef: Tensor<f64> = model.coef
+    pub get intercept: Tensor<f64> = model.intercept
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) { model.fitSparse(x, y) }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = model.decisionFunction(x)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(x)
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = model.predictSparse(x)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(x, y)
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// A linear regressor fitted by stochastic gradient descent. Scale the
+// features first.
+pub class SGDRegressor(pub loss: SgdRegressionLoss = SgdRegressionLoss.SquaredError, pub alpha: Penalty = 1e-4, pub l1Ratio: Share = 0.0, pub fitIntercept: Bool = true, pub maxIter: AtLeastOne = 1000, pub tolerance: f64 = 1e-3, pub patience: AtLeastOne = 5, pub rate: LearningRate = LearningRate.InverseScaling(0.01, 0.25), pub shuffle: Bool = true, pub average: Bool = false, pub seed: Int = 0) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) { learn(sparse(x), y, 1.0) }
+
+    pub override fun fitSparse(x: Sparse, y: Tensor<f64>) { learn(x, y, 0.01) }
+
+    fun learn(x: Sparse, y: Tensor<f64>, decay: f64) {
+        let how = Passes(alpha, l1Ratio, fitIntercept, maxIter, tolerance, patience, rate, shuffle, seed, average, decay)
+        let fitted = descend(x, targets(y, x.rows, "SGDRegressor"), repeatedF(1.0, x.rows), how, { t, p -> {
+            let e = p - t
+            match loss {
+                SgdRegressionLoss.SquaredError -> (0.5 * e * e, e)
+                SgdRegressionLoss.Huber(epsilon) -> if e.abs() <= epsilon { (0.5 * e * e, e) } else { (epsilon * e.abs() - 0.5 * epsilon * epsilon, if e > 0.0 { epsilon } else { -epsilon }) }
+                SgdRegressionLoss.EpsilonInsensitive(epsilon) -> if e.abs() <= epsilon { (0.0, 0.0) } else { (e.abs() - epsilon, if e > 0.0 { 1.0 } else { -1.0 }) }
+            }
+        } })
+        coef = tensor(fitted.coef, [x.columns])
+        intercept = fitted.intercept
+        iterations = fitted.passes
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef.reshaped([1, coef.count]), tensor([intercept], [1]), "SGDRegressor")
+
+    pub override fun predictSparse(x: Sparse): Tensor<f64> = sparseScores(x, coef.reshaped([1, coef.count]), [intercept], "SGDRegressor")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}

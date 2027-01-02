@@ -1,0 +1,22 @@
+MLPClassifier, Adam ok
+MLPClassifier, Adam, losses ok
+MLPClassifier, Adam, probabilities ok
+MLPClassifier, momentum ok
+MLPClassifier, momentum, losses ok
+MLPClassifier, momentum, probabilities ok
+MLPRegressor ok
+MLPRegressor, losses ok
+MLPRegressor, predictions ok
+moons, Adam: true
+moons, L-BFGS: true
+moons, stopping early: true
+Isomap ok
+SpectralEmbedding ok
+trustworthiness ok
+loadIris ok
+[150, 4] [setosa, versicolor, virginica]
+t-SNE: true true
+makeBlobs: [90, 3] true
+makeCircles: true
+makeRegression ok
+makeClassification: [200, 8] true

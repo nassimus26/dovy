@@ -1,0 +1,327 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Small neural networks, as scikit-learn's `MLPClassifier` and
+// `MLPRegressor`. For larger ones, and for a GPU, see `nn`.
+
+import tensor.{Tensor, tensor}
+
+// What each hidden unit does to the sum it receives.
+pub enum Activation {
+    Relu
+    Tanh
+    Logistic
+    Identity
+}
+
+// How the weights are found.
+pub enum Solver {
+    // Steps on batches of samples, each weight at its own pace.
+    Adam
+    // Steps on batches, with momentum.
+    Sgd
+    // On all the samples at once: for few samples.
+    Lbfgs
+}
+
+internal fun activated(a: Activation, z: f64): f64 = match a {
+    Activation.Relu -> if z > 0.0 { z } else { 0.0 }
+    Activation.Tanh -> z.tanh()
+    Activation.Logistic -> sigmoid(z)
+    Activation.Identity -> z
+}
+
+// The slope of `a` where it gives `v`.
+internal fun slopeAt(a: Activation, v: f64): f64 = match a {
+    Activation.Relu -> if v > 0.0 { 1.0 } else { 0.0 }
+    Activation.Tanh -> 1.0 - v * v
+    Activation.Logistic -> v * (1.0 - v)
+    Activation.Identity -> 1.0
+}
+
+// How a network learns.
+internal value Learning(internal solver: Solver, internal alpha: f64, internal batch: Int, internal rate: f64, internal momentum: f64, internal maxIter: Int, internal tolerance: f64, internal patience: Int, internal shuffle: Bool, internal seed: Int, internal earlyStopping: Bool, internal held: f64)
+
+// Layers of `sizes` units. Their weights are one list: for each layer, a
+// row per unit before it, then the biases.
+internal class Network(let activation: Activation, let classifier: Bool) {
+    internal var sizes: List<Int> = []
+    internal var p: List<f64> = []
+    internal var losses: List<f64> = []
+
+    internal fun begin(layers: List<Int>, seed: Int) {
+        sizes = layers
+        p = []
+        var random = Random(seed = seed)
+        for l in 0..<sizes.count - 1 {
+            let (a, b) = (sizes[l], sizes[l + 1])
+            let bound = ((if activation == Activation.Logistic { 2.0 } else { 6.0 }) / f64(a + b)).sqrt()
+            for _ in 0..<(a + 1) * b {
+                p.add((2.0 * random.unit() - 1.0) * bound)
+            }
+        }
+    }
+
+    // The values of each layer for the `n` rows of `x`; the last ones as
+    // probabilities for a classifier.
+    internal fun layers(x: List<f64>, n: Int, p: List<f64>): List<List<f64>> {
+        var out = [x]
+        var at = 0
+        for l in 0..<sizes.count - 1 {
+            let (a, b) = (sizes[l], sizes[l + 1])
+            var z = product(out[l], n, a, p.slice(at, at + a * b), b)
+            at += a * b
+            let last = l == sizes.count - 2
+            for i in 0..<n * b {
+                let s = z[i] + p[at + i % b]
+                z[i] = if last { s } else { activated(activation, s) }
+            }
+            at += b
+            if last and classifier {
+                z = if b == 1 { z.map { sigmoid(it) } } else { chancesOf(z, n, b) }
+            }
+            out.add(z)
+        }
+        return out
+    }
+
+    // The mean loss over `n` rows plus the penalty, and its gradient. `y`
+    // has one column per unit of the last layer.
+    internal fun loss(x: List<f64>, n: Int, y: List<f64>, p: List<f64>, alpha: f64): (f64, List<f64>) {
+        let v = layers(x, n, p)
+        let said = v[v.count - 1]
+        var loss = 0.0
+        for i in 0..<y.count {
+            if classifier {
+                let q = within(said[i], 2.220446049250313e-16, 1.0 - 2.220446049250313e-16)
+                loss -= y[i] * q.log() + (if sizes[sizes.count - 1] == 1 { (1.0 - y[i]) * (1.0 - q).log() } else { 0.0 })
+            } else {
+                loss += 0.5 * (y[i] - said[i]) * (y[i] - said[i]) / f64(sizes[sizes.count - 1])
+            }
+        }
+        let share = 1.0 / f64(n)
+        loss *= share
+        var g = repeatedF(0.0, p.count)
+        var delta = allRows(y.count).map { said[it] - y[it] }
+        var at = p.count
+        for back in 0..<sizes.count - 1 {
+            let l = sizes.count - 2 - back
+            let (a, b) = (sizes[l], sizes[l + 1])
+            at -= (a + 1) * b
+            for (i, e) in crossProduct(v[l], n, a, delta, b).indexed() {
+                let w = p[at + i]
+                g[at + i] = (e + alpha * w) * share
+                loss += 0.5 * alpha * w * w * share
+            }
+            for i in 0..<n * b {
+                g[at + a * b + i % b] += delta[i] * share
+            }
+            if l > 0 {
+                delta = product(delta, n, b, transposedList(p.slice(at, at + a * b), a, b), a)
+                for i in 0..<delta.count {
+                    delta[i] = delta[i] * slopeAt(activation, v[l][i])
+                }
+            }
+        }
+        return (loss, g)
+    }
+
+    // `score` rates the network on the rows held out to stop early.
+    internal fun learn(x: List<f64>, n: Int, y: List<f64>, how: Learning, score: (List<Int>) -> f64) {
+        let (d, k) = (sizes[0], sizes[sizes.count - 1])
+        if how.solver == Solver.Lbfgs {
+            let (found, _) = minimize(p, { q -> loss(x, n, y, q, how.alpha) }, how.maxIter, how.tolerance)
+            p = found
+            losses = [loss(x, n, y, p, how.alpha).0]
+            return
+        }
+        var random = Random(seed = how.seed + 1)
+        var order = allRows(n)
+        var held: List<Int> = []
+        if how.earlyStopping {
+            let mixed = random.permutation(n)
+            let aside = Int((how.held * f64(n)).ceil())
+            if aside < 2 or aside >= n {
+                fail("a network that stops early holds ${aside} of ${n} samples out; give more samples")
+            }
+            held = mixed.slice(0, aside)
+            order = mixed.slice(aside)
+        }
+        let batch = if how.batch < order.count { how.batch } else { order.count }
+        var (m, v) = (repeatedF(0.0, p.count), repeatedF(0.0, p.count))
+        var t = 0.0
+        var best = if how.earlyStopping { -1.0 / 0.0 } else { 1.0 / 0.0 }
+        var bestP = p
+        var without = 0
+        losses = []
+        for _ in 0..<how.maxIter {
+            if how.shuffle {
+                order = shuffled(order, &random)
+            }
+            var total = 0.0
+            var from = 0
+            while from < order.count {
+                let to = if from + batch < order.count { from + batch } else { order.count }
+                var bx: List<f64> = []
+                var by: List<f64> = []
+                for i in order.slice(from, to) {
+                    bx.addAll(x.slice(i * d, i * d + d))
+                    by.addAll(y.slice(i * k, i * k + k))
+                }
+                let (l, g) = loss(bx, to - from, by, p, how.alpha)
+                total += l * f64(to - from)
+                from = to
+                t += 1.0
+                if how.solver == Solver.Adam {
+                    let rate = how.rate * (1.0 - 0.999.pow(t)).sqrt() / (1.0 - 0.9.pow(t))
+                    for i in 0..<p.count {
+                        m[i] = 0.9 * m[i] + (1.0 - 0.9) * g[i]
+                        v[i] = 0.999 * v[i] + (1.0 - 0.999) * g[i] * g[i]
+                        p[i] = p[i] - rate * m[i] / (v[i].sqrt() + 1e-8)
+                    }
+                } else {
+                    // Nesterov's momentum: one look ahead.
+                    for i in 0..<p.count {
+                        m[i] = how.momentum * m[i] - how.rate * g[i]
+                        p[i] = p[i] + how.momentum * m[i] - how.rate * g[i]
+                    }
+                }
+            }
+            let mean = total / f64(order.count)
+            if not mean.isFinite {
+                fail("the network's weights grew without limit: scale the features or lower the learning rate")
+            }
+            losses.add(mean)
+            if how.earlyStopping {
+                let s = score(held)
+                without = if s < best + how.tolerance { without + 1 } else { 0 }
+                if s > best {
+                    best = s
+                    bestP = p
+                }
+            } else {
+                without = if mean > best - how.tolerance { without + 1 } else { 0 }
+                best = smaller(best, mean)
+            }
+            if without > how.patience {
+                break
+            }
+        }
+        if how.earlyStopping {
+            p = bestP
+        }
+    }
+}
+
+internal fun layersFor(d: Int, hidden: List<Int>, k: Int, what: String): List<Int> {
+    if (hidden.any { it < 1 }) {
+        fail("${what}: a hidden layer needs at least one unit")
+    }
+    var out = [d]
+    out.addAll(hidden)
+    out.add(k)
+    return out
+}
+
+// A classifier of one or more layers of `hidden` units. Scale the
+// features first. With `warmStart`, `fit` goes on from the weights there.
+pub class MLPClassifier(pub hidden: List<Int> = [100], pub activation: Activation = Activation.Relu, pub solver: Solver = Solver.Adam, pub alpha: Penalty = 1e-4, pub batchSize: AtLeastOne = 200, pub learningRate: f64 = 0.001, pub momentum: f64 = 0.9, pub maxIter: AtLeastOne = 200, pub tolerance: f64 = 1e-4, pub patience: Int = 10, pub shuffle: Bool = true, pub earlyStopping: Bool = false, pub validationShare: Share = 0.1, pub warmStart: Bool = false, pub seed: Int = 0) : Probabilistic {
+    pub var classes: List<Int> = []
+    // The mean loss of each pass over the samples.
+    pub get lossCurve: List<f64> = net.losses
+    // All the weights: for each layer, a row per unit before it, then the
+    // biases.
+    pub get weights: List<f64> = net.p
+    let net = Network(activation, true)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "MLPClassifier")
+        let (codes, cl) = encoded(labelsOf(y, n, "MLPClassifier"))
+        classes = severalClasses(cl, "MLPClassifier")
+        let k = if cl.count == 2 { 1 } else { cl.count }
+        let layers = layersFor(d, hidden, k, "MLPClassifier")
+        if not warmStart or net.sizes != layers {
+            net.begin(layers, seed)
+        }
+        var t: List<f64> = []
+        for c in codes {
+            for j in 0..<k {
+                t.add(if k == 1 { c } else if Int(c) == j { 1.0 } else { 0.0 })
+            }
+        }
+        net.learn(v, n, t, Learning(solver, alpha, batchSize, learningRate, momentum, maxIter, tolerance, patience, shuffle, seed, earlyStopping, validationShare), { held -> accuracyScore(rowsOf(y, n, held), predict(rows(x, held))) })
+    }
+
+    // Sets the weights, in the order of `weights`, for samples of
+    // `features` features and the classes `classes`.
+    pub fun setWeights(weights: List<f64>, features: Int, classes: List<Int>) {
+        self.classes = classes
+        net.begin(layersFor(features, hidden, if classes.count == 2 { 1 } else { classes.count }, "MLPClassifier"), seed)
+        if weights.count != net.p.count {
+            fail("MLPClassifier: ${weights.count} weights, and these layers have ${net.p.count}")
+        }
+        net.p = weights
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "MLPClassifier")
+        checkFitted(if net.sizes.count == 0 { 0 } else { net.sizes[0] }, d, "MLPClassifier")
+        let all = net.layers(v, n, net.p)
+        let p = all[all.count - 1]
+        if classes.count > 2 {
+            return tensor(p, [n, classes.count])
+        }
+        var out: List<f64> = []
+        for e in p {
+            out.add(1.0 - e)
+            out.add(e)
+        }
+        return tensor(out, [n, 2])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+// A regressor of one or more layers of `hidden` units. Scale the features
+// and the targets first.
+pub class MLPRegressor(pub hidden: List<Int> = [100], pub activation: Activation = Activation.Relu, pub solver: Solver = Solver.Adam, pub alpha: Penalty = 1e-4, pub batchSize: AtLeastOne = 200, pub learningRate: f64 = 0.001, pub momentum: f64 = 0.9, pub maxIter: AtLeastOne = 200, pub tolerance: f64 = 1e-4, pub patience: Int = 10, pub shuffle: Bool = true, pub earlyStopping: Bool = false, pub validationShare: Share = 0.1, pub warmStart: Bool = false, pub seed: Int = 0) : Estimator {
+    // The mean loss of each pass over the samples.
+    pub get lossCurve: List<f64> = net.losses
+    // All the weights, as those of `MLPClassifier`.
+    pub get weights: List<f64> = net.p
+    let net = Network(activation, false)
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "MLPRegressor")
+        let layers = layersFor(d, hidden, 1, "MLPRegressor")
+        if not warmStart or net.sizes != layers {
+            net.begin(layers, seed)
+        }
+        net.learn(v, n, targets(y, n, "MLPRegressor"), Learning(solver, alpha, batchSize, learningRate, momentum, maxIter, tolerance, patience, shuffle, seed, earlyStopping, validationShare), { held -> score(rows(x, held), rowsOf(y, n, held)) })
+    }
+
+    // Sets the weights, in the order of `weights`, for samples of
+    // `features` features.
+    pub fun setWeights(weights: List<f64>, features: Int) {
+        net.begin(layersFor(features, hidden, 1, "MLPRegressor"), seed)
+        if weights.count != net.p.count {
+            fail("MLPRegressor: ${weights.count} weights, and these layers have ${net.p.count}")
+        }
+        net.p = weights
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "MLPRegressor")
+        checkFitted(if net.sizes.count == 0 { 0 } else { net.sizes[0] }, d, "MLPRegressor")
+        let all = net.layers(v, n, net.p)
+        return tensor(all[all.count - 1], [n])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}

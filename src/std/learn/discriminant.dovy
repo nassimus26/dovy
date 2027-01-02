@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Classes as Gaussians, as scikit-learn's `LinearDiscriminantAnalysis` and
+// `QuadraticDiscriminantAnalysis`; and probabilities put right, as its
+// `CalibratedClassifierCV`.
+
+import tensor.{Tensor, tensor}
+
+// The share of each class, or the ones given.
+internal fun priorsOf(given: List<f64>, counts: List<f64>, what: String): List<f64> {
+    if given.count == 0 {
+        return asShares(counts)
+    }
+    if given.count != counts.count {
+        fail("${what}: ${given.count} priors for ${counts.count} classes")
+    }
+    return asShares(given)
+}
+
+// Classes that are Gaussians of the same shape: straight boundaries
+// between them. `transform` gives the directions that tell the classes
+// apart the best, at most one fewer than the classes.
+pub class LinearDiscriminantAnalysis(pub count: Int? = null, pub priors: List<f64> = [], pub tolerance: f64 = 1e-4) : Probabilistic, Scored {
+    pub var classes: List<Int> = []
+    pub var coef: Tensor<f64> = tensor([], [0, 0])
+    pub var intercept: Tensor<f64> = tensor([], [0])
+    // The mean of each class.
+    pub var means: Tensor<f64> = tensor([], [0, 0])
+    // The share of the spread between classes along each direction.
+    pub var explainedVarianceRatio: List<f64> = []
+    var middle: List<f64> = []
+    // [features, directions]
+    var directions: List<f64> = []
+    var kept = 0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "LinearDiscriminantAnalysis")
+        let labels = labelsOf(y, n, "LinearDiscriminantAnalysis")
+        classes = severalClasses(labels, "LinearDiscriminantAnalysis")
+        let k = classes.count
+        if n <= k {
+            fail("LinearDiscriminantAnalysis: ${n} samples for ${k} classes")
+        }
+        let codes = encoded(labels).0
+        let (m, counts) = classMeans(v, n, d, codes, k)
+        let shares = priorsOf(priors, counts, "LinearDiscriminantAnalysis")
+        middle = product(shares, 1, k, m, d)
+        // The samples around their class, each feature of deviation 1.
+        var off: List<f64> = []
+        for i in 0..<n {
+            for j in 0..<d {
+                off.add(v[i * d + j] - m[Int(codes[i]) * d + j])
+            }
+        }
+        let wide = variances(off, n, d).map { if it > 0.0 { it.sqrt() } else { 1.0 } }
+        let scale = 1.0 / f64(n).sqrt()
+        let (e, axes) = symmetricEigen(gram(allRows(n * d).map { off[it] / wide[it % d] * scale }, n, d), d)
+        // The directions in which a class is round.
+        let inner = e.filter { larger(it, 0.0).sqrt() > tolerance }.count
+        var round: List<f64> = []
+        for j in 0..<d {
+            for c in 0..<inner {
+                round.add(axes[c * d + j] / wide[j] / e[c].sqrt())
+            }
+        }
+        // Of these, those along which the classes' means are far apart.
+        var apart: List<f64> = []
+        for c in 0..<k {
+            for j in 0..<d {
+                apart.add((f64(n) * shares[c] / f64(k - 1)).sqrt() * (m[c * d + j] - middle[j]))
+            }
+        }
+        let (e2, axes2) = symmetricEigen(gram(product(apart, k, d, round, inner), k, inner), inner)
+        let most = if k - 1 < inner { k - 1 } else { inner }
+        kept = e2.slice(0, most).filter { larger(it, 0.0).sqrt() > tolerance * e2[0].sqrt() }.count
+        if (count ?? 1) > most {
+            fail("LinearDiscriminantAnalysis: ${count ?? 0} directions, and ${k} classes of ${d} features have ${most}")
+        }
+        var turned: List<f64> = []
+        for c in 0..<kept {
+            turned.addAll(upright(axes2.slice(c * inner, c * inner + inner)))
+        }
+        directions = product(round, d, inner, transposedList(turned, kept, inner), kept)
+        var all = 0.0
+        for q in e2 {
+            all += larger(q, 0.0)
+        }
+        explainedVarianceRatio = e2.slice(0, if (count ?? most) < kept { count ?? most } else { kept }).map { it / all }
+        // The score of each class: its log-probability, less what all share.
+        let at = product(centered(m, k, d, middle), k, d, directions, kept)
+        var w = product(at, k, kept, transposedList(directions, d, kept), d)
+        var b: List<f64> = []
+        for c in 0..<k {
+            let own = at.slice(c * kept, c * kept + kept)
+            b.add(-0.5 * dot(own, own) + shares[c].log() - dot(middle, w.slice(c * d, c * d + d)))
+        }
+        if k == 2 {
+            w = allRows(d).map { w[d + it] - w[it] }
+            b = [b[1] - b[0]]
+        }
+        coef = tensor(w, [b.count, d])
+        intercept = tensor(b, [b.count])
+        means = tensor(m, [k, d])
+    }
+
+    // The samples along the directions found.
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "LinearDiscriminantAnalysis")
+        checkFitted(middle.count, d, "LinearDiscriminantAnalysis")
+        let all = product(centered(v, n, d, middle), n, d, directions, kept)
+        let w = if (count ?? kept) < kept { count ?? kept } else { kept }
+        return tensor(allRows(n * w).map { all[it / w * kept + it % w] }, [n, w])
+    }
+
+    pub fun fitTransform(x: Tensor<f64>, y: Tensor<f64>): Tensor<f64> {
+        fit(x, y)
+        return transform(x)
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> = linearScores(x, coef, intercept, "LinearDiscriminantAnalysis")
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = tensor(chancesOf(decisionFunction(x).toList(), x.shape[0], coef.shape[0]), [x.shape[0], classes.count])
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = highestScore(decisionFunction(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// The directions of `LinearDiscriminantAnalysis`, as a step of a
+// `Pipeline`.
+pub class DiscriminantDirections(pub count: Int? = null) : Transformer {
+    pub let model = LinearDiscriminantAnalysis(count)
+
+    pub fun fit(x: Tensor<f64>) { needsTargets("DiscriminantDirections") }
+
+    pub override fun fitTargets(x: Tensor<f64>, y: Tensor<f64>) { model.fit(x, y) }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> = model.transform(x)
+}
+
+// Classes that are Gaussians, each of its own shape: curved boundaries.
+// `regularization` pulls each shape towards a round one.
+pub class QuadraticDiscriminantAnalysis(pub priors: List<f64> = [], pub regularization: Share = 0.0, pub tolerance: f64 = 1e-4) : Probabilistic, Scored {
+    pub var classes: List<Int> = []
+    pub var means: Tensor<f64> = tensor([], [0, 0])
+    var logs: List<f64> = []
+    // The variances of each class along its axes, and the axes as rows.
+    var spreads: List<List<f64>> = []
+    var axes: List<List<f64>> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "QuadraticDiscriminantAnalysis")
+        let labels = labelsOf(y, n, "QuadraticDiscriminantAnalysis")
+        classes = severalClasses(labels, "QuadraticDiscriminantAnalysis")
+        let k = classes.count
+        let codes = encoded(labels).0
+        let (m, counts) = classMeans(v, n, d, codes, k)
+        logs = priorsOf(priors, counts, "QuadraticDiscriminantAnalysis").map { it.log() }
+        spreads = []
+        axes = []
+        for c in 0..<k {
+            var own: List<f64> = []
+            for i in 0..<n {
+                if Int(codes[i]) == c {
+                    own.addAll(v.slice(i * d, i * d + d))
+                }
+            }
+            let rows = own.count / d
+            let (e, a) = symmetricEigen(gram(centered(own, rows, d, m.slice(c * d, c * d + d)), rows, d), d)
+            let s = e.map { (1.0 - regularization) * larger(it, 0.0) / f64(rows) + regularization }
+            if (s.any { it <= tolerance }) {
+                fail("QuadraticDiscriminantAnalysis: the features of class ${classes[c]} depend on each other; raise regularization")
+            }
+            spreads.add(s)
+            axes.add(a)
+        }
+        means = tensor(m, [k, d])
+    }
+
+    // The log-probability of each class, up to what all share.
+    fun joint(x: Tensor<f64>): List<f64> {
+        let (v, n, d) = matrix(x, "QuadraticDiscriminantAnalysis")
+        checkFitted(means.shape[1], d, "QuadraticDiscriminantAnalysis")
+        let (k, m) = (classes.count, means.toList())
+        var out = repeatedF(0.0, n * k)
+        for c in 0..<k {
+            let z = product(centered(v, n, d, m.slice(c * d, c * d + d)), n, d, transposedList(axes[c], d, d), d)
+            for i in 0..<n {
+                var s = 0.0
+                for j in 0..<d {
+                    s += z[i * d + j] * z[i * d + j] / spreads[c][j] + spreads[c][j].log()
+                }
+                out[i * k + c] = logs[c] - 0.5 * s
+            }
+        }
+        return out
+    }
+
+    pub fun decisionFunction(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, k) = (joint(x), x.shape[0], classes.count)
+        return if k == 2 { tensor(allRows(n).map { v[it * 2 + 1] - v[it * 2] }, [n]) } else { tensor(v, [n, k]) }
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> = normalized(joint(x), x.shape[0], classes.count)
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+
+    pub override fun margins(x: Tensor<f64>): Tensor<f64>? = decisionFunction(x)
+}
+
+// How `CalibratedClassifier` turns a score into a probability.
+pub enum Calibration {
+    // An S-shaped curve: for few samples.
+    Sigmoid
+    // Any curve that never goes down: for a thousand samples or more.
+    Isotonic
+}
+
+// The curve of one class.
+internal class ScoreCurve(let how: Calibration) {
+    var slope = 0.0
+    var start = 0.0
+    let steps = IsotonicRegression(clip = true)
+
+    // `there` is 1 for the samples of the class.
+    internal fun fit(scores: List<f64>, there: List<f64>) {
+        if how == Calibration.Isotonic {
+            steps.fit(scores, there)
+            return
+        }
+        let size = largest(scores)
+        let scale = if size >= 30.0 { size } else { 1.0 }
+        var some = 0.0
+        for t in there {
+            some += t
+        }
+        let none = f64(there.count) - some
+        // Platt's targets, short of 0 and 1.
+        let aims = there.map { if it > 0.0 { (some + 1.0) / (some + 2.0) } else { 1.0 / (none + 2.0) } }
+        let f = { p: List<f64> -> {
+            var loss = 0.0
+            var g = [0.0, 0.0]
+            for (i, s) in scores.indexed() {
+                let z = -(p[0] * s / scale + p[1])
+                loss += softplus(z) - aims[i] * z
+                let e = sigmoid(z) - aims[i]
+                g[0] -= e * s / scale
+                g[1] -= e
+            }
+            (loss, g)
+        } }
+        let (p, _) = minimize([0.0, ((none + 1.0) / (some + 1.0)).log()], f, 1000, 1e-9)
+        slope = p[0] / scale
+        start = p[1]
+    }
+
+    internal fun of(scores: List<f64>): List<f64> = if how == Calibration.Isotonic { steps.predict(scores) } else { scores.map { sigmoid(-(slope * it + start)) } }
+}
+
+// What one fit of the model and its curves say.
+internal class Calibrated(let model: any Estimator, let how: Calibration, let k: Int) {
+    var curves: List<ScoreCurve> = []
+
+    // One column of scores per curve.
+    fun scoresFor(x: Tensor<f64>): List<List<f64>> {
+        let given = model.margins(x)
+        let v = if given != null { given.toList() } else { probabilitiesOf(model, x).toList() }
+        let n = x.shape[0]
+        let w = v.count / n
+        var out: List<List<f64>> = []
+        for c in if w == 2 and given == null { [1] } else { allRows(w) } {
+            out.add(allRows(n).map { i -> {
+                let s = v[i * w + c]
+                let p = within(s, 2.220446049250313e-16, 1.0 - 2.220446049250313e-16)
+                if given == null and how == Calibration.Sigmoid { (p / (1.0 - p)).log() } else { s }
+            } })
+        }
+        return out
+    }
+
+    internal fun fit(x: Tensor<f64>, codes: List<f64>) {
+        curves = []
+        for (c, s) in scoresFor(x).indexed() {
+            let curve = ScoreCurve(how)
+            let own = if k == 2 { 1 } else { c }
+            curve.fit(s, codes.map { if Int(it) == own { 1.0 } else { 0.0 } })
+            curves.add(curve)
+        }
+    }
+
+    internal fun chances(x: Tensor<f64>): List<f64> {
+        let n = x.shape[0]
+        var each: List<List<f64>> = []
+        for (c, s) in scoresFor(x).indexed() {
+            each.add(curves[c].of(s))
+        }
+        var out: List<f64> = []
+        for i in 0..<n {
+            if k == 2 {
+                out.add(1.0 - each[0][i])
+                out.add(each[0][i])
+                continue
+            }
+            var total = 0.0
+            for e in each {
+                total += e[i]
+            }
+            for e in each {
+                out.add(if total > 0.0 { e[i] / total } else { 1.0 / f64(k) })
+            }
+        }
+        return out
+    }
+}
+
+// The model of `make` with probabilities that come true as often as they
+// say: for a model that gives only scores, as `LinearSVC`, or whose
+// probabilities are too sure, as `GaussianNB`. Each part held out of a fit
+// sets the curve from its scores to probabilities, and the fits are
+// averaged.
+pub class CalibratedClassifier(pub make: () -> any Estimator, pub how: Calibration = Calibration.Sigmoid, pub folds: any Splitter = StratifiedKFold()) : Probabilistic {
+    pub var classes: List<Int> = []
+    var fits: List<Calibrated> = []
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (_, n, _) = matrix(x, "CalibratedClassifier")
+        let labels = labelsOf(y, n, "CalibratedClassifier")
+        classes = severalClasses(labels, "CalibratedClassifier")
+        let codes = encoded(labels).0
+        fits = []
+        for (train, test) in folds.splits(y) {
+            if classesOf(train.map { labels[it] }).count < classes.count {
+                fail("CalibratedClassifier: a part to fit on lacks a class; use StratifiedKFold, or fewer folds")
+            }
+            let model = make()
+            model.fit(rows(x, train), rowsOf(y, n, train))
+            let one = Calibrated(model, how, classes.count)
+            one.fit(rows(x, test), test.map { codes[it] })
+            fits.add(one)
+        }
+    }
+
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        if fits.count == 0 {
+            fail("CalibratedClassifier is used before fit")
+        }
+        var sum = repeatedF(0.0, x.shape[0] * classes.count)
+        for f in fits {
+            for (i, p) in f.chances(x).indexed() {
+                sum[i] += p / f64(fits.count)
+            }
+        }
+        return tensor(sum, [x.shape[0], classes.count])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = mostLikely(predictProba(x), classes)
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+
+    pub override fun classifies(): Bool = true
+
+    pub override fun chances(x: Tensor<f64>): Chances? = Chances(classes, predictProba(x))
+}
+
+// For samples in `bins` groups of like probability, the share that is 1
+// and the mean probability: equal when the probabilities come true.
+// Groups are of equal width, or of equal size when `even`. `labelsTrue`
+// holds 0 and 1.
+pub fun calibrationCurve(labelsTrue: Tensor<f64>, chances: Tensor<f64>, bins: AtLeastOne = 5, even: Bool = false): (List<f64>, List<f64>) {
+    let p = chances.toList()
+    let y = targets(labelsTrue, p.count, "calibrationCurve")
+    if (p.any { it < 0.0 or it > 1.0 }) {
+        fail("calibrationCurve takes probabilities, from 0 to 1")
+    }
+    let sorted = sortedFloats(p)
+    let edges = allRows(bins + 1).map { if even { percentileOfSorted(sorted, 100.0 * f64(it) / f64(bins)) } else { f64(it) / f64(bins) } }
+    var (count, ones, sums) = (repeatedF(0.0, bins), repeatedF(0.0, bins), repeatedF(0.0, bins))
+    for (i, e) in p.indexed() {
+        var b = 0
+        while b < bins - 1 and edges[b + 1] < e {
+            b += 1
+        }
+        count[b] += 1.0
+        ones[b] += y[i]
+        sums[b] += e
+    }
+    let some = allRows(bins).filter { count[it] > 0.0 }
+    return (some.map { ones[it] / count[it] }, some.map { sums[it] / count[it] })
+}
