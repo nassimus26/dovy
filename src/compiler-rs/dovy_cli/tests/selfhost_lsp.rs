@@ -457,6 +457,10 @@ fn language_server_answers_an_editor() {
         "textDocument/formatting",
         json!({ "textDocument": td, "options": { "tabSize": 4, "insertSpaces": true } }),
     );
+    c.change(&doc, 7, "import dovy.math.{PI}\n\nfun main() {\n    print(PI)\n}\n");
+    c.diagnostics("diagnostics of one import", &doc);
+    c.change(&doc, 8, "import dovy.math.{PI}\nimport dovy.format.json\n\nfun main() {\n    print(json.encode([PI]))\n}\n");
+    c.diagnostics("diagnostics of an import more", &doc);
     c.request("an unknown request", "dovy/unknown", json!({}));
     c.finish();
 }

@@ -122,8 +122,9 @@ fun pathsOf(unit: BuildUnit): List<String?> {
     return out
 }
 
-// The packages the program's files import (the standard library's come
-// with them).
+// The imports of the program's files, as they are written: the packages of
+// the standard library that come with them are chosen again when one
+// changes, and a name can choose one too.
 fun importedBy(unit: BuildUnit, texts: List<String>): List<String> {
     var found: Map<String, Bool> = [:]
     var i = 0
@@ -137,19 +138,7 @@ fun importedBy(unit: BuildUnit, texts: List<String>): List<String> {
                 if not l.startsWith("import ") {
                     continue
                 }
-                let rest = l.drop(7).trimStart()
-                var end = 0
-                while end < rest.byteCount {
-                    let b = rest.__byte(end)
-                    let word = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (
-                        b >= 97 and b <= 122
-                    ) or b == 95
-                    if not word {
-                        break
-                    }
-                    end += 1
-                }
-                found[rest.__slice(0, end)] = true
+                found[l.drop(7).trim()] = true
             }
         }
         i += 1
@@ -844,9 +833,17 @@ internal class Server(internal std: String, internal prelude: String) {
         // A new import may bring standard-library packages in.
         let imports = importedBy(p.unit, texts)
         if imports != p.imports {
-            let saved = p.unit.files
+            // The program's own files come first, and only they are put back:
+            // the library's may be others after this.
+            var saved: List<String> = []
+            for f in p.unit.files {
+                if f.path.startsWith("<std>/") {
+                    break
+                }
+                saved.add(f.text)
+            }
             var k = 0
-            while k < p.unit.files.count and k < texts.count {
+            while k < saved.count and k < texts.count {
                 p.unit.files[k] = withText(p.unit.files[k], texts[k])
                 k += 1
             }
@@ -856,7 +853,7 @@ internal class Server(internal std: String, internal prelude: String) {
             }
             k = 0
             while k < saved.count and k < p.unit.files.count {
-                p.unit.files[k] = withText(p.unit.files[k], saved[k].text)
+                p.unit.files[k] = withText(p.unit.files[k], saved[k])
                 k += 1
             }
             p.paths = pathsOf(p.unit)
