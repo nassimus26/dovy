@@ -15,3 +15,6 @@ under Prometheus' standard `process_*` names and `dovy_*` names (spec 20.10,
   a growing heap, full or refusing memory budgets, backlogged run queues,
   blocking calls waiting for an I/O thread, lock contention, open files and
   restarts.
+- `check.sh`: loads both into a real Grafana and Prometheus that read a Dovy
+  program, asks every query of every panel, and sends the program's metrics
+  and profiles to a real OpenTelemetry collector. It needs Linux and docker.
